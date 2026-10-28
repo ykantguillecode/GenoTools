@@ -1,0 +1,70 @@
+LOCUS       AB025197                1858 bp    DNA     linear   ROD 26-JUL-2016
+DEFINITION  Rattus norvegicus egfr gene, partial cds.
+ACCESSION   AB025197
+VERSION     AB025197.1
+KEYWORDS    egfr.
+SOURCE      Rattus norvegicus (Norway rat)
+  ORGANISM  Rattus norvegicus
+            Eukaryota; Metazoa; Chordata; Craniata; Vertebrata; Euteleostomi;
+            Mammalia; Eutheria; Euarchontoglires; Glires; Rodentia; Myomorpha;
+            Muroidea; Muridae; Murinae; Rattus.
+REFERENCE   1
+  AUTHORS   Kondoh,S.K. and Akiyama,N.
+  TITLE     Rat EGFR promoter from NRK cells
+  JOURNAL   Published Only in Database (1999)
+REFERENCE   2  (bases 1 to 1858)
+  AUTHORS   Kondoh,S.K. and Akiyama,N.
+  TITLE     Direct Submission
+  JOURNAL   Submitted (19-MAR-1999) Shinae K. Kondoh, Kyoto Univ. Graduate
+            School of Medicine, Dept. of Molecular Oncology; Yoshida-Konoe-cho,
+            Sakyo-ku, Kyoto 606-8501, Japan
+            (E-mail:skondoh@virus1.virus.kyoto-u.ac.jp, Tel:81-75-751-4152,
+            Fax:81-75-751-4159)
+FEATURES             Location/Qualifiers
+     source          1..1858
+                     /organism="Rattus norvegicus"
+                     /mol_type="genomic DNA"
+                     /db_xref="taxon:10116"
+                     /cell_line="NRK"
+     gene            1775..>1858
+                     /gene="egfr"
+     CDS             1775..>1858
+                     /gene="egfr"
+                     /codon_start=1
+                     /product="egfr"
+                     /protein_id="BAA76391.1"
+                     /translation="MRPSGTARTKLLLLLAALCAAGGALEEK"
+ORIGIN      
+        1 ctaattttga tgtaacaata agcaaatcca tctcattgac atgtcaactt accttaatct
+       61 ttaataagtg ataaagtcat atgtatgcca aaaattgcct tagcattgcg ttatgaccta
+      121 ccgttagtag atgtctgatt tgcacaccca ctttatataa aacccctgcc cgagtttaca
+      181 taaacactcc tgtgaaaact agttgccggt gggaaacctt taagaagccg tgctcgactt
+      241 cacaatgagg gtttcagggt ctgaggaggg tctgcacagg ctgggtgaaa tgtacccatt
+      301 caggaagcca cctgcaaaac ttgggcagca gccctgtctt tgctgggtga gaaagaaaag
+      361 tcctcgtctc tggcttcgtg aaaaggaaaa gactggactg agcatgactg gttaacaagg
+      421 actcctgcta accaggagac ccacccaagg cgtctaaatt aggggaccag gtgattttgt
+      481 gaagaactcg gaaattctgg attgaatggg agcaggggac atttctcaga tggctaagaa
+      541 gcagtgacat tagttggtct ttgcttaagg aatttagttg ccggtcggtc ttgcagttca
+      601 gagacacatt tctactggcc aatttctagg tgaacttacc tggcaatttg cctcctggtg
+      661 tgtgtcaggg ctagcttggg tcactggagg ctgctaactg ctctaaagat atgtccactg
+      721 ttgtttgtgt taagtctttg cgttgagcga aggaatttgc ctgatgtgta ctctgctttg
+      781 cttttcaagc cctcctggct ggttccaggt gcagaaaatg ccgtggtttt gctcgtcaac
+      841 atgcatgcac tcacccagca aacatactga ggcctttctc tgtgccagga gttggctacc
+      901 cttctttcaa aagacatgga gggttctcga tgggatctga agaaccctca gacttctgag
+      961 tgccacttca gacgtgccgc tcccacctct gcccgagccg ttgggaactc tgcggccaag
+     1021 tcagtctgac ctgctgagat cccgcggtcc agaagttatg gagaataagt gaacagtgtc
+     1081 cccatctgta ttatttccaa cctgtgctct acggtaggac agtaaccgag gtggtctaga
+     1141 gttgttctct atttttcttg gaagaaagaa aagaagtaag aagttgggag acacagagga
+     1201 aaagagggga cactgacata gatttgactg ggcttcctag gtcctgaaat gcagcgcagt
+     1261 ggagtcccca ctcagaaatt aatcccaaag gccacccact gcccctctgc acgcagccag
+     1321 gactctcttc cagagccttg tctagtggtg gccaaggcca tccaccacca cctttccggc
+     1381 cactgcctgc tttcgatcct cgcggcgagc gcttcctctc tcctgccatt ctcctcctcc
+     1441 tagtttctct ggatccctcc tcctccactt agtccctcct cctcccgccc aacctccccc
+     1501 acgtcccgac cagggctagc tagacgcctg gacagcccca gcgcaacgct cagcagcctc
+     1561 cctcttcttc ccgcactgtg cgctcttcct gggctcgagc gtctggagcc agtcccggag
+     1621 gctaccgcca ccaagacagg cgacgggtca cctggacgca agtctgagtc cgggtcccgt
+     1681 cgtcgttgcc gacgcagtca ccgggcacga ccgtgggact cagtctgact cggattaatc
+     1741 ccggagagcc agagccaacg actgccgagc cgggatgcga ccctcaggga ctgcgagaac
+     1801 caagctactg ctgctgctgg ctgcgctctg cgccgcaggt ggggcgctgg aggaaaag
+//
+

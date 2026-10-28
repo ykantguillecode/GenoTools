@@ -5,6 +5,10 @@ edition = "2024"
 
 [dependencies]
 dirs = "7.0.0"
-eframe = "0.37.0"
+eframe = { version = "0.37.0", features = ["system_fonts"] }
 egui = "0.37.0"
+egui_extras = { version = "0.37.0", features = ["svg"] }
 rfd = "0.17.2"
+
+[profile.dev.package."*"]
+opt-level = 2
