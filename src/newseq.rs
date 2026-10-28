@@ -1,0 +1,76 @@
+use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, StrokeKind};
+
+use crate::home::HomeAction;
+use crate::icons;
+use crate::model::SeqKind;
+
+const CARD: f32 = 150.0;
+const GAP: f32 = 10.0;
+
+pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
+    let total_w = CARD * 3.0 + GAP * 2.0;
+    let pad = ((ui.available_width() - total_w) / 2.0).max(0.0);
+    let top = ((ui.available_height() - CARD - 60.0) / 2.0).max(0.0);
+
+    ui.add_space(top);
+
+    ui.horizontal(|ui| {
+        ui.add_space(pad);
+        ui.spacing_mut().item_spacing.x = GAP;
+        if card(ui, icons::dna(), "+ DNA file", Color32::from_rgb(220, 70, 60)).clicked() {
+            *action = HomeAction::CreateSequence(SeqKind::Dna);
+        }
+        if card(ui, icons::rna(), "+ RNA file", Color32::from_rgb(60, 180, 90)).clicked() {
+            *action = HomeAction::CreateSequence(SeqKind::Rna);
+        }
+        if card(ui, icons::protein(), "+ protein file", Color32::from_rgb(70, 170, 210)).clicked() {
+            *action = HomeAction::CreateSequence(SeqKind::Protein);
+        }
+    });
+
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(pad);
+        ui.weak("Want to open a file instead?");
+        if ui.link("Open").clicked() {
+            *action = HomeAction::OpenFile;
+        }
+        ui.weak("or");
+        if ui.link("Import").clicked() {
+            *action = HomeAction::Import;
+        }
+    });
+}
+
+fn card(
+    ui: &mut egui::Ui,
+    icon: egui::ImageSource<'static>,
+    label: &str,
+    color: Color32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(CARD, CARD), Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let radius = egui::CornerRadius::same(4);
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, radius, color.gamma_multiply(0.10));
+        }
+        ui.painter()
+            .rect_stroke(rect, radius, Stroke::new(1.0, color), StrokeKind::Inside);
+
+        let icon_rect = egui::Rect::from_center_size(
+            rect.center() - egui::vec2(0.0, 14.0),
+            egui::vec2(48.0, 48.0),
+        );
+        egui::Image::new(icon).tint(color).paint_at(ui, icon_rect);
+
+        ui.painter().text(
+            rect.center() + egui::vec2(0.0, 40.0),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(14.0),
+            ui.visuals().text_color(),
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}

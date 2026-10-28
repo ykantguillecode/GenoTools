@@ -1,0 +1,423 @@
+use super::ParseError;
+use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
+use std::ops::Range;
+
+#[derive(PartialEq)]
+enum Section {
+    Header,
+    Features,
+    Origin,
+}
+
+struct Builder {
+    locus_line: usize,
+    name: String,
+    declared_len: Option<usize>,
+    kind: SeqKind,
+    topology: Topology,
+    definition: String,
+    in_definition: bool,
+    section: Section,
+    feature_lines: Vec<(usize, String)>,
+    residues: String,
+}
+
+pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = Vec::new();
+    let mut current: Option<Builder> = None;
+
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+
+        if line.starts_with("LOCUS") {
+            if let Some(b) = current.take() {
+                out.push(finish(b)?);
+            }
+            current = Some(parse_locus(line, n)?);
+            continue;
+        }
+        if line.trim() == "//" {
+            if let Some(b) = current.take() {
+                out.push(finish(b)?);
+            }
+            continue;
+        }
+
+        let Some(b) = current.as_mut() else {
+            if line.trim().is_empty() {
+                continue;
+            }
+            return Err(ParseError::Format {
+                line: n,
+                msg: "se esperaba una línea LOCUS".into(),
+            });
+        };
+
+        match b.section {
+            Section::Origin => {
+                b.residues.extend(
+                    line.chars()
+                        .filter(|c| c.is_ascii_alphabetic())
+                        .map(|c| c.to_ascii_uppercase()),
+                );
+            }
+            Section::Features => {
+                if line.starts_with("ORIGIN") {
+                    b.section = Section::Origin;
+                } else if line.starts_with(|c: char| !c.is_whitespace()) {
+                    // CONTIG, BASE COUNT u otras cabeceras: se ignoran
+                } else if !line.trim().is_empty() {
+                    b.feature_lines.push((n, line.to_owned()));
+                }
+            }
+            Section::Header => {
+                if let Some(rest) = line.strip_prefix("DEFINITION") {
+                    b.definition = rest.trim().to_owned();
+                    b.in_definition = true;
+                } else if line.starts_with("FEATURES") {
+                    b.section = Section::Features;
+                    b.in_definition = false;
+                } else if line.starts_with("ORIGIN") {
+                    b.section = Section::Origin;
+                    b.in_definition = false;
+                } else if line.starts_with(' ') && b.in_definition {
+                    b.definition.push(' ');
+                    b.definition.push_str(line.trim());
+                } else if !line.starts_with(' ') {
+                    b.in_definition = false;
+                }
+            }
+        }
+    }
+
+    if let Some(b) = current.take() {
+        out.push(finish(b)?);
+    }
+    if out.is_empty() {
+        return Err(ParseError::Format {
+            line: 1,
+            msg: "no se encontró ningún registro GenBank (falta LOCUS)".into(),
+        });
+    }
+    Ok(out)
+}
+
+fn parse_locus(line: &str, n: usize) -> Result<Builder, ParseError> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let name = tokens.get(1).ok_or_else(|| ParseError::Format {
+        line: n,
+        msg: "LOCUS sin nombre".into(),
+    })?;
+
+    // Longitud: primer token numérico tras el nombre; la unidad es el siguiente.
+    let len_idx = (2..tokens.len()).find(|&i| tokens[i].parse::<usize>().is_ok());
+    let declared_len = len_idx.and_then(|i| tokens[i].parse().ok());
+    let unit = len_idx
+        .and_then(|i| tokens.get(i + 1))
+        .map(|u| u.to_lowercase())
+        .unwrap_or_default();
+
+    let rest: Vec<String> = tokens
+        .iter()
+        .skip(len_idx.map(|i| i + 1).unwrap_or(2))
+        .map(|t| t.to_lowercase())
+        .collect();
+
+    let topology = if rest.iter().any(|t| t == "circular") {
+        Topology::Circular
+    } else {
+        Topology::Linear
+    };
+    let kind = if unit == "aa" {
+        SeqKind::Protein
+    } else if rest.iter().any(|t| t.contains("rna")) {
+        SeqKind::Rna
+    } else {
+        SeqKind::Dna
+    };
+
+    Ok(Builder {
+        locus_line: n,
+        name: (*name).to_owned(),
+        declared_len,
+        kind,
+        topology,
+        definition: String::new(),
+        in_definition: false,
+        section: Section::Header,
+        feature_lines: Vec::new(),
+        residues: String::new(),
+    })
+}
+
+fn finish(b: Builder) -> Result<Sequence, ParseError> {
+    if b.residues.is_empty() {
+        return Err(ParseError::Format {
+            line: b.locus_line,
+            msg: format!("el registro '{}' no tiene secuencia (ORIGIN vacío)", b.name),
+        });
+    }
+
+    let mut warnings = Vec::new();
+    if let Some(d) = b.declared_len {
+        if d != b.residues.len() {
+            warnings.push(format!(
+                "LOCUS declara {d} pero la secuencia tiene {}",
+                b.residues.len()
+            ));
+        }
+    }
+    let features = parse_features(&b.feature_lines, b.residues.len(), &mut warnings);
+
+    Ok(Sequence {
+        name: b.name,
+        description: b.definition.trim_end_matches('.').trim().to_owned(),
+        kind: b.kind,
+        topology: b.topology,
+        residues: b.residues,
+        features,
+        warnings,
+    })
+}
+
+struct RawFeature {
+    line: usize,
+    key: String,
+    location: String,
+    qualifiers: Vec<(String, String)>,
+}
+
+fn parse_features(
+    lines: &[(usize, String)],
+    seq_len: usize,
+    warnings: &mut Vec<String>,
+) -> Vec<Feature> {
+    let mut raws: Vec<RawFeature> = Vec::new();
+
+    for (n, l) in lines {
+        let trimmed = l.trim();
+        let indent = l.len() - l.trim_start().len();
+
+        if indent < 10 {
+            // nueva feature: "     CDS             complement(1..6)"
+            let (key, loc) = trimmed
+                .split_once(char::is_whitespace)
+                .map(|(k, r)| (k, r.trim()))
+                .unwrap_or((trimmed, ""));
+            raws.push(RawFeature {
+                line: *n,
+                key: key.to_owned(),
+                location: loc.to_owned(),
+                qualifiers: Vec::new(),
+            });
+        } else if let Some(cur) = raws.last_mut() {
+            if let Some(q) = trimmed.strip_prefix('/') {
+                let (k, v) = q.split_once('=').unwrap_or((q, ""));
+                cur.qualifiers.push((k.to_owned(), v.to_owned()));
+            } else if let Some((k, v)) = cur.qualifiers.last_mut() {
+                if k != "translation" {
+                    v.push(' ');
+                }
+                v.push_str(trimmed);
+            } else {
+                cur.location.push_str(trimmed);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for raw in raws {
+        match parse_location(&raw.location) {
+            Ok((ranges, strand)) => {
+                if ranges.iter().any(|r| r.end > seq_len) {
+                    warnings.push(format!(
+                        "línea {}: la feature {} sale fuera de la secuencia",
+                        raw.line, raw.key
+                    ));
+                    continue;
+                }
+                let qualifiers: Vec<(String, String)> = raw
+                    .qualifiers
+                    .into_iter()
+                    .map(|(k, v)| (k, v.trim_matches('"').to_owned()))
+                    .collect();
+                out.push(Feature {
+                    name: feature_name(&raw.key, &qualifiers),
+                    kind: raw.key,
+                    strand,
+                    ranges,
+                    qualifiers,
+                });
+            }
+            Err(e) => warnings.push(format!(
+                "línea {}: feature {} omitida ({e})",
+                raw.line, raw.key
+            )),
+        }
+    }
+    out
+}
+
+fn feature_name(key: &str, quals: &[(String, String)]) -> String {
+    for wanted in ["label", "gene", "product", "standard_name", "name"] {
+        if let Some((_, v)) = quals.iter().find(|(k, _)| k == wanted) {
+            if !v.is_empty() {
+                return v.clone();
+            }
+        }
+    }
+    key.to_owned()
+}
+
+// ---------- localizaciones ----------
+
+fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), String> {
+    let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut ranges = Vec::new();
+    let mut reverse = false;
+    parse_expr(&s, &mut ranges, &mut reverse)?;
+    if ranges.is_empty() {
+        return Err("localización vacía".into());
+    }
+    let strand = if reverse { Strand::Reverse } else { Strand::Forward };
+    Ok((ranges, strand))
+}
+
+fn parse_expr(s: &str, out: &mut Vec<Range<usize>>, reverse: &mut bool) -> Result<(), String> {
+    if let Some(inner) = call(s, "complement") {
+        *reverse = true;
+        return parse_expr(inner, out, reverse);
+    }
+    if let Some(inner) = call(s, "join").or_else(|| call(s, "order")) {
+        for part in split_top(inner) {
+            parse_expr(part, out, reverse)?;
+        }
+        return Ok(());
+    }
+    out.push(parse_span(s)?);
+    Ok(())
+}
+
+fn call<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    s.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')')
+}
+
+fn split_top(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn parse_span(s: &str) -> Result<Range<usize>, String> {
+    let num = |t: &str| -> Result<usize, String> {
+        t.trim_start_matches(['<', '>'])
+            .parse::<usize>()
+            .map_err(|_| format!("posición no válida '{t}'"))
+    };
+
+    // Entre dos bases (a^b): inserción de longitud cero.
+    if let Some((a, b)) = s.split_once('^') {
+        let a = num(a)?;
+        num(b)?;
+        return Ok(a..a);
+    }
+
+    let (a, b) = if let Some((a, b)) = s.split_once("..") {
+        (num(a)?, num(b)?)
+    } else if let Some((a, b)) = s.split_once('.') {
+        (num(a)?, num(b)?) // "una base dentro de a.b": se aproxima por el rango
+    } else {
+        let n = num(s)?;
+        (n, n)
+    };
+
+    if a == 0 || a > b {
+        return Err(format!("rango no válido '{s}'"));
+    }
+    Ok(a - 1..b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "\
+LOCUS       pTest                     30 bp    DNA     circular SYN 07-MAR-2017
+DEFINITION  Test plasmid
+            second line.
+ACCESSION   .
+FEATURES             Location/Qualifiers
+     source          1..30
+                     /organism=\"synthetic\"
+     CDS             complement(join(1..6,
+                     10..15))
+                     /label=geneA
+                     /note=\"hola
+                     mundo\"
+     promoter        20..25
+                     /label=P1
+ORIGIN
+        1 atgcgtacgt tagctagcta gctaggatcc
+//
+";
+
+    #[test]
+    fn parses_sample() {
+        let r = parse(SAMPLE).unwrap();
+        assert_eq!(r.len(), 1);
+        let s = &r[0];
+        assert_eq!(s.name, "pTest");
+        assert_eq!(s.topology, Topology::Circular);
+        assert_eq!(s.kind, SeqKind::Dna);
+        assert_eq!(s.len(), 30);
+        assert_eq!(s.description, "Test plasmid second line");
+        assert_eq!(s.features.len(), 3);
+        assert!(s.warnings.is_empty());
+
+        let cds = &s.features[1];
+        assert_eq!(cds.name, "geneA");
+        assert_eq!(cds.strand, Strand::Reverse);
+        assert_eq!(cds.ranges, vec![0..6, 9..15]);
+        assert_eq!(cds.qualifier("note"), Some("hola mundo"));
+
+        let p = &s.features[2];
+        assert_eq!(p.name, "P1");
+        assert_eq!(p.strand, Strand::Forward);
+        assert_eq!(p.ranges, vec![19..25]);
+    }
+
+    #[test]
+    fn locations() {
+        assert_eq!(parse_location("<1..206").unwrap().0, vec![0..206]);
+        assert_eq!(parse_location("4821..>5028").unwrap().0, vec![4820..5028]);
+        assert_eq!(parse_location("7").unwrap().0, vec![6..7]);
+        assert!(parse_location("J00194.1:100..202").is_err());
+        assert!(parse_location("0..5").is_err());
+    }
+
+    #[test]
+    fn rna_and_errors() {
+        let t = "LOCUS       x      4 bp    ss-RNA     linear   VRL 01-JAN-2000\nORIGIN\n        1 acgu\n//\n";
+        let r = parse(t).unwrap();
+        assert_eq!(r[0].kind, SeqKind::Rna);
+        assert_eq!(r[0].topology, Topology::Linear);
+
+        assert!(parse("LOCUS x 4 bp DNA linear\nORIGIN\n//\n").is_err());
+        assert!(parse("hola\n").is_err());
+        assert!(parse("").is_err());
+    }
+}
