@@ -1,4 +1,5 @@
 mod sequence;
+pub mod edit;
 
 pub use sequence::{Feature, Sequence, Strand, Topology};
 
