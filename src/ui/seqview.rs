@@ -8,10 +8,10 @@ use crate::restriction::{Digest, ENZYMES};
 use crate::model::edit::{self, History};
 use std::ops::Range;
 use std::path::PathBuf;
+use crate::feature_menu::{self, FeatureUi};
 use crate::digest_ui::{self, Agarose, Ladder};
 use std::time::{Duration, Instant};
-use crate::translate_ui::TranslateState;
-
+use crate::orf_score::{Organism, self};
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
 const MAX_LANES: usize = 8;
 pub(crate) const HIDDEN: usize = usize::MAX;
@@ -32,7 +32,12 @@ pub enum DocTab {
 }
 
 impl DocTab {
-    const ALL: [DocTab; 4] = [DocTab::Map, DocTab::Sequence, DocTab::Enzymes, DocTab::Digest];
+    const ALL: [DocTab; 4] = [
+        DocTab::Map,
+        DocTab::Sequence,
+        DocTab::Enzymes,
+        DocTab::Digest,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -98,11 +103,12 @@ pub(crate) struct Layers {
     pub orfs: bool,
     /// Sitios de restricción.
     pub restriction: bool,
+    pub hide_unlikely: bool,
 }
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { annotations: true, orfs: false, restriction: true }
+        Self { annotations: true, orfs: false, restriction: true, hide_unlikely: false }
     }
 }
 
@@ -279,7 +285,8 @@ pub struct SeqViewState {
     pub(crate) scroll_to: Option<usize>, // posición a la que desplazar la vista en el siguiente fotograma
     pub(crate) agarose: Agarose,
     pub(crate) show_uncut: bool,
-    pub(crate) translate: TranslateState,
+    organism: Organism,
+    pub(crate) feature_ui: FeatureUi,
 }
 
 impl SeqViewState {
@@ -322,7 +329,8 @@ impl SeqViewState {
             scroll_to: None,
             agarose: Agarose::default(),
             show_uncut: false,
-            translate: TranslateState::new(code_idx),
+            organism: Organism::default(),
+            feature_ui: FeatureUi::default(),
         }
     }
 
@@ -345,38 +353,46 @@ fn empty_digest() -> Digest {
 
 /// Reparte las features visibles en carriles sin solapes. Las anotaciones tienen prioridad
 /// (por posición) y los ORFs entran después, de mayor a menor. Las capas ocultas quedan en HIDDEN.
+fn frame_of(f: &Feature) -> i32 {
+    f.qualifier("frame")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(0)
+}
+
+fn lane_is_free(lane: &[(usize, usize)], ranges: &[(usize, usize)]) -> bool {
+    ranges
+        .iter()
+        .all(|&(s, e)| lane.iter().all(|&(os, oe)| e <= os || s >= oe))
+}
+
+/// Reparte las features visibles en carriles sin solapes. Las anotaciones van primero
+/// (por posición) y los ORFs después, con una fila por marco de lectura.
+/// Las capas ocultas quedan en HIDDEN.
 fn compute_lanes(seq: &Sequence, layers: &Layers) -> (Vec<usize>, usize) {
     let visible = |f: &Feature| {
         f.kind != "source"
-            && if is_orf_kind(&f.kind) { layers.orfs } else { layers.annotations }
+            && if is_orf_kind(&f.kind) {
+                layers.orfs
+                    && !(layers.hide_unlikely && f.qualifier("orf_verdict") == Some("unlikely"))
+            } else {
+                layers.annotations
+            }
+    };
+    let ranges_of = |i: usize| -> Vec<(usize, usize)> {
+        seq.features[i].ranges.iter().map(|r| (r.start, r.end)).collect()
     };
 
     let mut lanes = vec![HIDDEN; seq.features.len()];
     let mut occupied: Vec<Vec<(usize, usize)>> = Vec::new();
 
-    let mut order: Vec<usize> = (0..seq.features.len())
-        .filter(|&i| visible(&seq.features[i]))
+    let mut annots: Vec<usize> = (0..seq.features.len())
+        .filter(|&i| visible(&seq.features[i]) && !is_orf_kind(&seq.features[i].kind))
         .collect();
-    order.sort_by_key(|&i| {
-        let f = &seq.features[i];
-        let orf = is_orf_kind(&f.kind);
-        let key = if orf { usize::MAX - (f.end() - f.start()) } else { f.start() };
-        (orf, key)
-    });
+    annots.sort_by_key(|&i| seq.features[i].start());
 
-    for i in order {
-        let ranges: Vec<(usize, usize)> = seq.features[i]
-            .ranges
-            .iter()
-            .map(|r| (r.start, r.end))
-            .collect();
-
-        let free = |lane: &Vec<(usize, usize)>| {
-            ranges
-                .iter()
-                .all(|&(s, e)| lane.iter().all(|&(os, oe)| e <= os || s >= oe))
-        };
-        match occupied.iter().position(|lane| free(lane)) {
+    for i in annots {
+        let ranges = ranges_of(i);
+        match occupied.iter().position(|lane| lane_is_free(lane, &ranges)) {
             Some(l) => {
                 occupied[l].extend(ranges);
                 lanes[i] = l;
@@ -386,6 +402,37 @@ fn compute_lanes(seq: &Sequence, layers: &Layers) -> (Vec<usize>, usize) {
                 lanes[i] = occupied.len() - 1;
             }
             None => {}
+        }
+    }
+
+    let mut orfs: Vec<usize> = (0..seq.features.len())
+        .filter(|&i| visible(&seq.features[i]) && is_orf_kind(&seq.features[i].kind))
+        .collect();
+    orfs.sort_by_key(|&i| {
+        let f = &seq.features[i];
+        let fr = frame_of(f);
+        (fr < 0, fr.abs(), f.start())
+    });
+
+    let mut frame_lane: Vec<(i32, usize)> = Vec::new();
+    for i in orfs {
+        let fr = frame_of(&seq.features[i]);
+        let ranges = ranges_of(i);
+        let known = frame_lane.iter().find(|(f, _)| *f == fr).map(|&(_, l)| l);
+        let lane = match known {
+            Some(l) if lane_is_free(&occupied[l], &ranges) => Some(l),
+            _ if occupied.len() < MAX_LANES => {
+                occupied.push(Vec::new());
+                Some(occupied.len() - 1)
+            }
+            _ => None,
+        };
+        if let Some(l) = lane {
+            occupied[l].extend(ranges);
+            lanes[i] = l;
+            if known.is_none() {
+                frame_lane.push((fr, l));
+            }
         }
     }
     (lanes, occupied.len())
@@ -419,12 +466,20 @@ fn refresh_orfs(seq: &mut Sequence, view: &mut SeqViewState) {
             seq.residues = o;
         }
         let found = orf::drop_annotated(found, &seq.features, seq.len());
-        seq.features.extend(
-            found
-                .into_iter()
-                .enumerate()
-                .map(|(i, o)| o.into_feature(i + 1)),
-        );
+        let comp = orf_score::Composition::of(seq);
+        let code = &CODES[view.code_idx];
+        let organism = view.organism;
+        let new: Vec<Feature> = found
+            .into_iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let sc = orf_score::score(seq, &o, &comp, code, organism);
+                let mut f = o.into_feature(i + 1);
+                sc.add_qualifiers(&mut f);
+                f
+            })
+            .collect();
+        seq.features.extend(new);
     }
     relayout(seq, view);
 }
@@ -633,7 +688,7 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
             DocTab::Enzymes => digest_ui::enzymes_page(ui, seq, view),
             DocTab::Digest => digest_ui::digest_page(ui, seq, view),
         }
-
+        feature_menu::show(ui.ctx(), seq, view);
         tab_selector(ui, origin, &mut view.tab);
     }
 
@@ -952,6 +1007,20 @@ fn display_contents(
                 for mode in EnzymeFilter::MODES {
                     ui.selectable_value(&mut view.filter, mode, mode.label());
                 }
+                    ui.label("Start signal");
+        egui::ComboBox::from_id_salt("orf_organism")
+            .width(190.0)
+            .selected_text(view.organism.label())
+            .show_ui(ui, |ui| {
+                for o in Organism::ALL {
+                    if ui.selectable_value(&mut view.organism, o, o.label()).changed() {
+                        *orf_dirty = true;
+                    }
+                }
+            });
+        if ui.checkbox(&mut view.layers.hide_unlikely, "Hide unlikely ORFs").changed() {
+            *relayout_needed = true;
+        }
             });
     });
 
@@ -1223,7 +1292,39 @@ fn sequence_page(
                     }
                 }
             }
-
+            if let Some(h) = resp.hover_pos() {
+                let (base, lane) = m.hit(rect.min, h);
+                if let Some(l) = lane {
+                    let hovered = seq.features.iter().enumerate().find(|(i, f)| {
+                        view.lanes[*i] == l && f.ranges.iter().any(|r| r.contains(&base))
+                    });
+                    if let Some((_, f)) = hovered {
+                        let _ = resp.clone().on_hover_text(feature_tip(f));
+                    }
+                }
+            }
+            if resp.secondary_clicked() {
+                if let Some(h) = resp.interact_pointer_pos().or(resp.hover_pos()) {
+                    let (base, lane) = m.hit(rect.min, h);
+                    let on_feature = lane.and_then(|l| {
+                        seq.features
+                            .iter()
+                            .enumerate()
+                            .find(|(i, f)| {
+                                view.lanes[*i] == l && f.ranges.iter().any(|r| r.contains(&base))
+                            })
+                            .map(|(_, f)| f)
+                    });
+                    if let Some(f) = on_feature {
+                        view.feature_ui.open_menu(f, h);
+                    } else if let Some((lo, hi)) = view.selection() {
+                        if (lo..=hi).contains(&base) {
+                            view.feature_ui
+                                .open_menu(&feature_menu::selection_feature(lo, hi), h);
+                        }
+                    }
+                }
+            }
             let painter = ui.painter();
             let text_left = rect.min.x + m.gutter;
             let sel = view.selection();
@@ -1368,8 +1469,8 @@ fn sequence_page(
                     let y0 = top + m.lanes_top() + lane as f32 * m.lane_h + 1.0;
                     let y1 = y0 + m.lane_h - 2.0;
                     let ym = (y0 + y1) / 2.0;
-                    let color = feature_color(&f.kind);
-
+                    let color = if is_orf_kind(&f.kind) { orf_color(f) } else { feature_color(&f.kind) };
+                    let prot = translation_of(f);
                     for r in &f.ranges {
                         let s = r.start.max(bs);
                         let e = r.end.min(be);
@@ -1394,14 +1495,50 @@ fn sequence_page(
 
                         let label =
                             painter.layout_no_wrap(f.name.clone(), small.clone(), Color32::BLACK);
-                        if label.size().x + 6.0 < (x1 - x0) - tip {
-                            painter.text(
+                        if prot.is_none() && label.size().x + 6.0 < (x1 - x0) - tip {                            painter.text(
                                 Pos2::new(x0 + 3.0, ym),
                                 Align2::LEFT_CENTER,
                                 &f.name,
                                 small.clone(),
                                 Color32::from_black_alpha(220),
                             );
+                        }
+                    }
+                                        if let Some(p) = prot {
+                        let skip = codon_skip(f);
+                        let ink = Color32::from_black_alpha(230);
+                        for (pos, k) in codon_marks(f, bs, be, skip) {
+                            let cx = m.x_of(text_left, pos - bs) + m.cw / 2.0;
+                            match p.as_bytes().get(k) {
+                                Some(&a) => {
+                                    painter.text(
+                                        Pos2::new(cx, ym),
+                                        Align2::CENTER_CENTER,
+                                        (a as char).to_string(),
+                                        small.clone(),
+                                        ink,
+                                    );
+                                }
+                                None if k == p.len() => {
+                                    let r = Rect::from_center_size(
+                                        Pos2::new(cx, ym),
+                                        vec2(m.cw * 1.4, (y1 - y0) - 2.0),
+                                    );
+                                    painter.rect_filled(
+                                        r,
+                                        egui::CornerRadius::same(2),
+                                        Color32::from_rgb(214, 56, 50),
+                                    );
+                                    painter.text(
+                                        r.center(),
+                                        Align2::CENTER_CENTER,
+                                        "*",
+                                        small.clone(),
+                                        Color32::WHITE,
+                                    );
+                                }
+                                None => {}
+                            }
                         }
                     }
                 }
@@ -1422,7 +1559,7 @@ fn grouped(chars: impl Iterator<Item = char>) -> String {
     s
 }
 
-fn complement(base: char, rna: bool) -> char {
+pub fn complement(base: char, rna: bool) -> char {
     let c = match base.to_ascii_uppercase() {
         'A' => {
             if rna { 'U' } else { 'T' }
@@ -1469,4 +1606,137 @@ pub(crate) fn feature_color(kind: &str) -> Color32 {
             Color32::from_rgb(r, g, b)
         }
     }
+}
+
+/// Traducción guardada en el feature (ORFs detectados y CDS anotadas).
+pub fn translation_of(f: &Feature) -> Option<&str> {
+    if is_orf_kind(&f.kind) || f.kind == "CDS" {
+        f.qualifier("translation").filter(|t| !t.is_empty())
+    } else {
+        None
+    }
+}
+
+/// Bases que se saltan al principio de la lectura (codon_start de una CDS).
+pub(crate) fn codon_skip(f: &Feature) -> usize {
+    if f.kind == "CDS" {
+        f.qualifier("codon_start")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(0, |c| c.clamp(1, 3) - 1)
+    } else {
+        0
+    }
+}
+
+/// Codones cuya base central cae en [bs, be): (posición de esa base, índice de codón).
+/// El índice cuenta en orden de lectura, también en la hebra reversa.
+pub(crate) fn codon_marks(f: &Feature, bs: usize, be: usize, skip: usize) -> Vec<(usize, usize)> {
+    let total: usize = f.ranges.iter().map(|r| r.end - r.start).sum();
+    let mut out = Vec::new();
+    let mut off = 0;
+    for r in &f.ranges {
+        for pos in r.start.max(bs)..r.end.min(be) {
+            let j = off + pos - r.start;
+            let i = if f.strand == Strand::Reverse { total - 1 - j } else { j };
+            if i >= skip && (i - skip) % 3 == 1 {
+                out.push((pos, (i - skip) / 3));
+            }
+        }
+        off += r.end - r.start;
+    }
+    out
+}
+
+/// Color de un ORF según hebra y marco (+1..+3 / −1..−3), pensado para tema oscuro.
+fn orf_color(f: &Feature) -> Color32 {
+    const FWD: [(u8, u8, u8); 3] = [(240, 170, 80), (236, 198, 96), (226, 146, 98)];
+    const REV: [(u8, u8, u8); 3] = [(120, 192, 120), (104, 202, 162), (152, 196, 100)];
+    let frame = f
+        .qualifier("frame")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(1);
+    let k = (frame.unsigned_abs() as usize).clamp(1, 3) - 1;
+    let (r, g, b) = if f.strand == Strand::Reverse { REV[k] } else { FWD[k] };
+    let c = Color32::from_rgb(r, g, b);
+    if f.qualifier("orf_verdict") == Some("unlikely") {
+        return c.gamma_multiply(0.55);
+    }
+    Color32::from_rgb(r, g, b)
+}
+
+/// Color de un feature en cualquier vista: los ORFs usan hebra, marco y veredicto.
+pub(crate) fn display_color(f: &Feature) -> Color32 {
+    if is_orf_kind(&f.kind) { orf_color(f) } else { feature_color(&f.kind) }
+}
+
+/// Letras de aminoácidos (y cuadro rojo de parada) de un feature con traducción.
+/// `cx_of` da la x del centro de la base `pos`; [lo, hi) es el tramo visible.
+pub(crate) fn draw_codon_letters(
+    p: &egui::Painter,
+    f: &Feature,
+    lo: usize,
+    hi: usize,
+    cx_of: &dyn Fn(usize) -> f32,
+    ym: f32,
+    half_h: f32,
+    font: &FontId,
+    cw: f32,
+) {
+    let Some(prot) = translation_of(f) else { return };
+    let ink = Color32::from_black_alpha(230);
+    for (pos, k) in codon_marks(f, lo, hi, codon_skip(f)) {
+        let cx = cx_of(pos);
+        match prot.as_bytes().get(k) {
+            Some(&a) => {
+                p.text(Pos2::new(cx, ym), Align2::CENTER_CENTER, (a as char).to_string(), font.clone(), ink);
+            }
+            None if k == prot.len() => {
+                let r = Rect::from_center_size(Pos2::new(cx, ym), vec2(cw * 0.9, half_h * 2.0 - 2.0));
+                p.rect_filled(r, egui::CornerRadius::same(2), Color32::from_rgb(214, 56, 50));
+                p.text(r.center(), Align2::CENTER_CENTER, "*", font.clone(), Color32::WHITE);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Masa molecular media en kDa (residuos + agua).
+pub fn protein_kda(p: &str) -> f32 {
+    let da: f32 = p
+        .chars()
+        .map(|c| match c {
+            'A' => 71.079, 'R' => 156.188, 'N' => 114.104, 'D' => 115.089,
+            'C' => 103.139, 'E' => 129.116, 'Q' => 128.131, 'G' => 57.052,
+            'H' => 137.141, 'I' | 'L' => 113.159, 'K' => 128.174, 'M' => 131.193,
+            'F' => 147.177, 'P' => 97.117, 'S' => 87.078, 'T' => 101.105,
+            'W' => 186.213, 'Y' => 163.176, 'V' => 99.133,
+            _ => 0.0,
+        })
+        .sum::<f32>()
+        + 18.015;
+    da / 1000.0
+}
+
+pub fn feature_tip(f: &Feature) -> String {
+    let bp: usize = f.ranges.iter().map(|r| r.end - r.start).sum();
+    let ranges = f
+        .ranges
+        .iter()
+        .map(|r| format!("{}..{}", r.start + 1, r.end))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut s = format!("{} ({})\n{} = {} bp", f.name, f.strand.symbol(), ranges, bp);
+    if let Some(fr) = f.qualifier("frame") {
+        s.push_str(&format!(" · frame {fr}"));
+    }
+    if let Some(p) = translation_of(f) {
+        s.push_str(&format!("\n{} amino acids = {:.1} kDa", p.len(), protein_kda(p)));
+    }
+        for (key, label) in [("start_signal", "Start"), ("chance_e", "Chance E"), ("orf_verdict", "Verdict")] {
+        if let Some(v) = f.qualifier(key) {
+            s.push_str(&format!("\n{label}: {v}"));
+        }
+    }
+    s.push_str("\nClick to select the whole feature");
+    s
 }

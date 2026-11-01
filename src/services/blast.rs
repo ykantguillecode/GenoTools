@@ -1,0 +1,102 @@
+//! Envío de búsquedas al NCBI BLAST (Common URL API) y apertura de los resultados.
+
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+const URL: &str = "https://blast.ncbi.nlm.nih.gov/Blast.cgi";
+const TOOL: &str = "gene-rs";
+/// El NCBI pide un correo de contacto; ponlo aquí si quieres enviarlo.
+const EMAIL: Option<&str> = None;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BlastKind {
+    Nucleotide,
+    Protein,
+}
+
+impl BlastKind {
+    fn program(self) -> &'static str {
+        match self {
+            BlastKind::Nucleotide => "blastn",
+            BlastKind::Protein => "blastp",
+        }
+    }
+
+    fn database(self) -> &'static str {
+        match self {
+            BlastKind::Nucleotide => "core_nt",
+            BlastKind::Protein => "nr",
+        }
+    }
+}
+
+pub struct Submitted {
+    pub rid: String,
+    pub rtoe: u32,
+}
+
+pub struct BlastJob {
+    pub rx: Receiver<Result<Submitted, String>>,
+}
+
+pub fn results_url(rid: &str) -> String {
+    format!("{URL}?CMD=Get&RID={rid}")
+}
+
+/// Envía la búsqueda en un hilo y devuelve el canal por el que llegará el RID.
+pub fn submit(kind: BlastKind, label: &str, query: &str) -> BlastJob {
+    let (tx, rx) = channel();
+    let fasta = format!(">{}\n{}", label.replace(['\n', '\r'], " "), query);
+    std::thread::spawn(move || {
+        let _ = tx.send(put(kind, &fasta));
+    });
+    BlastJob { rx }
+}
+
+fn put(kind: BlastKind, fasta: &str) -> Result<Submitted, String> {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
+    let mut form: Vec<(&str, &str)> = vec![
+        ("CMD", "Put"),
+        ("PROGRAM", kind.program()),
+        ("DATABASE", kind.database()),
+        ("QUERY", fasta),
+        ("SHORT_QUERY_ADJUST", "true"),
+        ("tool", TOOL),
+    ];
+    if let Some(e) = EMAIL {
+        form.push(("email", e));
+    }
+
+    let body = agent
+        .post(URL)
+        .send_form(&form)
+        .map_err(|e| format!("no se pudo contactar con el NCBI: {e}"))?
+        .into_string()
+        .map_err(|e| format!("respuesta ilegible: {e}"))?;
+
+    let rid = field(&body, "RID").ok_or("el NCBI no devolvió un RID")?;
+    let rtoe = field(&body, "RTOE").and_then(|v| v.parse().ok()).unwrap_or(0);
+    Ok(Submitted { rid, rtoe })
+}
+
+/// Busca líneas del tipo `RID = XXXX` en la respuesta.
+fn field(body: &str, key: &str) -> Option<String> {
+    body.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?;
+        let v = rest.trim();
+        (!v.is_empty()).then(|| v.to_owned())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rid_and_rtoe() {
+        let body = "<!--QBlastInfoBegin\n    RID = ABC123XYZ\n    RTOE = 18\nQBlastInfoEnd\n-->";
+        assert_eq!(field(body, "RID").as_deref(), Some("ABC123XYZ"));
+        assert_eq!(field(body, "RTOE").as_deref(), Some("18"));
+        assert_eq!(field("nada", "RID"), None);
+    }
+}
