@@ -1,0 +1,140 @@
+All Features
+
+Molecular Cloning
+
+    Restriction Cloning
+    Gateway Cloning
+    Gibson Assembly
+    NEBuilder HiFi Assembly
+    In-Fusion Cloning
+    TA & GC Cloning
+    TOPO Cloning
+    Golden Gate Cloning
+
+Primers
+
+    Design primers
+    Automatic design of primers for cloning procedures
+    Anneal two oligos to form a double-stranded product
+
+PCR and Mutagenesis
+
+    Simulate PCR
+    Overlap extension PCR
+    Primer-directed mutagenesis
+    Codon modification based on codon usage
+    Silent mutagenesis to add or remove restriction sites
+
+Restriction Enzyme Sets
+
+    Predefined enzyme sets - by company or cutter
+    Create custom enzyme sets
+    View detailed enzyme information
+    Rich support for methylation sensitivity and associated error prevention
+
+Data Management
+
+    Project folder and file management from within SnapGene
+    Import from common file formats including annotations and notes
+    Export to standard formats
+
+Import File Formats
+
+    Alignment Formats
+    ApE
+    CLC Bio (Older versions)
+    Clone Manager
+    DNA Strider
+    DNADynamo
+    DNASIS
+    DNAssist
+    DNASTAR Lasergene®
+    DS Gene
+    EMBL (ENA)
+    EnzymeX
+    GenBank / DDBJ
+    Gene Construction Kit®
+    Geneious
+    GeneTool
+    Genome Compiler
+    Jellyfish
+    MacVector
+    pDRAW32
+    Serial Cloner
+    Swiss-Prot
+    Vector NTI®
+    Visual Cloning
+
+Agarose Gel Simulation
+
+    Simulate and Save agarose gels
+    Simulate a Restriction Digest
+    Simulate a PCR Amplification
+    Comprehensive collection of MW markers
+
+Features / Annotations
+
+    Create and edit features
+    Automatic annotation of common features
+    Create and use custom feature Types
+    Annotate novel features manually
+    Sophisticated numbering of feature translations
+    Support for ribosomal slippage
+
+Translations
+
+    View and edit translated features
+    Open reading frames (ORFs)
+    Whole-sequence translations
+    Check reading frames for gene fusions
+    Make Protein (from DNA)
+    Reverse Translate (from Protein)
+
+Alignment
+
+    Align DNA sequences with a reference sequence
+    Verify cloning or mutagenesis
+    Align cDNA to a chromosome
+    Pairwise and multi sequence DNA and Protein alignment
+    Choice of alignment algorithms - Clustal Omega, MAFFT, MUSCLE, T-Coffee
+    Contig Assembly (De novo assembly of Sanger reads using CAP3)
+
+Visualizing
+
+    See multiple views of DNA, RNA and Protein sequences
+    Large sequence support - browse chromosome size sequences
+    Edit DNA, RNA and protein sequences
+    Color code sequences
+    Visualize sequence %G+C
+    Visualize predicted ssDNA, ssRNA and Oligonucleotide secondary structures
+
+History Tracking
+
+    Comprehensive “undo” capability
+    See a graphical history of a product
+    Use optional history colors to identify the most recent change to a sequence
+    Create and share Collections
+
+Search
+
+    Search for DNA, RNA or protein sequences
+    Search for enzymes, features or primers
+
+General
+
+    Cross platform compatibility - Windows, macOS, Ubuntu
+    Viewer mode when not activated allows viewing and basic editing of SnapGene files by anyone
+
+
+
+
+    | Fase                       | Qué incluye                                                                                                                                                     | Por qué en este orden                                                                                     | Esfuerzo   |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------- |
+| 1. Base de edición         | Editar secuencia y features, deshacer/rehacer con historial, guardar y exportar (GenBank, FASTA), búsqueda de secuencias, enzimas y features                    | Casi todo lo demás modifica secuencias. Sin undo y guardado, clonar o mutar es peligroso                  | Medio      |
+| 2. Enzimas y traducciones  | Conjuntos predefinidos y propios, información de enzima, metilación, traducción de features, traducir toda la secuencia, proteína desde ADN, traducción inversa | Ya tienes ENZYMES, la digestión y los códigos genéticos                                                   | Medio      |
+| 3. Geles y fragmentos      | Simulación de digestión en gel, marcadores de peso molecular, guardar geles                                                                                     | Ya tienes fragments(), así que es una ganancia rápida                                                     | Bajo       |
+| 4. Primers y PCR           | Tm (vecino más próximo), diseño de primers, anillar oligos, simular PCR, mutagénesis dirigida, PCR por solapamiento                                             | Necesita edición y búsqueda; los cálculos de Tm son la pieza delicada                                     | Alto       |
+| 5. Clonación               | Restricción, Golden Gate, Gibson/NEBuilder/In-Fusion, TA/GC/TOPO, Gateway                                                                                       | Restricción y Golden Gate reutilizan la digestión. Las de homología necesitan primers y solapes           | Alto       |
+| 6. Alineamientos           | Pareado propio, múltiple y contigs mediante MAFFT, MUSCLE o Clustal                                                                                             | Pareado es un algoritmo conocido. Para múltiple conviene llamar a herramientas externas, no reescribirlas | Alto       |
+| 7. Visualización avanzada  | %GC, colores, estructuras secundarias, secuencias grandes                                                                                                       | Las secuencias de cromosoma exigen cambiar residues: String por una estructura indexada                   | Medio–alto |
+| 8. Formatos de importación | EMBL y Swiss-Prot primero; el resto después                                                                                                                     | Los de aplicaciones comerciales suelen ser binarios o poco documentados                                   | Variable   |

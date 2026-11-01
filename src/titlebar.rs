@@ -1,38 +1,171 @@
 use eframe::egui::{
-    self, Align2, Color32, FontId, PointerButton, Rect, Sense, ViewportCommand, vec2,
+    self, Align, Align2, Color32, FontId, Layout, PointerButton, Rect, Sense, ViewportCommand, vec2,
 };
 
+use crate::home::HomeAction;
+use crate::seqview::DocTab;
+
 const HEIGHT: f32 = 32.0;
+const MENU_LEFT: f32 = 84.0;
 
-pub fn show(ui: &mut egui::Ui, title: &str) {
-    egui::Panel::top("title_bar").show(ui, |ui| {
-        let (rect, bar) = ui.allocate_exact_size(
-            vec2(ui.available_width(), HEIGHT),
-            Sense::click_and_drag(),
-        );
-
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            title,
-            FontId::proportional(13.0),
-            ui.visuals().weak_text_color(),
-        );
-
-        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-        if bar.double_clicked() {
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        }
-        if bar.drag_started_by(PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-
-        traffic_lights(ui, rect, maximized);
-    });
+/// Lo que los menús necesitan saber del estado de la aplicación.
+pub struct MenuState {
+    pub has_doc: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub has_selection: bool,
+    pub tab: Option<DocTab>,
+    pub tabs: Vec<String>,
+    pub active: usize,
 }
 
-fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) {
+/// Devuelve true si se ha pedido cerrar la aplicación (botón rojo o File → Quit).
+pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState, action: &mut HomeAction) -> bool {
+    let mut close = false;
+    egui::Panel::top("title_bar")
+        .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
+        .show(ui, |ui| {
+            let (rect, bar) = ui.allocate_exact_size(
+                vec2(ui.available_width(), HEIGHT),
+                Sense::click_and_drag(),
+            );
+
+            ui.painter().text(
+                rect.right_center() - vec2(14.0, 0.0),
+                Align2::RIGHT_CENTER,
+                title,
+                FontId::proportional(13.0),
+                ui.visuals().weak_text_color(),
+            );
+
+            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            if bar.double_clicked() {
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            }
+            if bar.drag_started_by(PointerButton::Primary) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+
+            close = traffic_lights(ui, rect, maximized);
+
+            let menu_rect = Rect::from_min_max(
+                rect.left_top() + vec2(MENU_LEFT, 0.0),
+                rect.right_bottom() - vec2(110.0, 0.0),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(menu_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        if menus(ui, st, action) {
+                            close = true;
+                        }
+                    });
+                },
+            );
+        });
+    close
+}
+
+fn item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let mut b = egui::Button::new(label);
+    if !shortcut.is_empty() {
+        b = b.shortcut_text(shortcut);
+    }
+    ui.add_enabled(enabled, b).clicked()
+}
+
+fn check_item(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> bool {
+    ui.add_enabled(enabled, egui::Button::new(label).selected(selected))
+        .clicked()
+}
+
+/// Dibuja los menús; devuelve true si se ha elegido Quit.
+fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
+    let mut quit = false;
+
+    ui.menu_button("File", |ui| {
+        if item(ui, "New Sequence", "", true) {
+            *action = HomeAction::NewSequence;
+        }
+        if item(ui, "Open File…", "", true) {
+            *action = HomeAction::OpenFile;
+        }
+        if item(ui, "Open Folder…", "", true) {
+            *action = HomeAction::OpenFolder;
+        }
+        ui.separator();
+        if item(ui, "Save", "Ctrl+S", st.has_doc) {
+            *action = HomeAction::Save;
+        }
+        if item(ui, "Save As…", "Ctrl+Shift+S", st.has_doc) {
+            *action = HomeAction::SaveAs;
+        }
+        ui.separator();
+        if item(ui, "Close Tab", "", st.active != 0) {
+            *action = HomeAction::CloseTab(st.active);
+        }
+        if item(ui, "Quit", "", true) {
+            quit = true;
+        }
+    });
+
+    ui.menu_button("Edit", |ui| {
+        if item(ui, "Undo", "Ctrl+Z", st.can_undo) {
+            *action = HomeAction::Undo;
+        }
+        if item(ui, "Redo", "Ctrl+Y", st.can_redo) {
+            *action = HomeAction::Redo;
+        }
+        ui.separator();
+        if item(ui, "Copy", "Ctrl+C", st.has_selection) {
+            *action = HomeAction::Copy;
+        }
+        if item(ui, "Select All", "Ctrl+A", st.has_doc) {
+            *action = HomeAction::SelectAll;
+        }
+        ui.separator();
+        if item(ui, "Find…", "Ctrl+F", st.has_doc) {
+            *action = HomeAction::Find;
+        }
+    });
+
+    ui.menu_button("View", |ui| {
+        for (tab, name) in [
+            (DocTab::Map, "Map"),
+            (DocTab::Sequence, "Sequence"),
+            (DocTab::Enzymes, "Enzymes"),
+            (DocTab::Digest, "Digest"),
+        ] {
+            if check_item(ui, name, st.tab == Some(tab), st.has_doc) {
+                *action = HomeAction::SetDocTab(tab);
+            }
+        }
+        ui.separator();
+        if item(ui, "Reset Zoom", "", st.has_doc) {
+            *action = HomeAction::ResetZoom;
+        }
+    });
+
+    ui.menu_button("Window", |ui| {
+        for (i, name) in st.tabs.iter().enumerate() {
+            if check_item(ui, name, i == st.active, true) {
+                *action = HomeAction::SelectTab(i);
+            }
+        }
+    });
+
+    ui.menu_button("Help", |ui| {
+        ui.label(format!("gene-rs {}", env!("CARGO_PKG_VERSION")));
+    });
+
+    quit
+}
+
+fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
+    let mut close = false;
     let radius = 6.0;
     let gap = 20.0;
     let start = bar.left_center() + vec2(18.0, 0.0);
@@ -73,10 +206,11 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) {
         if resp.clicked() {
             let ctx = ui.ctx();
             match i {
-                0 => ctx.send_viewport_cmd(ViewportCommand::Close),
+                0 => close = true,
                 1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
                 _ => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
             }
         }
     }
+    close
 }

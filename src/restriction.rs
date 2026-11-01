@@ -99,7 +99,7 @@ pub static ENZYMES: LazyLock<Vec<Enzyme>> =
     LazyLock::new(|| TABLE.iter().filter_map(|&(n, s)| Enzyme::parse(n, s)).collect());
 
 /// Máscara de bits A=1, C=2, G=4, T/U=8 (códigos IUPAC).
-fn mask(b: u8) -> u8 {
+pub fn mask(b: u8) -> u8 {
     match b.to_ascii_uppercase() {
         b'A' => 1,
         b'C' => 2,
