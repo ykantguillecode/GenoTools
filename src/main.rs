@@ -9,10 +9,10 @@ mod ui;
 
 // Rutas antiguas, para no tocar los `use crate::...` de los demás archivos.
 // Se irán quitando a medida que se actualicen los imports.
-use analysis::{digest, genetic_code, orf, orf_score, restriction, search};
+use analysis::{genetic_code, orf, orf_score, restriction, search};
 use services::blast;
 use ui::{
-    app, digest_ui, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, titlebar,
+    app, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, titlebar,
 };
 
 use eframe::egui;
