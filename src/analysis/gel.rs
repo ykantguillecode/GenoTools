@@ -1,0 +1,224 @@
+//! Marcadores, agarosa y carriles de digestión. Sin dependencias de la interfaz.
+
+use std::collections::BTreeMap;
+
+use crate::analysis::digest::{fragments, Fragment};
+use crate::analysis::restriction::{Site, ENZYMES};
+use crate::model::{Sequence, Topology};
+
+// ---------- Ladders ----------
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ladder {
+    #[default]
+    OneKb,
+    HundredBp,
+    LambdaHindIII,
+    GeneRuler1kb,
+    GeneRuler100Plus,
+    OneKbPlus,
+}
+
+impl Ladder {
+    pub const ALL: [Ladder; 6] = [
+        Ladder::OneKb,
+        Ladder::HundredBp,
+        Ladder::LambdaHindIII,
+        Ladder::GeneRuler1kb,
+        Ladder::GeneRuler100Plus,
+        Ladder::OneKbPlus,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Ladder::OneKb => "1 kb",
+            Ladder::HundredBp => "100 bp",
+            Ladder::LambdaHindIII => "Lambda/HindIII",
+            Ladder::GeneRuler1kb => "GeneRuler 1 kb",
+            Ladder::GeneRuler100Plus => "GeneRuler 100 bp Plus",
+            Ladder::OneKbPlus => "1 Kb Plus (20 bands)",
+        }
+    }
+
+    /// Tamaños de banda de mayor a menor.
+    pub fn bands(self) -> &'static [usize] {
+        match self {
+            Ladder::OneKb => &[10000, 8000, 6000, 5000, 4000, 3000, 2000, 1500, 1000, 500],
+            Ladder::HundredBp => {
+                &[1517, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100]
+            }
+            Ladder::LambdaHindIII => &[23130, 9416, 6557, 4361, 2322, 2027, 564, 125],
+            Ladder::GeneRuler1kb => &[
+                10000, 8000, 6000, 5000, 4000, 3500, 3000, 2500, 2000, 1500, 1000, 750, 500, 250,
+            ],
+            Ladder::GeneRuler100Plus => &[
+                3000, 2000, 1500, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100,
+            ],
+            Ladder::OneKbPlus => &[
+                12000, 11000, 10000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1650, 1000,
+                850, 650, 500, 400, 300, 200, 100,
+            ],
+        }
+    }
+
+    /// Brillo relativo 0..1 de cada banda (las de referencia brillan más).
+    pub fn intensity(self, size: usize) -> f32 {
+        let bright = |yes: bool| if yes { 1.0 } else { 0.55 };
+        match self {
+            Ladder::OneKb => bright(size == 3000),
+            Ladder::HundredBp => bright(size == 500 || size == 1000),
+            Ladder::LambdaHindIII => (size as f32 / 23130.0).sqrt().clamp(0.3, 1.0),
+            Ladder::GeneRuler1kb => bright(matches!(size, 6000 | 3000 | 1000)),
+            Ladder::GeneRuler100Plus => bright(size == 1000 || size == 500),
+            Ladder::OneKbPlus => bright(size == 1650),
+        }
+    }
+}
+
+// ---------- Agarosa ----------
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Agarose {
+    P07,
+    #[default]
+    P10,
+    P15,
+    P20,
+}
+
+impl Agarose {
+    pub const ALL: [Agarose; 4] = [Agarose::P07, Agarose::P10, Agarose::P15, Agarose::P20];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Agarose::P07 => "0.7 %",
+            Agarose::P10 => "1.0 %",
+            Agarose::P15 => "1.5 %",
+            Agarose::P20 => "2.0 %",
+        }
+    }
+
+    /// Rango de resolución típico aproximado (pb).
+    pub fn range(self) -> (f32, f32) {
+        match self {
+            Agarose::P07 => (800.0, 12000.0),
+            Agarose::P10 => (500.0, 10000.0),
+            Agarose::P15 => (200.0, 3000.0),
+            Agarose::P20 => (100.0, 2000.0),
+        }
+    }
+
+    /// Posición normalizada: 0 = pocillo, 1 = frente. Lineal en log10(tamaño);
+    /// la escala va de 2×máximo a mínimo/2, así que no depende de las muestras.
+    pub fn pos(self, size: usize) -> f32 {
+        let (lo, hi) = self.range();
+        let (top, bottom) = (hi * 2.0, lo / 2.0);
+        ((top.log10() - (size as f32).max(1.0).log10()) / (top.log10() - bottom.log10()))
+            .clamp(0.0, 1.0)
+    }
+}
+
+// ---------- Carriles de digestión ----------
+
+pub struct Lane {
+    pub label: String,
+    pub cuts: usize,
+    pub frags: Vec<Fragment>, // ordenados de mayor a menor
+}
+
+pub fn make_lane(label: String, n: usize, circular: bool, mut cuts: Vec<usize>) -> Lane {
+    cuts.sort_unstable();
+    cuts.dedup();
+    if !circular {
+        cuts.retain(|&c| c > 0 && c < n);
+    }
+    let mut frags = fragments(n, circular, &cuts);
+    frags.sort_by(|a, b| b.len.cmp(&a.len).then(a.start.cmp(&b.start)));
+    Lane { label, cuts: cuts.len(), frags }
+}
+
+/// Un carril por enzima elegido (digestión simple) y, con 2 o más, uno combinado.
+pub fn build_lanes(seq: &Sequence, selected: &[usize], sites: &[Site]) -> Vec<Lane> {
+    let enzymes = &*ENZYMES;
+    let n = seq.len();
+    let circular = seq.topology == Topology::Circular;
+    let mut lanes = Vec::new();
+
+    for &i in selected {
+        let cuts: Vec<usize> = sites
+            .iter()
+            .filter(|s| s.enzyme == i)
+            .map(|s| s.top_cut)
+            .collect();
+        lanes.push(make_lane(enzymes[i].name.to_owned(), n, circular, cuts));
+    }
+
+    if selected.len() >= 2 {
+        let cuts: Vec<usize> = sites
+            .iter()
+            .filter(|s| selected.contains(&s.enzyme))
+            .map(|s| s.top_cut)
+            .collect();
+        lanes.push(make_lane("All".to_owned(), n, circular, cuts));
+    }
+    lanes
+}
+
+pub fn last_base(f: &Fragment, n: usize) -> usize {
+    if f.end == 0 { n } else { f.end }
+}
+
+pub fn range_of(f: &Fragment, n: usize) -> (usize, usize) {
+    let wraps = f.end <= f.start;
+    (f.start, if wraps { n - 1 } else { f.end - 1 })
+}
+
+// ---------- Bandas ----------
+
+/// Banda de un carril: fragmentos del mismo tamaño agrupados.
+pub struct Band {
+    pub size: usize,
+    pub count: usize,
+    pub mass: f32,
+    pub range: (usize, usize),
+}
+
+pub fn bands_of(lane: &Lane, n: usize) -> Vec<Band> {
+    let total: usize = lane.frags.iter().map(|f| f.len).sum::<usize>().max(1);
+    let mut map: BTreeMap<usize, (usize, (usize, usize))> = BTreeMap::new();
+    for f in &lane.frags {
+        map.entry(f.len).or_insert((0, range_of(f, n))).0 += 1;
+    }
+    map.into_iter()
+        .rev()
+        .map(|(size, (count, range))| Band {
+            size,
+            count,
+            mass: (size * count) as f32 / total as f32,
+            range,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ladders_are_sorted_and_complete() {
+        for l in Ladder::ALL {
+            assert!(l.bands().windows(2).all(|w| w[0] > w[1]), "{}", l.label());
+        }
+        assert_eq!(Ladder::GeneRuler1kb.bands().len(), 14);
+        assert_eq!(Ladder::GeneRuler100Plus.bands().len(), 14);
+        assert_eq!(Ladder::OneKbPlus.bands().len(), 20);
+    }
+
+    #[test]
+    fn larger_fragments_run_less() {
+        for a in Agarose::ALL {
+            assert!(a.pos(5000) < a.pos(1000));
+            assert!(a.pos(1000) < a.pos(500));
+        }
+    }
+}

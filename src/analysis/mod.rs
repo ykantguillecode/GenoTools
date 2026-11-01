@@ -5,3 +5,4 @@ pub mod orf;
 pub mod orf_score;
 pub mod restriction;
 pub mod search;
+pub mod gel;
