@@ -1,6 +1,5 @@
 use crate::genetic_code::GeneticCode;
 use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
-use std::collections::HashMap;
 use std::ops::Range;
 
 /// ATG con la codificación T=0, C=1, A=2, G=3 (índice = 16*b1 + 4*b2 + b3).
@@ -142,7 +141,6 @@ struct Raw {
 }
 
 /// Busca ORFs en una hebra, en sus propias coordenadas.
-/// Por cada codón de parada se queda con el ORF más largo (primer inicio tras la parada anterior).
 fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
     let n = codes.len();
     if n < 6 {
@@ -154,18 +152,18 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
         codes.to_vec()
     };
 
-    let mut best: HashMap<usize, Raw> = HashMap::new(); // clave: fin del ORF (módulo n)
+    let mut complete: Vec<Raw> = Vec::new();
     let mut partial: Vec<Raw> = Vec::new();
 
     for frame in 0..3 {
-        let mut start: Option<usize> = None;
+        let mut starts: Vec<usize> = Vec::new();
         let mut first_stretch = true; // todavía no hubo parada en este marco
         let mut i = frame;
 
         while i + 3 <= ext.len() {
             let c = &ext[i..i + 3];
             if c.iter().any(|&b| b > 3) {
-                start = None;
+                starts.clear();
                 first_stretch = false;
                 i += 3;
                 continue;
@@ -173,19 +171,13 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
             let idx = c[0] as usize * 16 + c[1] as usize * 4 + c[2] as usize;
 
             if o.code.is_stop(idx) {
-                if let Some(s) = start.take() {
-                    let len = i + 3 - s;
-                    let fits = !circular || len <= n;
-                    if fits && len / 3 - 1 >= o.min_aa {
-                        let key = if circular { (s + len) % n } else { s + len };
-                        let cand = Raw { start: s, len, trunc5: false, trunc3: false };
-                        best.entry(key)
-                            .and_modify(|e| {
-                                if len > e.len {
-                                    *e = cand.clone();
-                                }
-                            })
-                            .or_insert(cand);
+                if !starts.is_empty() {
+                    for s in starts.drain(..) {
+                        let len = i + 3 - s;
+                        let fits = !circular || len <= n;
+                        if fits && len / 3 - 1 >= o.min_aa {
+                            complete.push(Raw { start: s, len, trunc5: false, trunc3: false });
+                        }
                     }
                 } else if o.truncated && !circular && first_stretch {
                     // Marco abierto desde el principio de la secuencia, sin inicio, hasta la parada.
@@ -195,29 +187,32 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
                     }
                 }
                 first_stretch = false;
-            } else if start.is_none() && i < n && o.is_start(idx) {
-                start = Some(i);
+            } else if i < n && o.is_start(idx) {
+                starts.push(i);
             }
             i += 3;
         }
 
         // Tramo que llega al final de la secuencia sin parada.
         if o.truncated && !circular {
-            let open = match start {
-                Some(s) => Some((s, false)),
-                None if first_stretch => Some((frame, true)),
-                None => None,
-            };
-            if let Some((s, t5)) = open {
+            if !starts.is_empty() {
+                for s in starts {
+                    let len = (n - s) / 3 * 3;
+                    if len >= 3 && len / 3 >= o.min_aa {
+                        partial.push(Raw { start: s, len, trunc5: false, trunc3: true });
+                    }
+                }
+            } else if first_stretch {
+                let s = frame;
                 let len = (n - s) / 3 * 3;
                 if len >= 3 && len / 3 >= o.min_aa {
-                    partial.push(Raw { start: s, len, trunc5: t5, trunc3: true });
+                    partial.push(Raw { start: s, len, trunc5: true, trunc3: true });
                 }
             }
         }
     }
 
-    let mut v: Vec<Raw> = best.into_values().chain(partial).collect();
+    let mut v: Vec<Raw> = complete.into_iter().chain(partial).collect();
     v.sort_by_key(|r| (r.start, r.len));
     v
 }
@@ -283,6 +278,7 @@ pub fn find_orfs(seq: &Sequence, o: &OrfOptions) -> Vec<Orf> {
             });
         }
     }
+    let mut out = keep_longest(out, n);
     out.sort_by_key(|o| o.ranges[0].start);
     out
 }
@@ -374,11 +370,12 @@ mod tests {
     }
 
     #[test]
-    fn longest_orf_per_stop() {
+    fn nested_starts_keep_longest() {
         let o = find_orfs(&seq("ATGATGAAATAA", false), &opts(1, 1, false));
-        assert_eq!(o.len(), 1);
-        assert_eq!(o[0].ranges, vec![0..12]);
-        assert_eq!(o[0].protein, "MMK");
+        let fwd: Vec<_> = o.iter().filter(|o| o.strand == Strand::Forward).collect();
+        assert_eq!(fwd.len(), 1);
+        assert_eq!(fwd[0].ranges, vec![0..12]);
+        assert_eq!(fwd[0].protein, "MMK");
     }
 
     #[test]
@@ -405,4 +402,30 @@ mod tests {
         // Sin anotaciones (FASTA): no se comprueba nada.
         assert_eq!(drop_annotated(found(), &[], 9).len(), 1);
     }
+}
+
+/// Entre los ORFs que comparten hebra y parada (mismo marco), conserva solo el más largo.
+/// Los truncados en 3' no tienen parada: se agrupan por hebra y marco.
+fn keep_longest(orfs: Vec<Orf>, n: usize) -> Vec<Orf> {
+    use std::collections::{HashMap, HashSet};
+    let mut best: HashMap<(bool, usize, bool), usize> = HashMap::new();
+    for (i, o) in orfs.iter().enumerate() {
+        let key = (
+            o.strand == Strand::Reverse,
+            if o.trunc3 { n + o.frame.unsigned_abs() as usize } else { o.stop_edge(n) },
+            o.trunc3,
+        );
+        match best.get(&key) {
+            Some(&j) if orfs[j].aa >= o.aa => {}
+            _ => {
+                best.insert(key, i);
+            }
+        }
+    }
+    let keep: HashSet<usize> = best.into_values().collect();
+    orfs.into_iter()
+        .enumerate()
+        .filter(|(i, _)| keep.contains(i))
+        .map(|(_, o)| o)
+        .collect()
 }

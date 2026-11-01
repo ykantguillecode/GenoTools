@@ -3,7 +3,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::search::Marks;
 use crate::restriction::ENZYMES;
-use crate::seqview::{feature_color, SeqViewState, HIDDEN};
+use crate::seqview::{display_color, draw_codon_letters, feature_tip, SeqViewState, HIDDEN};
+use crate::feature_menu::selection_feature;
 
 const BAND_W: f32 = 14.0;
 const BAND_GAP: f32 = 3.0;
@@ -315,8 +316,7 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
         }
         let (y0, y1) = (lane_y(lane), lane_y(lane) + BAND_W);
         let ym = (y0 + y1) / 2.0;
-        let color = feature_color(&f.kind);
-
+        let color = display_color(f);
         for g in &f.ranges {
             if g.start >= g.end {
                 continue;
@@ -353,6 +353,19 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
                         Color32::from_black_alpha(220),
                     );
                 }
+            }
+        }
+                // Aminoácidos sobre la barra cuando cada codón es lo bastante ancho.
+        if 3.0 * w / span >= 14.0 {
+            for &sh in shifts {
+                let hi_f = vs + span - sh;
+                if hi_f <= 0.0 {
+                    continue;
+                }
+                let lo = (vs - sh).max(0.0) as usize;
+                let hi = (hi_f.ceil() as usize + 1).min(n);
+                let cx_of = |pos: usize| xr(pos as f32 + sh + 0.5);
+                draw_codon_letters(&p, f, lo, hi, &cx_of, (y0 + y1) / 2.0, BAND_W / 2.0, &small, w / span);
             }
         }
     }
@@ -530,6 +543,28 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
             }
         }
     }
+    if let Some(pp) = resp.hover_pos() {
+        let base = base_at(pp.x).min(n - 1);
+        let hovered = seq.features.iter().enumerate().find(|(i, f)| {
+            let lane = view.lanes[*i];
+            lane != HIDDEN
+                && pp.y >= lane_y(lane)
+                && pp.y <= lane_y(lane) + BAND_W
+                && f.ranges.iter().any(|g| g.contains(&base))
+        });
+        if let Some((_, f)) = hovered {
+            let _ = resp.clone().on_hover_text(feature_tip(f));
+            if resp.secondary_clicked() {
+                view.feature_ui.open_menu(f, pp);
+            }
+        } else if resp.secondary_clicked() {
+            if let Some((lo, hi)) = view.selection() {
+                if (lo..=hi).contains(&base) {
+                    view.feature_ui.open_menu(&selection_feature(lo, hi), pp);
+                }
+            }
+        }
+    }
 }
 
 // ======================= Mapa circular =======================
@@ -653,8 +688,7 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
             continue;
         }
         let rm = lane_r(lane);
-        let color = feature_color(&f.kind);
-
+        let color = display_color(f);
         for g in &f.ranges {
             if g.start >= g.end {
                 continue;
@@ -823,6 +857,28 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
                     view.head = b;
                 }
                 None => view.anchor = None,
+            }
+        }
+    }
+        if let Some(pp) = resp.hover_pos() {
+        let base = pos_of(center, pp, n);
+        let d = (pp - center).length();
+        let hovered = seq.features.iter().enumerate().find(|(i, f)| {
+            let lane = view.lanes[*i];
+            lane != HIDDEN
+                && (d - lane_r(lane)).abs() <= BAND_W / 2.0 + 3.0
+                && f.ranges.iter().any(|g| g.contains(&base))
+        });
+        if let Some((_, f)) = hovered {
+            let _ = resp.clone().on_hover_text(feature_tip(f));
+            if resp.secondary_clicked() {
+                view.feature_ui.open_menu(f, pp);
+            }
+        } else if resp.secondary_clicked() {
+            if let Some((lo, hi)) = view.selection() {
+                if (lo..=hi).contains(&base) {
+                    view.feature_ui.open_menu(&selection_feature(lo, hi), pp);
+                }
             }
         }
     }

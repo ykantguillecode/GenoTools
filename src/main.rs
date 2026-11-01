@@ -1,25 +1,19 @@
 #![allow(dead_code)]
 
-mod app;
-mod fonts;
-mod home;
-mod icons;
-mod formats;
-mod newseq;
-mod tabs;
-mod titlebar;
-mod model;
-mod seqview;
-mod restriction;
-mod digest;
-mod digest_ui;
-mod mapview;
-mod orf;
-mod genetic_code;
+mod analysis;
 mod export;
-mod search;
-mod translate;
-mod translate_ui;
+mod formats;
+mod model;
+mod services;
+mod ui;
+
+// Rutas antiguas, para no tocar los `use crate::...` de los demás archivos.
+// Se irán quitando a medida que se actualicen los imports.
+use analysis::{digest, genetic_code, orf, orf_score, restriction, search};
+use services::blast;
+use ui::{
+    app, digest_ui, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, titlebar,
+};
 
 use eframe::egui;
 

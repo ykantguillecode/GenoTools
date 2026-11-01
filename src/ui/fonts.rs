@@ -7,7 +7,7 @@ pub fn setup(ctx: &egui::Context) {
     fonts.font_data.insert(
         "Inter".to_owned(),
         Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/Inter-Regular.ttf"
+            "../../assets/fonts/Inter-Regular.ttf"
         ))),
     );
 
