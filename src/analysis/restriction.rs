@@ -2,6 +2,9 @@ use crate::model::{SeqKind, Sequence, Topology};
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
+use crate::analysis::iupac::mask;
+pub use crate::analysis::iupac::revcomp;
+
 const MAX_SITE: usize = 32;
 
 /// Notación NEB: "G^AATTC" (palindrómica, corte en hebra superior)
@@ -98,49 +101,6 @@ impl Enzyme {
 pub static ENZYMES: LazyLock<Vec<Enzyme>> =
     LazyLock::new(|| TABLE.iter().filter_map(|&(n, s)| Enzyme::parse(n, s)).collect());
 
-/// Máscara de bits A=1, C=2, G=4, T/U=8 (códigos IUPAC).
-pub fn mask(b: u8) -> u8 {
-    match b.to_ascii_uppercase() {
-        b'A' => 1,
-        b'C' => 2,
-        b'G' => 4,
-        b'T' | b'U' => 8,
-        b'R' => 5,
-        b'Y' => 10,
-        b'S' => 6,
-        b'W' => 9,
-        b'K' => 12,
-        b'M' => 3,
-        b'B' => 14,
-        b'D' => 13,
-        b'H' => 11,
-        b'V' => 7,
-        b'N' => 15,
-        _ => 0,
-    }
-}
-
-fn complement_iupac(c: char) -> char {
-    match c {
-        'A' => 'T',
-        'T' | 'U' => 'A',
-        'C' => 'G',
-        'G' => 'C',
-        'R' => 'Y',
-        'Y' => 'R',
-        'K' => 'M',
-        'M' => 'K',
-        'B' => 'V',
-        'V' => 'B',
-        'D' => 'H',
-        'H' => 'D',
-        c => c,
-    }
-}
-
-pub fn revcomp(s: &str) -> String {
-    s.chars().rev().map(complement_iupac).collect()
-}
 
 /// Posiciones de corte como límites entre bases: c = corte entre la base c-1 y la c (base 0).
 /// En 1-based equivale a "corta tras la base c".
