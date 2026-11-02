@@ -295,6 +295,7 @@ pub struct SeqViewState {
     pub(crate) organism: Organism,
     pub(crate) feature_ui: FeatureUi,
     pub(crate) reaction: TmParams,
+    pub(crate) primers: crate::ui::primers_page::PrimersState,
 }
 
 impl SeqViewState {
@@ -340,6 +341,7 @@ impl SeqViewState {
             organism: Organism::default(),
             feature_ui: FeatureUi::default(),
             reaction: TmParams::default(),
+            primers: crate::ui::primers_page::PrimersState::default(),
         }
     }
 
