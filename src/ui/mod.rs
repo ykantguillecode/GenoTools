@@ -10,3 +10,7 @@ pub mod newseq;
 pub mod seqview;
 pub mod tabs;
 pub mod titlebar;
+pub mod colors;
+pub mod search_bar;
+pub mod doc_tabs;
+pub mod edit_input;

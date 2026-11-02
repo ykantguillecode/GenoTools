@@ -1,11 +1,17 @@
-use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, vec2};
-use crate::search::{Marks, Mode, SearchState};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, vec2};
+use crate::search::{Marks, SearchState};
 use crate::genetic_code::CODES;
 use crate::mapview;
 pub use crate::analysis::iupac::complement;
 pub use crate::analysis::codons::{
     codon_marks, codon_skip, is_orf_kind, protein_kda, translation_of,
 };
+use crate::ui::edit_input::{self, EditCmd};
+use crate::ui::{search_bar, doc_tabs};
+pub use crate::ui::doc_tabs::DocTab;
+use crate::analysis::layout::{compute_lanes, LaneFilter};
+pub use crate::analysis::layout::HIDDEN;
+pub use crate::ui::colors::{display_color};
 use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
 use crate::orf::{self, OrfOptions};
 use crate::restriction::{Digest, ENZYMES};
@@ -18,41 +24,11 @@ use crate::ui::digest_ui;
 use std::time::{Duration, Instant};
 use crate::orf_score::{Organism, self};
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
-const MAX_LANES: usize = 8;
-pub(crate) const HIDDEN: usize = usize::MAX;
 const AUTO_DIGEST_LIMIT: usize = 1_000_000;
 const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
 
 /// Espacio reservado arriba de cada página para el selector flotante.
 pub const TOP_PAD: f32 = 48.0;
-
-// ---------- Pestañas del documento ----------
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum DocTab {
-    Map,
-    Sequence,
-    Enzymes,
-    Digest,
-}
-
-impl DocTab {
-    const ALL: [DocTab; 4] = [
-        DocTab::Map,
-        DocTab::Sequence,
-        DocTab::Enzymes,
-        DocTab::Digest,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            DocTab::Map => "Map",
-            DocTab::Sequence => "Sequence",
-            DocTab::Enzymes => "Enzymes",
-            DocTab::Digest => "Digest",
-        }
-    }
-}
 
 // ---------- Filtro de enzimas ----------
 
@@ -127,9 +103,9 @@ pub struct Document {
     /// Archivo en el que se ha guardado desde la aplicación (Ctrl+S sobrescribe este).
     pub save_path: Option<PathBuf>,
     /// Momento del último cambio, mientras falte recalcular digestión y ORFs.
-    pending: Option<Instant>,
     /// Estado de la búsqueda.
-    search: SearchState,
+    pub(crate) pending: Option<Instant>,
+    pub(crate) search: SearchState,
 }
 
 impl Document {
@@ -240,7 +216,7 @@ impl Document {
         self.search.focus = true;
     }
         /// Selecciona el resultado `i` de la búsqueda y lleva la vista hasta él.
-    fn goto_hit(&mut self, i: usize) {
+    pub(crate) fn goto_hit(&mut self, i: usize) {        
         let n = self.seq.len();
         let Some(h) = self.search.hits.get(i) else {
             return;
@@ -292,8 +268,7 @@ pub struct SeqViewState {
 impl SeqViewState {
     fn new(seq: &Sequence, digest: Digest) -> Self {
         let layers = Layers::default();
-        let (lanes, n_lanes) = compute_lanes(seq, &layers);
-
+        let (lanes, n_lanes) = compute_lanes(seq, layers.lane_filter());
         // Si el archivo declara /transl_table en alguna CDS, se usa ese código genético.
         let code_idx = seq
             .features
@@ -351,97 +326,20 @@ fn empty_digest() -> Digest {
     Digest { sites: Vec::new(), counts: vec![0; ENZYMES.len()] }
 }
 
-/// Reparte las features visibles en carriles sin solapes. Las anotaciones tienen prioridad
-/// (por posición) y los ORFs entran después, de mayor a menor. Las capas ocultas quedan en HIDDEN.
-fn frame_of(f: &Feature) -> i32 {
-    f.qualifier("frame")
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .unwrap_or(0)
-}
-
-fn lane_is_free(lane: &[(usize, usize)], ranges: &[(usize, usize)]) -> bool {
-    ranges
-        .iter()
-        .all(|&(s, e)| lane.iter().all(|&(os, oe)| e <= os || s >= oe))
-}
-
-/// Reparte las features visibles en carriles sin solapes. Las anotaciones van primero
-/// (por posición) y los ORFs después, con una fila por marco de lectura.
-/// Las capas ocultas quedan en HIDDEN.
-fn compute_lanes(seq: &Sequence, layers: &Layers) -> (Vec<usize>, usize) {
-    let visible = |f: &Feature| {
-        f.kind != "source"
-            && if is_orf_kind(&f.kind) {
-                layers.orfs
-                    && !(layers.hide_unlikely && f.qualifier("orf_verdict") == Some("unlikely"))
-            } else {
-                layers.annotations
-            }
-    };
-    let ranges_of = |i: usize| -> Vec<(usize, usize)> {
-        seq.features[i].ranges.iter().map(|r| (r.start, r.end)).collect()
-    };
-
-    let mut lanes = vec![HIDDEN; seq.features.len()];
-    let mut occupied: Vec<Vec<(usize, usize)>> = Vec::new();
-
-    let mut annots: Vec<usize> = (0..seq.features.len())
-        .filter(|&i| visible(&seq.features[i]) && !is_orf_kind(&seq.features[i].kind))
-        .collect();
-    annots.sort_by_key(|&i| seq.features[i].start());
-
-    for i in annots {
-        let ranges = ranges_of(i);
-        match occupied.iter().position(|lane| lane_is_free(lane, &ranges)) {
-            Some(l) => {
-                occupied[l].extend(ranges);
-                lanes[i] = l;
-            }
-            None if occupied.len() < MAX_LANES => {
-                occupied.push(ranges);
-                lanes[i] = occupied.len() - 1;
-            }
-            None => {}
-        }
-    }
-
-    let mut orfs: Vec<usize> = (0..seq.features.len())
-        .filter(|&i| visible(&seq.features[i]) && is_orf_kind(&seq.features[i].kind))
-        .collect();
-    orfs.sort_by_key(|&i| {
-        let f = &seq.features[i];
-        let fr = frame_of(f);
-        (fr < 0, fr.abs(), f.start())
-    });
-
-    let mut frame_lane: Vec<(i32, usize)> = Vec::new();
-    for i in orfs {
-        let fr = frame_of(&seq.features[i]);
-        let ranges = ranges_of(i);
-        let known = frame_lane.iter().find(|(f, _)| *f == fr).map(|&(_, l)| l);
-        let lane = match known {
-            Some(l) if lane_is_free(&occupied[l], &ranges) => Some(l),
-            _ if occupied.len() < MAX_LANES => {
-                occupied.push(Vec::new());
-                Some(occupied.len() - 1)
-            }
-            _ => None,
-        };
-        if let Some(l) = lane {
-            occupied[l].extend(ranges);
-            lanes[i] = l;
-            if known.is_none() {
-                frame_lane.push((fr, l));
-            }
-        }
-    }
-    (lanes, occupied.len())
-}
-
 fn relayout(seq: &Sequence, view: &mut SeqViewState) {
-    let (lanes, n_lanes) = compute_lanes(seq, &view.layers);
+    let (lanes, n_lanes) = compute_lanes(seq, view.layers.lane_filter());    
     view.lanes = lanes;
     view.n_lanes = n_lanes;
+}
+
+impl Layers {
+    fn lane_filter(&self) -> LaneFilter {
+        LaneFilter {
+            annotations: self.annotations,
+            orfs: self.orfs,
+            hide_unlikely: self.hide_unlikely,
+        }
+    }
 }
 
 /// Quita los ORFs anteriores, detecta los nuevos si la capa está activa y reasigna carriles.
@@ -542,125 +440,6 @@ impl Metrics {
     }
 }
 
-enum EditCmd {
-    Replace { start: usize, end: usize, text: String },
-    Undo,
-    Redo,
-}
-
-#[derive(Default)]
-struct Keys {
-    undo: bool,
-    redo: bool,
-    cut: bool,
-    back: bool,
-    del: bool,
-    left: bool,
-    right: bool,
-    home: bool,
-    end: bool,
-    text: String,
-}
-
-/// Teclado del editor. Mueve el cursor directamente y devuelve, como mucho, una edición por fotograma.
-fn edit_input(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Option<EditCmd> {
-    if ui.ctx().egui_wants_keyboard_input() {
-        return None;
-    }
-    let len = seq.len();
-
-    let k = ui.input(|i| {
-        let cmd = i.modifiers.command;
-        let mut k = Keys::default();
-        k.undo = cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z);
-        k.redo = cmd && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
-        for e in &i.events {
-            match e {
-                egui::Event::Text(t) | egui::Event::Paste(t) => k.text.push_str(t),
-                egui::Event::Cut => k.cut = true,
-                _ => {}
-            }
-        }
-        k.back = i.key_pressed(egui::Key::Backspace);
-        k.del = i.key_pressed(egui::Key::Delete);
-        k.left = i.key_pressed(egui::Key::ArrowLeft);
-        k.right = i.key_pressed(egui::Key::ArrowRight);
-        k.home = i.key_pressed(egui::Key::Home);
-        k.end = i.key_pressed(egui::Key::End);
-        k
-    });
-
-    if k.undo {
-        return Some(EditCmd::Undo);
-    }
-    if k.redo {
-        return Some(EditCmd::Redo);
-    }
-
-    let sel = view.selection();
-    // Zona sobre la que actuar: la selección o, si no hay, el cursor.
-    let target: Option<(usize, usize)> = match sel {
-        Some((lo, hi)) => Some((lo, (hi + 1).min(len))),
-        None => match view.caret {
-            Some(c) => Some((c.min(len), c.min(len))),
-            None if len == 0 => Some((0, 0)),
-            None => None,
-        },
-    };
-
-    if k.cut {
-        if let Some((a, b)) = target {
-            if a < b {
-                ui.ctx().copy_text(seq.residues[a..b].to_owned());
-                return Some(EditCmd::Replace { start: a, end: b, text: String::new() });
-            }
-        }
-    }
-    if !k.text.is_empty() {
-        if let Some((a, b)) = target {
-            return Some(EditCmd::Replace { start: a, end: b, text: k.text });
-        }
-    }
-    if k.back || k.del {
-        if sel.is_some() {
-            if let Some((a, b)) = target {
-                return Some(EditCmd::Replace { start: a, end: b, text: String::new() });
-            }
-        } else if let Some(c) = view.caret {
-            let c = c.min(len);
-            if k.back && c > 0 {
-                return Some(EditCmd::Replace { start: c - 1, end: c, text: String::new() });
-            }
-            if k.del && c < len {
-                return Some(EditCmd::Replace { start: c, end: c + 1, text: String::new() });
-            }
-        }
-    }
-
-    if k.left || k.right || k.home || k.end {
-        let new = if k.home {
-            0
-        } else if k.end {
-            len
-        } else if k.left {
-            match sel {
-                Some((lo, _)) => lo,
-                None => view.caret.unwrap_or(0).saturating_sub(1),
-            }
-        } else {
-            match sel {
-                Some((_, hi)) => (hi + 1).min(len),
-                None => (view.caret.unwrap_or(0) + 1).min(len),
-            }
-        };
-        view.anchor = None;
-        view.caret = Some(new);
-        view.caret = Some(new);
-        view.scroll_to = Some(new);
-    }
-    None
-}
-
 // ---------- Punto de entrada ----------
 
 pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
@@ -689,11 +468,10 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
             DocTab::Digest => digest_ui::digest_page(ui, seq, view),
         }
         feature_menu::show(ui.ctx(), seq, view);
-        tab_selector(ui, origin, &mut view.tab);
+        doc_tabs::selector(ui, origin, &mut view.tab);    
     }
 
-    search_bar(ui, doc, origin);
-
+    search_bar::show(ui, doc, origin);
     if let Some(cmd) = cmd {
         match cmd {
             EditCmd::Replace { start, end, text } => doc.replace(start, end, &text),
@@ -704,187 +482,6 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
     }
 }
 
-/// Barra de búsqueda flotante (Ctrl+F), junto al selector de pestañas.
-fn search_bar(ui: &mut egui::Ui, doc: &mut Document, origin: Pos2) {
-    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
-        doc.search.open = true;
-        doc.search.focus = true;
-    }
-    if !doc.search.open {
-        return;
-    }
-
-    // Recalcular resultados cuando hace falta (y no hay un análisis pendiente).
-    if doc.search.dirty && doc.pending.is_none() {
-        let from = doc
-            .view
-            .selection()
-            .map(|s| s.0)
-            .or(doc.view.caret)
-            .unwrap_or(0);
-        doc.search.refresh(&doc.seq, &doc.view.digest, from);
-        if doc.search.jump {
-            doc.search.jump = false;
-            if let Some(i) = doc.search.current {
-                doc.goto_hit(i);
-            }
-        }
-    }
-
-    let ctx = ui.ctx().clone();
-    let id = ui.make_persistent_id("search_bar");
-    let (mut close, mut changed) = (false, false);
-    let mut step: Option<bool> = None;
-
-    egui::Area::new(id)
-        .order(egui::Order::Foreground)
-        .fixed_pos(origin + vec2(320.0, 10.0))
-        .show(&ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (m, label) in [
-                        (Mode::Sequence, "Sequence"),
-                        (Mode::Enzyme, "Enzyme"),
-                        (Mode::Feature, "Feature"),
-                    ] {
-                        if ui.selectable_value(&mut doc.search.mode, m, label).changed() {
-                            changed = true;
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let te = ui.add(
-                        egui::TextEdit::singleline(&mut doc.search.query)
-                            .hint_text("Search…")
-                            .desired_width(190.0),
-                    );
-                    if doc.search.focus {
-                        te.request_focus();
-                        doc.search.focus = false;
-                    }
-                    if te.changed() {
-                        changed = true;
-                    }
-                    if te.lost_focus() {
-                        let (enter, esc, shift) = ui.input(|i| {
-                            (
-                                i.key_pressed(egui::Key::Enter),
-                                i.key_pressed(egui::Key::Escape),
-                                i.modifiers.shift,
-                            )
-                        });
-                        if enter {
-                            step = Some(!shift);
-                            te.request_focus();
-                        }
-                        if esc {
-                            close = true;
-                        }
-                    }
-
-                    if ui.small_button("↑").clicked() {
-                        step = Some(false);
-                    }
-                    if ui.small_button("↓").clicked() {
-                        step = Some(true);
-                    }
-                    let info = match doc.search.current {
-                        Some(i) => format!("{}/{}", i + 1, doc.search.hits.len()),
-                        None if doc.search.query.trim().is_empty() => String::new(),
-                        None => "No matches".to_owned(),
-                    };
-                    ui.weak(info);
-                    if ui.small_button("×").clicked() {
-                        close = true;
-                    }
-                });
-            });
-        });
-
-    if changed {
-        doc.search.dirty = true;
-        doc.search.jump = true;
-        ui.ctx().request_repaint();
-    }
-    if let Some(forward) = step {
-        if let Some(i) = doc.search.step(forward) {
-            doc.goto_hit(i);
-        }
-    }
-    if close {
-        doc.search.open = false;
-    }
-}
-
-/// Píldora flotante con las pestañas, arriba a la izquierda del visor.
-fn tab_selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
-    let font = FontId::proportional(13.0);
-    let (h, pad) = (30.0, 12.0);
-
-    let v = ui.visuals();
-    let bg = v.window_fill;
-    let border = v.widgets.noninteractive.bg_stroke.color;
-    let strong = v.strong_text_color();
-    let weak = v.weak_text_color();
-    let text = v.text_color();
-    let accent = v.selection.stroke.color;
-
-    let widths: Vec<f32> = DocTab::ALL
-        .iter()
-        .map(|t| {
-            ui.painter()
-                .layout_no_wrap(t.label().to_owned(), font.clone(), text)
-                .size()
-                .x
-                + 2.0 * pad
-        })
-        .collect();
-    let total: f32 = widths.iter().sum();
-
-    let rect = Rect::from_min_size(origin + vec2(12.0, 10.0), vec2(total, h));
-    let radius = egui::CornerRadius::same(9);
-    let painter = ui.painter();
-    painter.rect_filled(
-        rect.translate(vec2(0.0, 2.0)).expand(1.0),
-        radius,
-        Color32::from_black_alpha(50),
-    );
-    painter.rect_filled(rect, radius, bg);
-    painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
-
-    let mut x = rect.left();
-    for (t, w) in DocTab::ALL.into_iter().zip(widths) {
-        let item = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(w, h));
-        let resp = ui.interact(item, ui.make_persistent_id(("doc_tab", t.label())), Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let active = *current == t;
-        if resp.clicked() {
-            *current = t;
-        }
-
-        let color = if active {
-            strong
-        } else if resp.hovered() {
-            text
-        } else {
-            weak
-        };
-        let painter = ui.painter();
-        painter.text(item.center(), Align2::CENTER_CENTER, t.label(), font.clone(), color);
-        if active {
-            painter.line_segment(
-                [
-                    Pos2::new(item.left() + pad * 0.6, rect.bottom() - 3.0),
-                    Pos2::new(item.right() - pad * 0.6, rect.bottom() - 3.0),
-                ],
-                Stroke::new(2.0, accent),
-            );
-        }
-        x += w;
-    }
-}
 
 fn header(ui: &mut egui::Ui, seq: &mut Sequence, view: &mut SeqViewState) {
     let topology_before = seq.topology;
@@ -1153,8 +750,7 @@ fn sequence_page(
 ) -> Option<EditCmd> {
     ui.add_space(TOP_PAD);
 
-    let cmd = edit_input(ui, seq, view);
-
+    let cmd = edit_input::read(ui, seq, view);
     if seq.is_empty() {
         ui.weak("Secuencia vacía · escribe bases o pega una secuencia (Ctrl+V).");
         return cmd;
@@ -1469,7 +1065,7 @@ fn sequence_page(
                     let y0 = top + m.lanes_top() + lane as f32 * m.lane_h + 1.0;
                     let y1 = y0 + m.lane_h - 2.0;
                     let ym = (y0 + y1) / 2.0;
-                    let color = if is_orf_kind(&f.kind) { orf_color(f) } else { feature_color(&f.kind) };
+                    let color = display_color(f);
                     let prot = translation_of(f);
                     for r in &f.ranges {
                         let s = r.start.max(bs);
@@ -1557,60 +1153,6 @@ fn grouped(chars: impl Iterator<Item = char>) -> String {
         s.push(c);
     }
     s
-}
-
-
-pub(crate) fn feature_color(kind: &str) -> Color32 {
-    match kind {
-        "CDS" => Color32::from_rgb(120, 190, 120),
-        "gene" => Color32::from_rgb(140, 170, 220),
-        "promoter" => Color32::from_rgb(240, 170, 80),
-        "terminator" => Color32::from_rgb(220, 110, 110),
-        "rep_origin" => Color32::from_rgb(170, 140, 210),
-        "primer_bind" => Color32::from_rgb(110, 200, 200),
-        "misc_feature" => Color32::from_rgb(190, 190, 190),
-        "ORF" => Color32::from_rgb(200, 185, 235),
-        "ORF_partial" => Color32::from_rgb(225, 215, 245),
-        _ => {
-            const P: [(u8, u8, u8); 5] = [
-                (200, 160, 120),
-                (150, 200, 170),
-                (210, 150, 190),
-                (170, 180, 120),
-                (140, 190, 220),
-            ];
-            let h = kind
-                .bytes()
-                .fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-            let (r, g, b) = P[(h % 5) as usize];
-            Color32::from_rgb(r, g, b)
-        }
-    }
-}
-
-/// Codones cuya base central cae en [bs, be): (posición de esa base, índice de codón).
-/// El índice cuenta en orden de lectura, también en la hebra reversa.
-
-/// Color de un ORF según hebra y marco (+1..+3 / −1..−3), pensado para tema oscuro.
-fn orf_color(f: &Feature) -> Color32 {
-    const FWD: [(u8, u8, u8); 3] = [(240, 170, 80), (236, 198, 96), (226, 146, 98)];
-    const REV: [(u8, u8, u8); 3] = [(120, 192, 120), (104, 202, 162), (152, 196, 100)];
-    let frame = f
-        .qualifier("frame")
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .unwrap_or(1);
-    let k = (frame.unsigned_abs() as usize).clamp(1, 3) - 1;
-    let (r, g, b) = if f.strand == Strand::Reverse { REV[k] } else { FWD[k] };
-    let c = Color32::from_rgb(r, g, b);
-    if f.qualifier("orf_verdict") == Some("unlikely") {
-        return c.gamma_multiply(0.55);
-    }
-    Color32::from_rgb(r, g, b)
-}
-
-/// Color de un feature en cualquier vista: los ORFs usan hebra, marco y veredicto.
-pub(crate) fn display_color(f: &Feature) -> Color32 {
-    if is_orf_kind(&f.kind) { orf_color(f) } else { feature_color(&f.kind) }
 }
 
 /// Letras de aminoácidos (y cuadro rojo de parada) de un feature con traducción.
