@@ -6,3 +6,5 @@ pub mod orf_score;
 pub mod restriction;
 pub mod search;
 pub mod gel;
+pub mod iupac;
+pub mod codons;
