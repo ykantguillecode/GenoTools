@@ -12,8 +12,8 @@ use crate::restriction::ENZYMES;
 use crate::search::Marks;
 use crate::ui::colors::display_color;
 use crate::ui::edit_input::{self, EditCmd};
-use crate::ui::seqview::{SeqViewState, TOP_PAD};
 use crate::ui::feature_draw::feature_tip;
+use crate::ui::seqview::{SeqViewState, TOP_PAD};
 
 // ---------- Geometría ----------
 
@@ -148,16 +148,16 @@ pub fn show(
     let groups = (((width - gutter - cw) / cw + 1.0) / 11.0).floor().max(1.0) as usize;
 
     // Cortes visibles según la capa, el filtro y los enzimas elegidos para digerir.
+    // Las etiquetas se crean al dibujar, solo para los bloques que se ven.
     let enzymes = &*ENZYMES;
-    let mut top_cuts: Vec<(usize, String)> = Vec::new();
+    let mut top_cuts: Vec<(usize, usize)> = Vec::new(); // (corte, índice de enzima)
     let mut bottom_cuts: Vec<usize> = Vec::new();
     for s in &view.digest.sites {
         let e = &enzymes[s.enzyme];
         if !view.site_visible(s.enzyme, e.specific_len()) {
             continue;
         }
-        let pos = if s.top_cut == 0 { seq.len() } else { s.top_cut };
-        top_cuts.push((s.top_cut, format!("{} ({})", e.name, pos)));
+        top_cuts.push((s.top_cut, s.enzyme));
         bottom_cuts.push(s.bottom_cut);
     }
     top_cuts.sort_by_key(|c| c.0);
@@ -363,8 +363,13 @@ pub fn show(
                     let lo = top_cuts.partition_point(|c| c.0 < bs);
                     let hi = top_cuts.partition_point(|c| c.0 < hi_bound);
                     let mut row_end = [f32::MIN; 2];
-                    for (c, label) in &top_cuts[lo..hi] {
-                        let x = x_at(*c);
+                    for &(c, enz) in &top_cuts[lo..hi] {
+                        let label = format!(
+                            "{} ({})",
+                            enzymes[enz].name,
+                            if c == 0 { seq.len() } else { c }
+                        );
+                        let x = x_at(c);
                         let w = label.chars().count() as f32 * small_cw + 6.0;
                         let mut y_start = y_seq;
                         let slot = (0..2).find(|&r| x >= row_end[r]);

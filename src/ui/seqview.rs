@@ -1,7 +1,8 @@
-use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, vec2};
-use crate::search::{Marks, SearchState};
-use crate::genetic_code::CODES;
-use crate::mapview;
+use eframe::egui::{self, Align2, FontId, Sense, Stroke, vec2};
+use std::time::{Duration, Instant};
+use std::ops::Range;
+use std::path::PathBuf;
+
 
 pub use crate::analysis::iupac::complement;
 pub use crate::analysis::codons::{is_orf_kind, protein_kda, translation_of,};
@@ -10,6 +11,9 @@ pub use crate::analysis::layout::HIDDEN;
 pub use crate::ui::colors::display_color;
 pub use crate::ui::feature_draw::{draw_codon_letters, feature_tip};
 
+use crate::ui::primers_page;
+use crate::ui::status_bar;
+use crate::analysis::tm::{TmParams};
 use crate::ui::sequence_page;
 use crate::ui::edit_input::{EditCmd};
 use crate::ui::{display_panel, doc_tabs, search_bar};
@@ -18,16 +22,19 @@ use crate::model::{Feature, SeqKind, Sequence, Topology};
 use crate::orf::{self, OrfOptions};
 use crate::restriction::{Digest, ENZYMES};
 use crate::model::edit::{self, History};
-use std::ops::Range;
-use std::path::PathBuf;
+use crate::search::{Marks, SearchState};
+use crate::genetic_code::CODES;
+use crate::mapview;
 use crate::feature_menu::{self, FeatureUi};
 use crate::analysis::gel::{Agarose, Ladder};
 use crate::ui::digest_ui;
-use std::time::{Duration, Instant};
 use crate::orf_score::{Organism, self};
 
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
 pub(crate) const AUTO_DIGEST_LIMIT: usize = 1_000_000;
+/// Rango de longitudes de selección para el que se muestra la Tm en la barra de estado.
+pub(crate) const TM_MIN_LEN: usize = 6;
+pub(crate) const TM_MAX_LEN: usize = 100;
 
 /// Espacio reservado arriba de cada página para el selector flotante.
 pub const TOP_PAD: f32 = 48.0;
@@ -287,6 +294,7 @@ pub struct SeqViewState {
     pub(crate) show_uncut: bool,
     pub(crate) organism: Organism,
     pub(crate) feature_ui: FeatureUi,
+    pub(crate) reaction: TmParams,
 }
 
 impl SeqViewState {
@@ -331,6 +339,7 @@ impl SeqViewState {
             show_uncut: false,
             organism: Organism::default(),
             feature_ui: FeatureUi::default(),
+            reaction: TmParams::default(),
         }
     }
 
@@ -407,8 +416,7 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
         let Document { seq, view, search, pending, .. } = doc;
         let marks = if pending.is_some() { Marks::empty() } else { search.marks() };
         display_panel::header(ui, seq, view);
-        status_bar(ui, seq, view);
-
+        status_bar::show(ui, seq, view);
         // El selector flotante se ancla aquí, donde empieza el visor.
         origin = ui.next_widget_position();
         match view.tab {
@@ -423,6 +431,7 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
             DocTab::Sequence => cmd = sequence_page::show(ui, seq, view, &marks),            
             DocTab::Enzymes => digest_ui::enzymes_page(ui, seq, view),
             DocTab::Digest => digest_ui::digest_page(ui, seq, view),
+            DocTab::Primers => primers_page::show(ui, seq, view),
         }
         feature_menu::show(ui.ctx(), seq, view);
         doc_tabs::selector(ui, origin, &mut view.tab);
@@ -438,33 +447,6 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
         }
         ui.ctx().request_repaint();
     }
-}
-
-fn status_bar(ui: &mut egui::Ui, seq: &Sequence, view: &SeqViewState) {
-    egui::Panel::bottom("seq_status")
-        .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
-        .show(ui, |ui| {
-            ui.add_space(2.0);
-            match view.selection() {
-                Some((lo, hi)) => {
-                    let n = hi - lo + 1;
-                    let mut text =
-                        format!("Selected: {}..{} ({} {})", lo + 1, hi + 1, n, seq.kind.unit());
-                    if seq.kind != SeqKind::Protein {
-                        let gc = seq.residues.as_bytes()[lo..=hi]
-                            .iter()
-                            .filter(|&&c| matches!(c, b'G' | b'C' | b'g' | b'c'))
-                            .count();
-                        text.push_str(&format!(" · GC {:.1}%", gc as f32 * 100.0 / n as f32));
-                    }
-                    ui.label(text);
-                }
-                None => {
-                    ui.weak("Clic o arrastra para seleccionar · Ctrl+A todo · Ctrl+C copiar · Esc quitar");
-                }
-            }
-            ui.add_space(2.0);
-        });
 }
 
 /// Marcador del mapa para secuencias vacías.

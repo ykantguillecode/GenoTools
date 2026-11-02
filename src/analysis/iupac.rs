@@ -46,8 +46,14 @@ pub fn complement(base: char, rna: bool) -> char {
 }
 
 /// Complemento inverso en ADN.
+/// Complemento inverso. Con `rna`, la A se complementa a U en lugar de T.
+pub fn reverse_complement(s: &str, rna: bool) -> String {
+    s.chars().rev().map(|c| complement(c, rna)).collect()
+}
+
+/// Complemento inverso en ADN.
 pub fn revcomp(s: &str) -> String {
-    s.chars().rev().map(|c| complement(c, false)).collect()
+    reverse_complement(s, false)
 }
 
 #[cfg(test)]
@@ -81,5 +87,12 @@ mod tests {
         assert_eq!(mask(b'a'), 1);
         assert_eq!(mask(b'N'), 15);
         assert_eq!(mask(b'-'), 0);
+    }
+
+    #[test]
+    fn reverse_complement_handles_rna_and_case() {
+        assert_eq!(reverse_complement("AUG", true), "CAU");
+        assert_eq!(reverse_complement("aug", true), "cau");
+        assert_eq!(reverse_complement("ATG", false), "CAT");
     }
 }

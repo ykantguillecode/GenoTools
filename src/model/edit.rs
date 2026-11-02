@@ -1,5 +1,5 @@
 use super::{Feature, SeqKind, Sequence};
-use crate::restriction::revcomp;
+use crate::analysis::iupac;
 use std::ops::Range;
 
 const MAX_UNDO: usize = 200;
@@ -15,9 +15,9 @@ pub fn sanitize(kind: SeqKind, text: &str) -> String {
 }
 
 /// Complemento inverso respetando RNA (U en lugar de T).
+/// Complemento inverso respetando RNA (U en lugar de T).
 pub fn reverse_complement(kind: SeqKind, s: &str) -> String {
-    let rc = revcomp(s);
-    if kind == SeqKind::Rna { rc.replace('T', "U") } else { rc }
+    iupac::reverse_complement(s, kind == SeqKind::Rna)
 }
 
 /// Reajusta los features tras sustituir [start, end) por `added` bases nuevas.

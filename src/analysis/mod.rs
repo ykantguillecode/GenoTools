@@ -9,3 +9,4 @@ pub mod gel;
 pub mod iupac;
 pub mod codons;
 pub mod layout;
+pub mod tm;
