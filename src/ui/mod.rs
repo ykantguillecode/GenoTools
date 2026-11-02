@@ -17,3 +17,5 @@ pub mod edit_input;
 pub mod display_panel;
 pub mod sequence_page;
 pub mod feature_draw;
+pub mod status_bar;
+pub mod primers_page;
