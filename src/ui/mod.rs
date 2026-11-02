@@ -14,3 +14,6 @@ pub mod colors;
 pub mod search_bar;
 pub mod doc_tabs;
 pub mod edit_input;
+pub mod display_panel;
+pub mod sequence_page;
+pub mod feature_draw;
