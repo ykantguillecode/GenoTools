@@ -1,29 +1,98 @@
-//! Pestaña Primers: condiciones de reacción, formulario y lista de oligos.
+//! Pestaña Primers: condiciones de PCR y lista de oligos.
 //!
-//! Los oligos se mantienen en memoria por documento.
-//! Todavía no se guardan en el archivo ni se dibujan en Sequence.
+//! La creación y edición se dibujan desde seqview mediante primer_editor.
 
 use eframe::egui;
 
 use crate::analysis::anneal;
 use crate::analysis::tm::{self, TmParams};
+use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::primer_editor::{EditorResult, PrimerEditor};
 use crate::ui::seqview::{SeqViewState, TOP_PAD};
 
-#[derive(Clone, Debug)]
-pub struct Primer {
-    pub name: String,
-    /// Secuencia de ADN en sentido 5′→3′, en mayúsculas.
-    pub sequence: String,
-}
-
-/// Estado de la lista y del formulario, independiente para cada documento.
 #[derive(Default)]
 pub struct PrimersState {
     pub items: Vec<Primer>,
-    name_input: String,
-    sequence_input: String,
-    error: Option<String>,
+    editor: Option<PrimerEditor>,
+}
+
+impl PrimersState {
+    pub fn next_name(&self, suffix: &str) -> String {
+        let mut n = 1;
+
+        loop {
+            let name = if suffix.is_empty() {
+                format!("P{n}")
+            } else {
+                format!("P{n}_{suffix}")
+            };
+
+            if !self.items.iter().any(|p| p.name == name) {
+                return name;
+            }
+
+            n += 1;
+        }
+    }
+
+    pub fn begin_new(&mut self, primer: Primer, code_idx: usize) {
+        self.editor = Some(PrimerEditor::new(primer, None, code_idx));
+    }
+
+    fn begin_edit(&mut self, index: usize, code_idx: usize) {
+        if let Some(primer) = self.items.get(index) {
+            self.editor = Some(PrimerEditor::new(
+                primer.clone(),
+                Some(index),
+                code_idx,
+            ));
+        }
+    }
+
+    fn remove(&mut self, index: usize) {
+        if index >= self.items.len() {
+            return;
+        }
+
+        self.items.remove(index);
+
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.editing_index() == Some(index))
+        {
+            self.editor = None;
+        } else if let Some(editor) = self.editor.as_mut() {
+            editor.removed_before(index);
+        }
+    }
+}
+
+/// Se llama una vez por fotograma desde seqview, no desde la página Primers.
+pub fn show_editor(ctx: &egui::Context, view: &mut SeqViewState) {
+    let state = &mut view.primers;
+    let Some(mut editor) = state.editor.take() else {
+        return;
+    };
+
+    match editor.show(ctx, &state.items, &view.reaction) {
+        Some(EditorResult::Cancel) => {}
+        Some(EditorResult::Save { index, primer }) => {
+            match index {
+                Some(i) => {
+                    if let Some(item) = state.items.get_mut(i) {
+                        *item = primer;
+                    }
+                }
+                None => state.items.push(primer),
+            }
+
+            ctx.request_repaint();
+        }
+        None => state.editor = Some(editor),
+    }
 }
 
 pub fn show(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
@@ -34,26 +103,26 @@ pub fn show(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
         return;
     }
 
-    // Fuera del scroll: las condiciones permanecen arriba.
     reaction_conditions(ui, &mut view.reaction);
 
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+
+    if ui.button("Añadir primer…").clicked() {
+        let primer = Primer {
+            name: view.primers.next_name(""),
+            sequence: String::new(),
+            tail_len: 0,
+        };
+
+        view.primers.begin_new(primer, view.code_idx);
+    }
+
     ui.separator();
-    ui.add_space(6.0);
 
     let reaction = view.reaction;
-    let state = &mut view.primers;
-
-    add_form(ui, state);
-
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(6.0);
-
-    primer_list(ui, seq, state, &reaction);
+    primer_list(ui, seq, view, &reaction);
 }
 
-/// Fila superior de condiciones usadas para calcular la Tm.
 fn reaction_conditions(ui: &mut egui::Ui, r: &mut TmParams) {
     ui.group(|ui| {
         ui.horizontal_wrapped(|ui| {
@@ -66,10 +135,7 @@ fn reaction_conditions(ui: &mut egui::Ui, r: &mut TmParams) {
                     .speed(1.0)
                     .range(0.1..=10_000.0)
                     .suffix(" nM"),
-            )
-            .on_hover_text("Concentración de oligo usada para calcular la Tm.");
-
-            ui.separator();
+            );
 
             ui.label("Na⁺/K⁺");
             ui.add(
@@ -79,8 +145,6 @@ fn reaction_conditions(ui: &mut egui::Ui, r: &mut TmParams) {
                     .suffix(" mM"),
             );
 
-            ui.separator();
-
             ui.label("Mg²⁺");
             ui.add(
                 egui::DragValue::new(&mut r.mg_mm)
@@ -89,8 +153,6 @@ fn reaction_conditions(ui: &mut egui::Ui, r: &mut TmParams) {
                     .suffix(" mM"),
             );
 
-            ui.separator();
-
             ui.label("dNTP");
             ui.add(
                 egui::DragValue::new(&mut r.dntp_mm)
@@ -98,11 +160,7 @@ fn reaction_conditions(ui: &mut egui::Ui, r: &mut TmParams) {
                     .range(0.0..=10.0)
                     .suffix(" mM"),
             )
-            .on_hover_text(
-                "Concentración total: suma de los cuatro dNTP, no de cada uno.",
-            );
-
-            ui.separator();
+            .on_hover_text("Suma de los cuatro dNTP.");
 
             if ui.small_button("Reset").clicked() {
                 *r = TmParams::default();
@@ -118,218 +176,141 @@ fn reaction_conditions(ui: &mut egui::Ui, r: &mut TmParams) {
     });
 }
 
-fn add_form(ui: &mut egui::Ui, state: &mut PrimersState) {
-    ui.label("Añadir primer");
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Nombre");
-        ui.add(
-            egui::TextEdit::singleline(&mut state.name_input)
-                .id_salt("primer_name_input")
-                .desired_width(150.0)
-                .hint_text("Ej.: vector_F"),
-        );
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Secuencia 5′→3′");
-
-        ui.add(
-            egui::TextEdit::singleline(&mut state.sequence_input)
-                .id_salt("primer_sequence_input")
-                .desired_width(400.0)
-                .font(egui::TextStyle::Monospace)
-                .hint_text("ACGT..."),
-        );
-
-        if ui.button("Añadir").clicked() {
-            match make_primer(&state.name_input, &state.sequence_input) {
-                Ok(primer) => {
-                    state.items.push(primer);
-                    state.name_input.clear();
-                    state.sequence_input.clear();
-                    state.error = None;
-                }
-                Err(message) => {
-                    state.error = Some(message.to_owned());
-                }
-            }
-        }
-    });
-
-    if let Some(error) = &state.error {
-        ui.colored_label(egui::Color32::YELLOW, error);
-    }
-}
-
-/// Elimina espacios y saltos de línea, pero no borra bases inválidas.
-fn make_primer(name: &str, sequence: &str) -> Result<Primer, &'static str> {
-    let name = name.trim();
-
-    if name.is_empty() {
-        return Err("Escribe un nombre para el primer.");
-    }
-
-    let sequence: String = sequence
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-
-    if sequence.len() < 2 {
-        return Err("Escribe una secuencia de al menos 2 bases.");
-    }
-
-    if !sequence
-        .bytes()
-        .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T'))
-    {
-        return Err(
-            "Por ahora solo se aceptan A, C, G y T. \
-             Pega únicamente la secuencia, sin etiquetas 5′/3′.",
-        );
-    }
-
-    Ok(Primer {
-        name: name.to_owned(),
-        sequence,
-    })
-}
-
 fn primer_list(
     ui: &mut egui::Ui,
     seq: &Sequence,
-    state: &mut PrimersState,
+    view: &mut SeqViewState,
     reaction: &TmParams,
 ) {
-    ui.label(format!("Primers ({})", state.items.len()));
+    ui.label(format!("Primers ({})", view.primers.items.len()));
 
-    if state.items.is_empty() {
-        ui.weak("Añade un oligo para empezar.");
+    if view.primers.items.is_empty() {
+        ui.weak("Pulsa «Añadir primer…» para empezar.");
         return;
     }
 
     ui.weak(
-        "Sitios exactos en ambas direcciones. \
-         Pasa el ratón sobre el número para ver las posiciones.",
+        "Tm y GC de la región de unión. \
+         Pulsa el número de sitios para ir a Sequence.",
     );
 
     let mut remove = None;
+    let mut edit = None;
+    let mut jump = None;
 
     egui::ScrollArea::both()
         .id_salt("primers_list_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::Grid::new("primers_table_v2")
-                .num_columns(7)
+            egui::Grid::new("primers_table_editor")
+                .num_columns(9)
                 .striped(true)
-                .spacing([16.0, 8.0])
+                .spacing([14.0, 8.0])
                 .show(ui, |ui| {
-                    // Encabezado: siete celdas.
-                    ui.label("Nombre");
-                    ui.label("Secuencia 5′→3′");
-                    ui.label("Longitud");
-                    ui.label("GC");
-                    ui.label("Tm");
-                    ui.label("Sitios");
-                    ui.label("Acciones");
+                    for title in [
+                        "Nombre",
+                        "Cola 5′",
+                        "Región de unión",
+                        "Unión",
+                        "GC",
+                        "Tm",
+                        "Sitios",
+                        "Total",
+                        "Acciones",
+                    ] {
+                        ui.label(title);
+                    }
                     ui.end_row();
 
-                    for (i, primer) in state.items.iter().enumerate() {
-                        // Las celdas van directamente en el Grid.
-                        // No envolver la fila completa en ui.push_id.
+                    for (i, primer) in view.primers.items.iter().enumerate() {
+                        let binding = primer.binding_region();
 
-                        // 1. Nombre.
                         ui.label(&primer.name);
 
-                        // 2. Secuencia.
-                        ui.monospace(&primer.sequence);
+                        if primer.tail().is_empty() {
+                            ui.weak("—");
+                        } else {
+                            ui.monospace(primer.tail());
+                        }
 
-                        // 3. Longitud.
-                        ui.label(format!("{} nt", primer.sequence.len()));
+                        ui.monospace(binding);
+                        ui.label(format!("{} nt", binding.len()));
 
-                        // 4. GC.
-                        let gc = primer
-                            .sequence
+                        let gc = binding
                             .bytes()
                             .filter(|b| matches!(b, b'G' | b'C'))
                             .count();
 
-                        let gc_percent = if primer.sequence.is_empty() {
+                        let percent = if binding.is_empty() {
                             0.0
                         } else {
-                            gc as f64 * 100.0 / primer.sequence.len() as f64
+                            gc as f64 * 100.0 / binding.len() as f64
                         };
 
-                        ui.label(format!("{gc_percent:.1}%"));
+                        ui.label(format!("{percent:.1}%"));
 
-                        // 5. Tm.
-                        match tm::tm(&primer.sequence, reaction) {
+                        match tm::tm(binding, reaction) {
                             Some(t) => {
-                                ui.label(format!("{t:.1} °C"))
-                                    .on_hover_text(
-                                        "Tm del oligo completo con su complemento perfecto. \
-                                         Todavía no distingue colas 5′ de regiones de unión.",
-                                    );
+                                ui.label(format!("{t:.1} °C"));
                             }
                             None => {
-                                ui.label("—")
-                                    .on_hover_text(
-                                        "No se puede calcular la Tm con estas condiciones.",
-                                    );
+                                ui.label("—");
                             }
                         }
 
-                        // 6. Sitios exactos.
-                        let sites = anneal::find_exact(seq, &primer.sequence);
+                        let sites = anneal::find_exact(seq, binding);
 
-                        ui.label(sites.len().to_string())
+                        let response = ui
+                            .add_enabled(
+                                !sites.is_empty(),
+                                egui::Button::new(sites.len().to_string())
+                                    .frame(false),
+                            )
                             .on_hover_ui(|ui| {
-                                if sites.is_empty() {
-                                    ui.label("No se encontraron sitios exactos.");
-                                } else {
-                                    ui.label(
-                                        "Posiciones sobre la referencia, en base 1.",
-                                    );
-                                    ui.label(
-                                        "La flecha indica la dirección de extensión.",
-                                    );
-                                    ui.separator();
+                                ui.label("Clic para ir al primer sitio.");
 
-                                    for site in &sites {
-                                        let arrow =
-                                            if site.direction == Strand::Forward {
-                                                "→"
-                                            } else {
-                                                "←"
-                                            };
+                                for site in &sites {
+                                    let arrow =
+                                        if site.direction == Strand::Forward {
+                                            "→"
+                                        } else {
+                                            "←"
+                                        };
 
-                                        let wrap =
-                                            if site.wraps_origin(seq.len()) {
-                                                " · cruza el origen"
-                                            } else {
-                                                ""
-                                            };
+                                    let wrap = if site.wraps_origin(seq.len()) {
+                                        " · cruza el origen"
+                                    } else {
+                                        ""
+                                    };
 
-                                        ui.label(format!(
-                                            "{}..{} {}{}",
-                                            site.start + 1,
-                                            site.last_base(seq.len()) + 1,
-                                            arrow,
-                                            wrap,
-                                        ));
-                                    }
+                                    ui.label(format!(
+                                        "{}..{} {}{}",
+                                        site.start + 1,
+                                        site.last_base(seq.len()) + 1,
+                                        arrow,
+                                        wrap,
+                                    ));
                                 }
                             });
 
-                        // 7. Acciones: un único layout dentro de esta celda.
+                        if response.clicked() {
+                            if let Some(site) = sites.first() {
+                                jump = Some((
+                                    site.start,
+                                    site.last_base(seq.len()),
+                                ));
+                            }
+                        }
+
+                        ui.label(format!("{} nt", primer.sequence.len()));
+
                         ui.horizontal(|ui| {
-                            if ui
-                                .small_button("Copiar")
-                                .on_hover_text("Copiar la secuencia")
-                                .clicked()
-                            {
+                            if ui.small_button("Copiar").clicked() {
                                 ui.ctx().copy_text(primer.sequence.clone());
+                            }
+
+                            if ui.small_button("Editar").clicked() {
+                                edit = Some(i);
                             }
 
                             if ui.small_button("Eliminar").clicked() {
@@ -342,39 +323,20 @@ fn primer_list(
                 });
         });
 
-    // Se elimina después de terminar la iteración.
-    if let Some(i) = remove {
-        state.items.remove(i);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalizes_name_and_sequence() {
-        let p = make_primer("  vector_F  ", "acgt acgt\n").unwrap();
-
-        assert_eq!(p.name, "vector_F");
-        assert_eq!(p.sequence, "ACGTACGT");
+    if let Some((start, last)) = jump {
+        view.anchor = Some(start);
+        view.head = last;
+        view.caret = None;
+        view.scroll_to = Some(start);
+        view.request_tab = Some(DocTab::Sequence);
+        ui.ctx().request_repaint();
     }
 
-    #[test]
-    fn rejects_missing_name() {
-        assert!(make_primer("   ", "ACGT").is_err());
+    if let Some(index) = edit {
+        view.primers.begin_edit(index, view.code_idx);
     }
 
-    #[test]
-    fn rejects_invalid_bases_instead_of_removing_them() {
-        assert!(make_primer("test", "ACGTN").is_err());
-        assert!(make_primer("test", "ACGU").is_err());
-        assert!(make_primer("test", "ACGT123").is_err());
-    }
-
-    #[test]
-    fn rejects_empty_or_single_base_sequence() {
-        assert!(make_primer("test", "").is_err());
-        assert!(make_primer("test", "A").is_err());
+    if let Some(index) = remove {
+        view.primers.remove(index);
     }
 }

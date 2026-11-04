@@ -1,5 +1,6 @@
 mod sequence;
 pub mod edit;
+pub mod primer;
 
 pub use sequence::{Feature, Sequence, Strand, Topology};
 
