@@ -296,6 +296,8 @@ pub struct SeqViewState {
     pub(crate) feature_ui: FeatureUi,
     pub(crate) reaction: TmParams,
     pub(crate) primers: crate::ui::primers_page::PrimersState,
+    /// Pestaña solicitada por otra vista; se consume en el selector de pestañas.
+    pub request_tab: Option<crate::ui::doc_tabs::DocTab>,
 }
 
 impl SeqViewState {
@@ -342,6 +344,7 @@ impl SeqViewState {
             feature_ui: FeatureUi::default(),
             reaction: TmParams::default(),
             primers: crate::ui::primers_page::PrimersState::default(),
+            request_tab: None,
         }
     }
 
@@ -436,7 +439,16 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
             DocTab::Primers => primers_page::show(ui, seq, view),
         }
         feature_menu::show(ui.ctx(), seq, view);
+
+        if let Some(requested) = view.request_tab.take() {
+            view.tab = requested;
+            ui.ctx().request_repaint();
+        }
+
         doc_tabs::selector(ui, origin, &mut view.tab);
+
+        // Ventana compartida: puede abrirse desde cualquier pestaña.
+        primers_page::show_editor(ui.ctx(), view);
     }
 
     search_bar::show(ui, doc, origin);

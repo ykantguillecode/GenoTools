@@ -19,3 +19,5 @@ pub mod sequence_page;
 pub mod feature_draw;
 pub mod status_bar;
 pub mod primers_page;
+pub mod primer_editor;
+pub mod primer_insert;
