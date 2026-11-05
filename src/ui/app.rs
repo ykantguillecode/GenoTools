@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use crate::home::{self, HomeAction};
 use crate::model::{SeqKind, Sequence};
 use crate::seqview::{self, Document};
-
+use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
 
 pub enum Tab {
@@ -30,7 +30,8 @@ impl Tab {
                 } else {
                     d.seq.name.clone()
                 }
-            }        }
+            }
+        }
     }
 }
 
@@ -86,7 +87,7 @@ impl GeneRs {
         }
     }
 
-        fn request_close(&mut self, i: usize) {
+    fn request_close(&mut self, i: usize) {
         let dirty = matches!(self.tabs.get(i), Some(Tab::Sequence(d)) if d.history.is_dirty());
         if dirty {
             self.pending_close = Some(i);
@@ -198,7 +199,7 @@ impl GeneRs {
         self.tabs[self.active] = Tab::Sequence(Document::new(Sequence::new_empty(kind)));
     }
 
-        fn save_active(&mut self, save_as: bool) {
+    fn save_active(&mut self, save_as: bool) {
         let result: Result<(), String> = {
             let Some(Tab::Sequence(doc)) = self.tabs.get_mut(self.active) else {
                 return;
@@ -233,7 +234,7 @@ impl GeneRs {
         };
         self.error = result.err();
     }
-        fn has_unsaved(&self) -> bool {
+    fn has_unsaved(&self) -> bool {
         self.tabs
             .iter()
             .any(|t| matches!(t, Tab::Sequence(d) if d.history.is_dirty()))
@@ -317,17 +318,7 @@ impl eframe::App for GeneRs {
         let mut action = HomeAction::None;
         let mut dismiss_error = false;
 
-        // Fondo redondeado de toda la ventana (los paneles de las esquinas son transparentes).
-        let maximized = ui.input(|i| {
-            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
-        });
-        let radius: u8 = if maximized { 0 } else { 10 };
-        let window_rect = ui.max_rect();
-        ui.painter().rect_filled(
-            window_rect,
-            egui::CornerRadius::same(radius),
-            ui.visuals().panel_fill,
-        );
+        let window_frame = WindowFrame::begin(ui);
 
         let st = self.menu_state();
         let close_clicked = titlebar::show(ui, "gene-rs", &st, &mut action);
@@ -335,25 +326,15 @@ impl eframe::App for GeneRs {
         if (close_clicked || os_close) && !self.allow_close {
             if self.has_unsaved() {
                 if os_close {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 }
                 self.quit_pending = true;
             } else if close_clicked {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        
-        let os_close = ui.input(|i| i.viewport().close_requested());
-        if (close_clicked || os_close) && !self.allow_close {
-            if self.has_unsaved() {
-                if os_close {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                }
-                self.quit_pending = true;
-            } else if close_clicked {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
+
         let (save, save_as) = ui.input(|i| {
             let s = i.modifiers.command && i.key_pressed(egui::Key::S);
             (s && !i.modifiers.shift, s && i.modifiers.shift)
@@ -372,27 +353,27 @@ impl eframe::App for GeneRs {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
             .show(ui, |ui| {
-            tabs::show(ui, self, &mut action);
-            home::toolbar(ui, &mut action);
+                tabs::show(ui, self, &mut action);
+                home::toolbar(ui, &mut action);
 
-            if let Some(err) = &self.error {
-                ui.horizontal(|ui| {
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
-                    if ui.small_button("×").clicked() {
-                        dismiss_error = true;
-                    }
-                });
-            }
+                if let Some(err) = &self.error {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                        if ui.small_button("×").clicked() {
+                            dismiss_error = true;
+                        }
+                    });
+                }
 
-            let idx = self.active;
-            if matches!(self.tabs[idx], Tab::Home) {
-                home::content(ui, self, &mut action);
-            } else if matches!(self.tabs[idx], Tab::NewSequence) {
-                newseq::show(ui, &mut action);
-            } else if let Tab::Sequence(doc) = &mut self.tabs[idx] {
-                seqview::show(ui, doc);
-            }
-        });
+                let idx = self.active;
+                if matches!(self.tabs[idx], Tab::Home) {
+                    home::content(ui, self, &mut action);
+                } else if matches!(self.tabs[idx], Tab::NewSequence) {
+                    newseq::show(ui, &mut action);
+                } else if let Tab::Sequence(doc) = &mut self.tabs[idx] {
+                    seqview::show(ui, doc);
+                }
+            });
 
         if dismiss_error {
             self.error = None;
@@ -412,7 +393,9 @@ impl eframe::App for GeneRs {
                 if let Some(p) = rfd::FileDialog::new()
                     .add_filter(
                         "Secuencias",
-                        &["fa", "fasta", "fna", "faa", "fas", "gb", "gbk", "genbank", "gbff"],
+                        &[
+                            "fa", "fasta", "fna", "faa", "fas", "gb", "gbk", "genbank", "gbff",
+                        ],
                     )
                     .pick_file()
                 {
@@ -427,7 +410,7 @@ impl eframe::App for GeneRs {
             HomeAction::CloseTab(i) => self.request_close(i),
             HomeAction::Import => { /* TODO */ }
             HomeAction::None => {}
-                        HomeAction::Save => self.save_active(false),
+            HomeAction::Save => self.save_active(false),
             HomeAction::SaveAs => self.save_active(true),
             HomeAction::Undo => {
                 if let Some(Tab::Sequence(d)) = self.tabs.get_mut(self.active) {
@@ -465,20 +448,7 @@ impl eframe::App for GeneRs {
                 }
             }
         }
-        if !maximized {
-            let color = ui.visuals().widgets.noninteractive.bg_stroke.color;
-            ui.ctx()
-                .layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::NULL.with("window_border"),
-                ))
-                .rect_stroke(
-                    window_rect,
-                    egui::CornerRadius::same(radius),
-                    egui::Stroke::new(1.0, color),
-                    egui::StrokeKind::Inside,
-                );
-        }
+        window_frame.finish(ui);
     }
 }
 

@@ -35,13 +35,21 @@ pub fn to_genbank(seq: &Sequence) -> String {
 
     let name: String = seq.name.split_whitespace().collect::<Vec<_>>().join("_");
     let name: String = name.chars().take(16).collect();
-    let name = if name.is_empty() { "unnamed".to_owned() } else { name };
+    let name = if name.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        name
+    };
     let (unit, mol) = match seq.kind {
         SeqKind::Dna => ("bp", "DNA"),
         SeqKind::Rna => ("bp", "RNA"),
         SeqKind::Protein => ("aa", ""),
     };
-    let topo = if seq.topology == Topology::Circular { "circular" } else { "linear" };
+    let topo = if seq.topology == Topology::Circular {
+        "circular"
+    } else {
+        "linear"
+    };
 
     out.push_str(&format!(
         "LOCUS       {:<16} {:>11} {}    {:<6}  {:<8} UNK {}\n",
@@ -52,7 +60,11 @@ pub fn to_genbank(seq: &Sequence) -> String {
         topo,
         today()
     ));
-    let def = if seq.description.trim().is_empty() { "." } else { seq.description.trim() };
+    let def = if seq.description.trim().is_empty() {
+        "."
+    } else {
+        seq.description.trim()
+    };
     out.push_str(&wrap_words("DEFINITION  ", 12, def, 79));
 
     out.push_str("FEATURES             Location/Qualifiers\n");
@@ -223,7 +235,9 @@ mod tests {
         let s = sample();
         let path = std::env::temp_dir().join("gene_rs_roundtrip.gb");
         write_path(&s, &path).unwrap();
-        let back = formats::read_path(&path).map_err(|e| e.to_string()).unwrap();
+        let back = formats::read_path(&path)
+            .map_err(|e| e.to_string())
+            .unwrap();
         let b = &back[0];
         assert_eq!(b.residues, s.residues);
         assert_eq!(b.topology, Topology::Circular);
@@ -237,7 +251,9 @@ mod tests {
         let s = sample();
         let path = std::env::temp_dir().join("gene_rs_roundtrip.fasta");
         write_path(&s, &path).unwrap();
-        let back = formats::read_path(&path).map_err(|e| e.to_string()).unwrap();
+        let back = formats::read_path(&path)
+            .map_err(|e| e.to_string())
+            .unwrap();
         assert_eq!(back[0].residues, s.residues);
     }
 

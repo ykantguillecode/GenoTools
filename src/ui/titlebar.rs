@@ -25,10 +25,8 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState, action: &mut HomeAct
     egui::Panel::top("title_bar")
         .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
         .show(ui, |ui| {
-            let (rect, bar) = ui.allocate_exact_size(
-                vec2(ui.available_width(), HEIGHT),
-                Sense::click_and_drag(),
-            );
+            let (rect, bar) =
+                ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
 
             ui.painter().text(
                 rect.right_center() - vec2(14.0, 0.0),
@@ -212,5 +210,50 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             }
         }
     }
+    close
+}
+
+/// Barra compartida para ventanas secundarias, sin menús de aplicación.
+/// Devuelve true cuando se pulsa el botón rojo.
+pub fn show_dialog(ui: &mut egui::Ui, title: &str) -> bool {
+    let mut close = false;
+
+    egui::Panel::top("dialog_title_bar")
+        .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
+        .show(ui, |ui| {
+            let (rect, bar) =
+                ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
+
+            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+
+            if bar.double_clicked() {
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            }
+
+            if bar.drag_started_by(PointerButton::Primary) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+
+            // Mismo dibujo y comportamiento que en la ventana principal.
+            close = traffic_lights(ui, rect, maximized);
+
+            // Reserva una zona simétrica para no invadir los controles.
+            let title_rect = Rect::from_min_max(
+                rect.left_top() + vec2(MENU_LEFT, 0.0),
+                rect.right_bottom() - vec2(MENU_LEFT, 0.0),
+            );
+
+            if title_rect.width() > 0.0 {
+                ui.painter().with_clip_rect(title_rect).text(
+                    title_rect.center(),
+                    Align2::CENTER_CENTER,
+                    title,
+                    FontId::proportional(13.0),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+        });
+
     close
 }

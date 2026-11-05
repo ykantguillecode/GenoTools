@@ -1,14 +1,14 @@
 //! Menú contextual y ventana de propiedades de un feature. Compartido por Sequence y Map.
 
-use eframe::egui::{self, Align2, Pos2, RichText};
 use crate::blast::{self, BlastJob, BlastKind};
+use eframe::egui::{self, Align2, Pos2, RichText};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use crate::genetic_code::CODES;
-use crate::model::{Feature, SeqKind, Sequence, Strand};
-use crate::seqview::{complement, protein_kda, translation_of, SeqViewState};
 use crate::model::primer::Primer;
+use crate::model::{Feature, SeqKind, Sequence, Strand};
+use crate::seqview::{SeqViewState, complement, protein_kda, translation_of};
 
 /// Si es true, el texto copiado lleva los extremos: 5'-ATG…-3'.
 const COPY_WITH_ENDS: bool = false;
@@ -85,8 +85,7 @@ fn menu(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
                 ui.label(RichText::new(&f.name).strong());
 
                 if is_selection {
-                    let bp: usize =
-                        f.ranges.iter().map(|r| r.end - r.start).sum();
+                    let bp: usize = f.ranges.iter().map(|r| r.end - r.start).sum();
                     ui.weak(format!("{bp} bp"));
                 } else {
                     ui.weak(format!("{} · {}", f.kind, f.strand.symbol()));
@@ -94,15 +93,9 @@ fn menu(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
 
                 ui.separator();
 
-                let mut item = |ui: &mut egui::Ui,
-                                enabled: bool,
-                                text: &str,
-                                a: Action| {
+                let mut item = |ui: &mut egui::Ui, enabled: bool, text: &str, a: Action| {
                     if ui
-                        .add_enabled(
-                            enabled,
-                            egui::Button::new(text).frame(false),
-                        )
+                        .add_enabled(enabled, egui::Button::new(text).frame(false))
                         .clicked()
                     {
                         chosen = Some(a);
@@ -110,12 +103,7 @@ fn menu(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
                 };
 
                 item(ui, true, "Copy DNA (5'→3')", Action::CopyDna);
-                item(
-                    ui,
-                    true,
-                    "Copy complement (3'→5')",
-                    Action::CopyComplement,
-                );
+                item(ui, true, "Copy complement (3'→5')", Action::CopyComplement);
                 item(
                     ui,
                     true,
@@ -141,19 +129,9 @@ fn menu(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
                 if is_selection && is_dna {
                     ui.separator();
 
-                    item(
-                        ui,
-                        true,
-                        "Añadir primer forward",
-                        Action::AddPrimerForward,
-                    );
+                    item(ui, true, "Añadir primer forward", Action::AddPrimerForward);
 
-                    item(
-                        ui,
-                        true,
-                        "Añadir primer reverse",
-                        Action::AddPrimerReverse,
-                    );
+                    item(ui, true, "Añadir primer reverse", Action::AddPrimerReverse);
                 }
             });
         });
@@ -177,13 +155,7 @@ fn menu(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
     }
 }
 
-fn perform(
-    a: Action,
-    f: &Feature,
-    seq: &Sequence,
-    view: &mut SeqViewState,
-    ctx: &egui::Context,
-) {
+fn perform(a: Action, f: &Feature, seq: &Sequence, view: &mut SeqViewState, ctx: &egui::Context) {
     match a {
         Action::CopyDna => ctx.copy_text(tagged(top_strand(seq, f), "5'", "3'")),
 
@@ -232,12 +204,7 @@ fn perform(
 
 /// Añade un primer a partir de una selección representada como feature temporal.
 /// Prepara el primer y abre el editor; no lo añade hasta confirmar.
-fn add_primer(
-    view: &mut SeqViewState,
-    seq: &Sequence,
-    f: &Feature,
-    forward: bool,
-) {
+fn add_primer(view: &mut SeqViewState, seq: &Sequence, f: &Feature, forward: bool) {
     if seq.kind != SeqKind::Dna || f.kind != "selection" {
         return;
     }
@@ -410,18 +377,12 @@ fn properties(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
                     let top = top_strand(seq, &f);
 
                     if !top.is_empty() {
-                        let gc = top
-                            .chars()
-                            .filter(|c| matches!(c, 'G' | 'C'))
-                            .count();
+                        let gc = top.chars().filter(|c| matches!(c, 'G' | 'C')).count();
 
                         row(
                             ui,
                             "GC",
-                            format!(
-                                "{:.1} %",
-                                gc as f32 * 100.0 / top.len() as f32
-                            ),
+                            format!("{:.1} %", gc as f32 * 100.0 / top.len() as f32),
                         );
                     }
 
@@ -467,9 +428,11 @@ fn properties(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
                     }
                 });
 
-                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                    ui.label(RichText::new(p).monospace());
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(p).monospace());
+                    });
             }
         });
 
@@ -500,7 +463,10 @@ fn start_blast(a: Action, f: &Feature, seq: &Sequence, view: &mut SeqViewState) 
         return;
     }
 
-    if st.last_blast.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+    if st
+        .last_blast
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+    {
         st.blast_msg = Some(
             "El NCBI pide esperar 10 s entre envíos; inténtalo de nuevo en unos segundos"
                 .to_owned(),
@@ -509,10 +475,7 @@ fn start_blast(a: Action, f: &Feature, seq: &Sequence, view: &mut SeqViewState) 
     }
 
     let (kind, query) = match a {
-        Action::BlastProtein => (
-            BlastKind::Protein,
-            amino_acids(seq, f).unwrap_or_default(),
-        ),
+        Action::BlastProtein => (BlastKind::Protein, amino_acids(seq, f).unwrap_or_default()),
         _ => (BlastKind::Nucleotide, reading_dna(seq, f)),
     };
 

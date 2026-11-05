@@ -11,7 +11,10 @@ pub fn sanitize(kind: SeqKind, text: &str) -> String {
         SeqKind::Rna => "ACGURYSWKMBDHVN".contains(c),
         SeqKind::Protein => c.is_ascii_uppercase() || c == '*',
     };
-    text.chars().map(|c| c.to_ascii_uppercase()).filter(|&c| ok(c)).collect()
+    text.chars()
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|&c| ok(c))
+        .collect()
 }
 
 /// Complemento inverso respetando RNA (U en lugar de T).
@@ -110,7 +113,12 @@ impl History {
 
         let features_before = seq.features.clone();
         let removed = replace_raw(seq, start, end, &text);
-        self.undo.push(Edit { start, removed, inserted: text, features_before });
+        self.undo.push(Edit {
+            start,
+            removed,
+            inserted: text,
+            features_before,
+        });
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }

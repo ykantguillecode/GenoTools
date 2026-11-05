@@ -7,9 +7,7 @@ use crate::genetic_code::CODES;
 use crate::model::{SeqKind, Sequence, Topology};
 use crate::orf_score::Organism;
 use crate::restriction::Digest;
-use crate::ui::seqview::{
-    refresh_orfs, relayout, EnzymeFilter, SeqViewState, AUTO_DIGEST_LIMIT,
-};
+use crate::ui::seqview::{AUTO_DIGEST_LIMIT, EnzymeFilter, SeqViewState, refresh_orfs, relayout};
 
 const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
 
@@ -22,7 +20,12 @@ pub fn header(ui: &mut egui::Ui, seq: &mut Sequence, view: &mut SeqViewState) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.heading(&seq.name);
-        ui.weak(format!("{} · {} {}", seq.kind.label(), seq.len(), seq.kind.unit()));
+        ui.weak(format!(
+            "{} · {} {}",
+            seq.kind.label(),
+            seq.len(),
+            seq.kind.unit()
+        ));
 
         if seq.kind != SeqKind::Protein {
             ui.separator();
@@ -114,7 +117,10 @@ fn display_contents(
     let n_orf = seq.features.iter().filter(|f| is_orf_kind(&f.kind)).count();
 
     if ui
-        .checkbox(&mut view.layers.annotations, format!("Annotations ({n_annot})"))
+        .checkbox(
+            &mut view.layers.annotations,
+            format!("Annotations ({n_annot})"),
+        )
         .changed()
     {
         *relayout_needed = true;
@@ -199,12 +205,18 @@ fn display_contents(
             .selected_text(view.organism.label())
             .show_ui(ui, |ui| {
                 for o in Organism::ALL {
-                    if ui.selectable_value(&mut view.organism, o, o.label()).changed() {
+                    if ui
+                        .selectable_value(&mut view.organism, o, o.label())
+                        .changed()
+                    {
                         *orf_dirty = true;
                     }
                 }
             });
-        if ui.checkbox(&mut view.layers.hide_unlikely, "Hide unlikely ORFs").changed() {
+        if ui
+            .checkbox(&mut view.layers.hide_unlikely, "Hide unlikely ORFs")
+            .changed()
+        {
             *relayout_needed = true;
         }
     });

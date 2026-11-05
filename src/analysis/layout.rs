@@ -41,7 +41,11 @@ pub fn compute_lanes(seq: &Sequence, filter: LaneFilter) -> (Vec<usize>, usize) 
             }
     };
     let ranges_of = |i: usize| -> Vec<(usize, usize)> {
-        seq.features[i].ranges.iter().map(|r| (r.start, r.end)).collect()
+        seq.features[i]
+            .ranges
+            .iter()
+            .map(|r| (r.start, r.end))
+            .collect()
     };
 
     let mut lanes = vec![HIDDEN; seq.features.len()];

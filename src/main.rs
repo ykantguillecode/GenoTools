@@ -11,9 +11,7 @@ mod ui;
 // Se irán quitando a medida que se actualicen los imports.
 use analysis::{genetic_code, orf, orf_score, restriction, search};
 use services::blast;
-use ui::{
-    app, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, titlebar,
-};
+use ui::{app, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, titlebar};
 
 use eframe::egui;
 

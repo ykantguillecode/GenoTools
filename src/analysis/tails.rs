@@ -12,23 +12,14 @@ pub enum TailKind {
     },
 
     /// Adaptador corto.
-    Adapter {
-        label: String,
-        sequence: String,
-    },
+    Adapter { label: String, sequence: String },
 
     /// Etiqueta de proteína o purificación.
-    Tag {
-        label: String,
-        sequence: String,
-    },
+    Tag { label: String, sequence: String },
 
     /// Homología para overlap extension PCR.
     /// El tipo existe desde ahora; su UI llegará más adelante.
-    Overlap {
-        label: String,
-        sequence: String,
-    },
+    Overlap { label: String, sequence: String },
 }
 
 impl TailKind {
@@ -119,11 +110,7 @@ pub fn catalog() -> Vec<TailKind> {
 }
 
 /// Construye un primer con una cola 5′ a partir de su región de unión.
-pub fn apply_tail(
-    name: &str,
-    binding: &str,
-    tail: &TailKind,
-) -> Result<Primer, String> {
+pub fn apply_tail(name: &str, binding: &str, tail: &TailKind) -> Result<Primer, String> {
     let binding = normalize(binding)?;
 
     if binding.len() < 12 {
@@ -151,10 +138,7 @@ pub fn normalize(sequence: &str) -> Result<String, String> {
         .map(|c| c.to_ascii_uppercase())
         .collect();
 
-    if !s
-        .bytes()
-        .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T'))
-    {
+    if !s.bytes().all(|b| matches!(b, b'A' | b'C' | b'G' | b'T')) {
         return Err("Las colas solo aceptan A, C, G y T por ahora.".into());
     }
 

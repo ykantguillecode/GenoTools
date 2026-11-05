@@ -22,7 +22,12 @@ pub struct TmParams {
 
 impl Default for TmParams {
     fn default() -> Self {
-        Self { oligo_nm: 50.0, mono_mm: 50.0, mg_mm: 1.5, dntp_mm: 0.6 }
+        Self {
+            oligo_nm: 50.0,
+            mono_mm: 50.0,
+            mg_mm: 1.5,
+            dntp_mm: 0.6,
+        }
     }
 }
 
@@ -123,7 +128,13 @@ pub fn thermo(seq: &str, p: &TmParams) -> Option<Thermo> {
     let tm = dh * 1000.0 / (ds + R * (ct / x).ln()) - 273.15;
 
     let gc = s.iter().filter(|b| matches!(b, b'G' | b'C')).count() as f64 * 100.0 / n as f64;
-    Some(Thermo { dh, ds, tm, gc, self_complementary })
+    Some(Thermo {
+        dh,
+        ds,
+        tm,
+        gc,
+        self_complementary,
+    })
 }
 
 /// Tm en °C, o `None` si la secuencia no es válida.
@@ -156,22 +167,42 @@ mod tests {
         let t = thermo("AGCTAGCTAGCTAGCTAGCT", &p).unwrap();
         assert!(t.self_complementary);
         assert!(close(t.tm, 58.10));
-        assert!(!thermo("ATGGTGAGCAAGGGCGAGGA", &p).unwrap().self_complementary);
+        assert!(
+            !thermo("ATGGTGAGCAAGGGCGAGGA", &p)
+                .unwrap()
+                .self_complementary
+        );
     }
 
     #[test]
     fn salt_conditions_shift_tm() {
-        let no_mg = TmParams { mg_mm: 0.0, ..TmParams::default() };
+        let no_mg = TmParams {
+            mg_mm: 0.0,
+            ..TmParams::default()
+        };
         assert!(close(tm("ATGGTGAGCAAGGGCGAGGA", &no_mg).unwrap(), 57.75));
 
-        let strong = TmParams { oligo_nm: 1000.0, mono_mm: 1000.0, mg_mm: 0.0, dntp_mm: 0.0 };
+        let strong = TmParams {
+            oligo_nm: 1000.0,
+            mono_mm: 1000.0,
+            mg_mm: 0.0,
+            dntp_mm: 0.0,
+        };
         assert!(close(tm("ATGGTGAGCAAGGGCGAGGA", &strong).unwrap(), 77.97));
     }
 
     #[test]
     fn more_dntp_than_mg_adds_no_divalent_effect() {
-        let a = TmParams { mg_mm: 0.5, dntp_mm: 0.8, ..TmParams::default() };
-        let b = TmParams { mg_mm: 0.0, dntp_mm: 0.0, ..TmParams::default() };
+        let a = TmParams {
+            mg_mm: 0.5,
+            dntp_mm: 0.8,
+            ..TmParams::default()
+        };
+        let b = TmParams {
+            mg_mm: 0.0,
+            dntp_mm: 0.0,
+            ..TmParams::default()
+        };
         let s = "ATGGTGAGCAAGGGCGAGGA";
         assert!(close(tm(s, &a).unwrap(), tm(s, &b).unwrap()));
     }

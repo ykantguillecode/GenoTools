@@ -84,7 +84,11 @@ fn finish(rec: Record) -> Result<Sequence, ParseError> {
     };
 
     Ok(Sequence {
-        name: if rec.name.is_empty() { "Untitled".into() } else { rec.name },
+        name: if rec.name.is_empty() {
+            "Untitled".into()
+        } else {
+            rec.name
+        },
         description: rec.description,
         kind: guess_kind(&residues),
         topology,
@@ -124,7 +128,10 @@ mod tests {
     fn detects_kinds() {
         assert_eq!(parse(">x\nACGU\n").unwrap()[0].kind, SeqKind::Rna);
         assert_eq!(parse(">x\nACGT\n").unwrap()[0].kind, SeqKind::Dna);
-        assert_eq!(parse(">x\nMKVLAAGIVE*\n").unwrap()[0].kind, SeqKind::Protein);
+        assert_eq!(
+            parse(">x\nMKVLAAGIVE*\n").unwrap()[0].kind,
+            SeqKind::Protein
+        );
     }
 
     #[test]

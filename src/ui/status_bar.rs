@@ -30,15 +30,10 @@ pub fn show(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
                             .filter(|c| matches!(c, b'G' | b'C' | b'g' | b'c'))
                             .count();
 
-                        text.push_str(&format!(
-                            " · GC {:.1}%",
-                            gc as f64 * 100.0 / n as f64
-                        ));
+                        text.push_str(&format!(" · GC {:.1}%", gc as f64 * 100.0 / n as f64));
 
                         // El modelo implementado es de ADN, no de dúplex de ARN.
-                        if seq.kind == SeqKind::Dna
-                            && (TM_MIN_LEN..=TM_MAX_LEN).contains(&n)
-                        {
+                        if seq.kind == SeqKind::Dna && (TM_MIN_LEN..=TM_MAX_LEN).contains(&n) {
                             if let Some(t) = tm::tm(selected, &view.reaction) {
                                 text.push_str(&format!(" · Tm {t:.1} °C"));
                             }

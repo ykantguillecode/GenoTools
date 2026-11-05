@@ -1,9 +1,9 @@
-use eframe::egui::{self, Align2, FontId, RichText, Sense};
-use std::path::PathBuf;
-use crate::seqview::DocTab;
 use crate::app::GeneRs;
 use crate::icons;
 use crate::model::SeqKind;
+use crate::seqview::DocTab;
+use eframe::egui::{self, Align2, FontId, RichText, Sense};
+use std::path::PathBuf;
 
 pub enum HomeAction {
     None,

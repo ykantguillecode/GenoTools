@@ -70,7 +70,11 @@ pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
     let mut x = rect.left();
     for (t, w) in DocTab::ALL.into_iter().zip(widths) {
         let item = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(w, h));
-        let resp = ui.interact(item, ui.make_persistent_id(("doc_tab", t.label())), Sense::click());
+        let resp = ui.interact(
+            item,
+            ui.make_persistent_id(("doc_tab", t.label())),
+            Sense::click(),
+        );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -87,7 +91,13 @@ pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
             weak
         };
         let painter = ui.painter();
-        painter.text(item.center(), Align2::CENTER_CENTER, t.label(), font.clone(), color);
+        painter.text(
+            item.center(),
+            Align2::CENTER_CENTER,
+            t.label(),
+            font.clone(),
+            color,
+        );
         if active {
             painter.line_segment(
                 [

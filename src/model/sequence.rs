@@ -43,7 +43,11 @@ pub struct Feature {
 
 impl Feature {
     pub fn start(&self) -> usize {
-        self.ranges.iter().map(|r: &Range<usize>| r.start).min().unwrap_or(0)
+        self.ranges
+            .iter()
+            .map(|r: &Range<usize>| r.start)
+            .min()
+            .unwrap_or(0)
     }
 
     pub fn end(&self) -> usize {

@@ -1,21 +1,35 @@
-//! Ventana compartida para crear y editar primers.
+//! Editor compacto de primers en una ventana independiente.
+//!
+//! Mantiene los campos y las inserciones en la zona superior.
+//! El preview distribuye información y visor lado a lado.
+//! La altura puede ajustarse al contenido.
 
 use eframe::egui;
 use std::ops::Range;
 
-use crate::analysis::tm::{self, TmParams};
+use crate::analysis::tm::TmParams;
+use crate::model::Sequence;
 use crate::model::primer::Primer;
+use crate::titlebar;
 use crate::ui::primer_insert::{self, InsertState};
+use crate::ui::primer_preview::PrimerPreview;
+use crate::ui::window_frame::WindowFrame;
+
+const WINDOW_WIDTH: f32 = 1040.0;
+const INITIAL_HEIGHT: f32 = 640.0;
+const MIN_HEIGHT: f32 = 360.0;
 
 pub struct PrimerEditor {
     index: Option<usize>,
     name: String,
-    sequence: String,
-    tail_len: usize,
-    selection: Range<usize>,
-    pending_cursor: Option<usize>,
+    tail: String,
+    binding: String,
+    tail_selection: Range<usize>,
+    pending_tail_cursor: Option<usize>,
     inserts: InsertState,
     error: Option<String>,
+    auto_fit: bool,
+    window_height: f32,
 }
 
 pub enum EditorResult {
@@ -28,15 +42,21 @@ pub enum EditorResult {
 
 impl PrimerEditor {
     pub fn new(primer: Primer, index: Option<usize>, code_idx: usize) -> Self {
+        let tail = primer.tail().to_owned();
+        let binding = primer.binding_region().to_owned();
+        let cursor = tail.chars().count();
+
         Self {
             index,
             name: primer.name,
-            tail_len: primer.tail_len,
-            sequence: primer.sequence,
-            selection: 0..0,
-            pending_cursor: Some(0),
+            tail,
+            binding,
+            tail_selection: cursor..cursor,
+            pending_tail_cursor: Some(cursor),
             inserts: InsertState::with_code(code_idx),
             error: None,
+            auto_fit: true,
+            window_height: INITIAL_HEIGHT,
         }
     }
 
@@ -44,7 +64,6 @@ impl PrimerEditor {
         self.index
     }
 
-    /// Ajusta el índice cuando se elimina otra fila.
     pub fn removed_before(&mut self, index: usize) {
         if let Some(current) = self.index {
             if index < current {
@@ -57,206 +76,79 @@ impl PrimerEditor {
         &mut self,
         ctx: &egui::Context,
         items: &[Primer],
+        seq: &Sequence,
         reaction: &TmParams,
     ) -> Option<EditorResult> {
-        let mut open = true;
-        let mut save = false;
-        let mut cancel = false;
-
         let title = if self.index.is_some() {
             "Editar primer"
         } else {
             "Añadir primer"
         };
 
-        egui::Window::new(title)
-            .id(egui::Id::unique("shared_primer_editor"))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(900.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(650.0)
-                    .show(ui, |ui| {
-                        ui.label("Nombre");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.name)
-                                .desired_width(260.0),
-                        );
+        let mut save = false;
+        let mut cancel = false;
 
-                        ui.add_space(8.0);
-                        ui.label("Secuencia completa 5′→3′");
+        let viewport_id = egui::ViewportId(egui::Id::unique("gene_rs_primer_editor_native"));
 
-                        let old_sequence = self.sequence.clone();
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([WINDOW_WIDTH, self.window_height])
+            .with_min_inner_size([WINDOW_WIDTH, MIN_HEIGHT])
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_transparent(true);
 
-                        let mut output =
-                            egui::TextEdit::singleline(&mut self.sequence)
-                                .id_salt("shared_primer_sequence")
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(f32::INFINITY)
-                                .show(ui);
+        ctx.show_viewport_immediate(viewport_id, builder, |child_ctx, _class| {
+            if child_ctx.input(|i| i.viewport().close_requested()) {
+                cancel = true;
+            }
 
-                        if output.response.changed() {
-                            self.adjust_tail_after_typing(&old_sequence);
-                            self.error = None;
-                        }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(child_ctx, |ui| {
+                    let viewport_top = ui.max_rect().top();
+                    let window_frame = WindowFrame::begin(ui);
 
-                        if let Some(position) = self.pending_cursor.take() {
-                            let position =
-                                position.min(self.sequence.chars().count());
+                    if titlebar::show_dialog(ui, title) {
+                        cancel = true;
+                    }
 
-                            output.state.cursor.set_char_range(Some(
-                                egui::text::CCursorRange::one(
-                                    egui::text::CCursor::new(position),
-                                ),
-                            ));
-
-                            output.state.clone().store(
-                                ui.ctx(),
-                                output.response.id,
-                            );
-
-                            output.response.request_focus();
-                            self.selection = position..position;
-                        } else if let Some(range) = output.cursor_range {
-                            let a: usize = range.primary.index.into();
-                            let b: usize = range.secondary.index.into();
-
-                            self.selection = a.min(b)..a.max(b);
-                        }
-
-                        ui.weak(
-                            "Sitúa el cursor o selecciona bases antes de insertar.",
-                        );
-
-                        ui.add_space(8.0);
-                        ui.separator();
-
-                        if let Some(fragment) =
-                            primer_insert::show(ui, &mut self.inserts)
-                        {
-                            self.insert(&fragment);
-                            self.error = None;
-                        }
-
-                        ui.separator();
-                        ui.add_space(8.0);
-
-                        let length = self.sequence.chars().count();
-                        self.tail_len = self.tail_len.min(length);
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Longitud de cola 5′");
-                            ui.add(
-                                egui::DragValue::new(&mut self.tail_len)
-                                    .range(0..=length)
-                                    .suffix(" nt"),
-                            );
-
-                            if ui.button("Marcar cola hasta el cursor").clicked() {
-                                self.tail_len =
-                                    self.selection.start.min(length);
-                            }
-
-                            if ui.button("Toda la secuencia es unión").clicked() {
-                                self.tail_len = 0;
-                            }
-                        });
-
-                        ui.weak(
-                            "Las inserciones en la cola, incluida su frontera, \
-                             se consideran cola. Puedes corregir la frontera aquí.",
-                        );
-
-                        let chars: Vec<char> = self.sequence.chars().collect();
-
-                        let tail: String =
-                            chars[..self.tail_len].iter().collect();
-                        let binding: String =
-                            chars[self.tail_len..].iter().collect();
-
-                        ui.group(|ui| {
-                            ui.label("Cola 5′");
-                            ui.label(
-                                egui::RichText::new(
-                                    if tail.is_empty() { "—" } else { &tail },
-                                )
-                                .monospace()
-                                .color(egui::Color32::from_rgb(225, 160, 80)),
-                            );
-
-                            ui.label("Región de unión");
-                            ui.monospace(&binding);
-                        });
-
-                        let normalized_binding = normalize(&binding);
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("Total: {} nt", length));
-                            ui.label(format!("Cola: {} nt", self.tail_len));
-                            ui.label(format!(
-                                "Unión: {} nt",
-                                normalized_binding.len(),
-                            ));
-
-                            if valid_dna(&normalized_binding)
-                                && normalized_binding.len() >= 2
-                            {
-                                let gc = normalized_binding
-                                    .bytes()
-                                    .filter(|b| matches!(b, b'G' | b'C'))
-                                    .count();
-
-                                ui.label(format!(
-                                    "GC unión: {:.1}%",
-                                    gc as f64 * 100.0
-                                        / normalized_binding.len() as f64,
-                                ));
-
-                                match tm::tm(&normalized_binding, reaction) {
-                                    Some(t) => {
-                                        ui.label(format!("Tm unión: {t:.1} °C"));
-                                    }
-                                    None => {
-                                        ui.label("Tm unión: —");
-                                    }
-                                }
-                            } else {
-                                ui.label("Tm unión: —");
-                            }
-                        });
-
-                        if let Some(error) = &self.error {
-                            ui.colored_label(egui::Color32::YELLOW, error);
-                        }
-
-                        ui.add_space(10.0);
-
-                        ui.horizontal(|ui| {
-                            let label = if self.index.is_some() {
-                                "Guardar cambios"
-                            } else {
-                                "Añadir primer"
-                            };
-
-                            if ui.button(label).clicked() {
-                                save = true;
-                            }
-
-                            if ui.button("Cancelar").clicked() {
-                                cancel = true;
-                            }
-                        });
+                    let content = egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
+                        self.contents(ui, seq, reaction, &mut save, &mut cancel);
                     });
-            });
 
-        if !open || cancel {
+                    if self.auto_fit {
+                        let desired_height = (content.response.rect.bottom() - viewport_top + 2.0)
+                            .ceil()
+                            .max(MIN_HEIGHT);
+
+                        let height_difference = (desired_height - self.window_height).abs();
+
+                        if height_difference > 2.0 {
+                            self.window_height = desired_height;
+
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                egui::vec2(WINDOW_WIDTH, desired_height),
+                            ));
+
+                            ui.ctx().request_repaint();
+                        }
+                    }
+
+                    window_frame.finish(ui);
+                });
+        });
+
+        if cancel {
+            ctx.request_repaint();
             return Some(EditorResult::Cancel);
         }
 
         if save {
             match self.build(items) {
                 Ok(primer) => {
+                    ctx.request_repaint();
+
                     return Some(EditorResult::Save {
                         index: self.index,
                         primer,
@@ -264,6 +156,7 @@ impl PrimerEditor {
                 }
                 Err(message) => {
                     self.error = Some(message);
+                    ctx.request_repaint();
                 }
             }
         }
@@ -271,51 +164,180 @@ impl PrimerEditor {
         None
     }
 
-    fn insert(&mut self, fragment: &str) {
-        let mut chars: Vec<char> = self.sequence.chars().collect();
-        let start = self.selection.start.min(chars.len());
-        let end = self.selection.end.min(chars.len()).max(start);
-        let added = fragment.chars().count();
+    fn contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        seq: &Sequence,
+        reaction: &TmParams,
+        save: &mut bool,
+        cancel: &mut bool,
+    ) {
+        ui.spacing_mut().item_spacing.y = 5.0;
 
-        self.tail_len = adjusted_boundary(
-            self.tail_len,
-            start,
-            end,
-            added,
-        );
+        ui.horizontal(|ui| {
+            ui.label("Nombre");
 
-        chars.splice(start..end, fragment.chars());
-        self.sequence = chars.into_iter().collect();
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.name)
+                        .id_salt("primer_editor_name")
+                        .desired_width(300.0),
+                )
+                .changed()
+            {
+                self.error = None;
+            }
+        });
 
-        let position = start + added;
-        self.selection = position..position;
-        self.pending_cursor = Some(position);
+        ui.add_space(3.0);
+
+        ui.columns(2, |columns| {
+            columns[0].label("Cola 5′ — opcional").on_hover_text(
+                "Los paneles insertan en el cursor o \
+                     sustituyen las bases seleccionadas \
+                     de la cola.",
+            );
+
+            self.tail_field(&mut columns[0]);
+
+            columns[1].label("Región de unión 5′→3′").on_hover_text(
+                "Región utilizada para calcular la Tm \
+                     y buscar los sitios de unión.",
+            );
+
+            if columns[1]
+                .add(
+                    egui::TextEdit::singleline(&mut self.binding)
+                        .id_salt("primer_editor_binding")
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("A, C, G y T"),
+                )
+                .changed()
+            {
+                self.error = None;
+            }
+        });
+
+        ui.separator();
+
+        if let Some(fragment) = primer_insert::show(ui, &mut self.inserts) {
+            self.insert_tail(&fragment);
+            self.error = None;
+        }
+
+        ui.separator();
+        ui.add_space(3.0);
+
+        self.preview(ui, seq, reaction);
+
+        ui.add_space(6.0);
+        ui.separator();
+
+        // Reservar una línea evita mover los botones
+        // cuando aparece un error.
+        ui.horizontal(|ui| {
+            if let Some(error) = &self.error {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(error).color(egui::Color32::YELLOW))
+                        .truncate(),
+                )
+                .on_hover_text(error);
+            } else {
+                ui.label(" ");
+            }
+        });
+
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut self.auto_fit, "Ajustar altura al contenido")
+                .on_hover_text(
+                    "Ajusta automáticamente la altura. \
+                     El ancho permanece fijo; las secuencias \
+                     largas se desplazan dentro del visor.",
+                )
+                .changed()
+            {
+                ui.ctx().request_repaint();
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if self.index.is_some() {
+                    "Guardar cambios"
+                } else {
+                    "Añadir primer"
+                };
+
+                if ui.button(label).clicked() {
+                    *save = true;
+                }
+
+                if ui.button("Cancelar").clicked() {
+                    *cancel = true;
+                }
+            });
+        });
     }
 
-    fn adjust_tail_after_typing(&mut self, previous: &str) {
-        let old: Vec<char> = previous.chars().collect();
-        let new: Vec<char> = self.sequence.chars().collect();
+    fn tail_field(&mut self, ui: &mut egui::Ui) {
+        let mut output = egui::TextEdit::singleline(&mut self.tail)
+            .id_salt("primer_editor_tail")
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY)
+            .hint_text("Sitios de restricción, tags, adaptadores…")
+            .show(ui);
 
-        let prefix = old
-            .iter()
-            .zip(&new)
-            .take_while(|(a, b)| a == b)
-            .count();
+        if output.response.changed() {
+            self.error = None;
+        }
 
-        let suffix = old[prefix..]
-            .iter()
-            .rev()
-            .zip(new[prefix..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
+        if let Some(position) = self.pending_tail_cursor.take() {
+            let position = position.min(self.tail.chars().count());
 
-        self.tail_len = adjusted_boundary(
-            self.tail_len,
-            prefix,
-            old.len() - suffix,
-            new.len() - prefix - suffix,
-        )
-        .min(new.len());
+            output
+                .state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(position),
+                )));
+
+            output.state.clone().store(ui.ctx(), output.response.id);
+
+            output.response.request_focus();
+
+            self.tail_selection = position..position;
+        } else if let Some(range) = output.cursor_range {
+            let a: usize = range.primary.index.into();
+            let b: usize = range.secondary.index.into();
+
+            self.tail_selection = a.min(b)..a.max(b);
+        }
+    }
+
+    fn insert_tail(&mut self, fragment: &str) {
+        let mut chars: Vec<char> = self.tail.chars().collect();
+
+        let start = self.tail_selection.start.min(chars.len());
+
+        let end = self.tail_selection.end.min(chars.len()).max(start);
+
+        let added = fragment.chars().count();
+
+        chars.splice(start..end, fragment.chars());
+
+        self.tail = chars.into_iter().collect();
+
+        let position = start + added;
+
+        self.tail_selection = position..position;
+        self.pending_tail_cursor = Some(position);
+    }
+
+    fn preview(&self, ui: &mut egui::Ui, seq: &Sequence, reaction: &TmParams) {
+        let tail = normalize(&self.tail);
+        let binding = normalize(&self.binding);
+
+        PrimerPreview::new(&tail, &binding).show(ui, seq, reaction);
     }
 
     fn build(&self, items: &[Primer]) -> Result<Primer, String> {
@@ -325,35 +347,35 @@ impl PrimerEditor {
             return Err("Escribe un nombre para el primer.".to_owned());
         }
 
-        if items.iter().enumerate().any(|(i, primer)| {
-            Some(i) != self.index && primer.name == name
-        }) {
-            return Err("Ya existe otro primer con ese nombre.".to_owned());
-        }
-
         if self.index.is_some_and(|i| i >= items.len()) {
             return Err("El primer que estabas editando ya no existe.".to_owned());
         }
 
-        let chars: Vec<char> = self.sequence.chars().collect();
-        let boundary = self.tail_len.min(chars.len());
+        if items
+            .iter()
+            .enumerate()
+            .any(|(i, primer)| Some(i) != self.index && primer.name == name)
+        {
+            return Err("Ya existe otro primer con ese nombre.".to_owned());
+        }
 
-        let tail = normalize(&chars[..boundary].iter().collect::<String>());
-        let binding =
-            normalize(&chars[boundary..].iter().collect::<String>());
+        let tail = normalize(&self.tail);
+        let binding = normalize(&self.binding);
 
-        if !valid_dna(&tail) || !valid_dna(&binding) {
-            return Err(
-                "Usa solo A, C, G y T. Los espacios se eliminan al guardar."
-                    .to_owned(),
-            );
+        if !valid_dna(&tail) {
+            return Err("La cola solo admite A, C, G y T. \
+                 Concreta las bases ambiguas antes de guardar."
+                .to_owned());
+        }
+
+        if !valid_dna(&binding) {
+            return Err("La región de unión solo admite A, C, G y T.".to_owned());
         }
 
         if binding.len() < 2 {
-            return Err(
-                "La región de unión debe tener al menos 2 bases."
-                    .to_owned(),
-            );
+            return Err("La región de unión debe tener al menos \
+                 2 bases."
+                .to_owned());
         }
 
         Ok(Primer {
@@ -361,20 +383,6 @@ impl PrimerEditor {
             sequence: format!("{tail}{binding}"),
             tail_len: tail.len(),
         })
-    }
-}
-
-/// Transforma la frontera tras sustituir start..end por added caracteres.
-fn adjusted_boundary(
-    boundary: usize,
-    start: usize,
-    end: usize,
-    added: usize,
-) -> usize {
-    if start > boundary {
-        boundary
-    } else {
-        start + boundary.saturating_sub(end) + added
     }
 }
 
@@ -396,33 +404,63 @@ fn valid_dna(sequence: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn inserting_at_five_prime_adds_tail() {
-        assert_eq!(adjusted_boundary(0, 0, 0, 6), 6);
-    }
-
-    #[test]
-    fn inserting_in_binding_preserves_tail() {
-        assert_eq!(adjusted_boundary(6, 10, 10, 3), 6);
-    }
-
-    #[test]
-    fn deletion_across_boundary_preserves_remaining_binding() {
-        assert_eq!(adjusted_boundary(6, 4, 8, 0), 4);
-    }
-
-    #[test]
-    fn editing_preserves_existing_tail() {
-        let primer = Primer {
-            name: "F".to_owned(),
-            sequence: "GGGGACGT".to_owned(),
+    fn existing_primer() -> Primer {
+        Primer {
+            name: "P1_F".to_owned(),
+            sequence: "GGGGACGTACGT".to_owned(),
             tail_len: 4,
-        };
+        }
+    }
 
-        let editor = PrimerEditor::new(primer.clone(), Some(0), 0);
-        let saved = editor.build(&[primer]).unwrap();
+    #[test]
+    fn preserves_existing_tail_and_binding() {
+        let original = existing_primer();
 
-        assert_eq!(saved.tail(), "GGGG");
-        assert_eq!(saved.binding_region(), "ACGT");
+        let editor = PrimerEditor::new(original.clone(), Some(0), 0);
+
+        let saved = editor.build(&[original.clone()]).unwrap();
+
+        assert_eq!(saved, original);
+    }
+
+    #[test]
+    fn inserts_only_in_tail() {
+        let mut editor = PrimerEditor::new(existing_primer(), Some(0), 0);
+
+        editor.tail_selection = 4..4;
+        editor.insert_tail("GAATTC");
+
+        assert_eq!(editor.tail, "GGGGGAATTC");
+        assert_eq!(editor.binding, "ACGTACGT");
+    }
+
+    #[test]
+    fn replaces_selected_tail_bases() {
+        let mut editor = PrimerEditor::new(existing_primer(), Some(0), 0);
+
+        editor.tail_selection = 1..3;
+        editor.insert_tail("AA");
+
+        assert_eq!(editor.tail, "GAAG");
+        assert_eq!(editor.binding, "ACGTACGT");
+    }
+
+    #[test]
+    fn saves_without_tail() {
+        let mut editor = PrimerEditor::new(existing_primer(), Some(0), 0);
+
+        editor.tail.clear();
+
+        let saved = editor.build(&[existing_primer()]).unwrap();
+
+        assert_eq!(saved.sequence, "ACGTACGT");
+        assert_eq!(saved.tail_len, 0);
+    }
+
+    #[test]
+    fn rejects_duplicate_name() {
+        let editor = PrimerEditor::new(existing_primer(), None, 0);
+
+        assert!(editor.build(&[existing_primer()]).is_err());
     }
 }

@@ -1,6 +1,6 @@
-use crate::model::{Sequence, SeqKind, Strand, Topology};
-use crate::restriction::{revcomp, Digest, ENZYMES};
 use crate::analysis::iupac::mask;
+use crate::model::{SeqKind, Sequence, Strand, Topology};
+use crate::restriction::{Digest, ENZYMES, revcomp};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -79,12 +79,14 @@ impl SearchState {
     }
 }
 
-
 impl SearchState {
     /// Resaltado actual: vacío si la barra está cerrada.
     pub fn marks(&self) -> Marks<'_> {
         if self.open {
-            Marks { segs: &self.segs, max: self.max_seg }
+            Marks {
+                segs: &self.segs,
+                max: self.max_seg,
+            }
         } else {
             Marks::empty()
         }
@@ -132,7 +134,11 @@ pub fn find_sequence(seq: &Sequence, query: &str) -> Vec<Hit> {
         let mut hits = Vec::new();
         let mut from = 0;
         while let Some(p) = hay[from..].find(&q) {
-            hits.push(Hit { start: from + p, len: m, forward: true });
+            hits.push(Hit {
+                start: from + p,
+                len: m,
+                forward: true,
+            });
             from += p + 1;
         }
         return hits;
@@ -160,10 +166,18 @@ pub fn find_sequence(seq: &Sequence, query: &str) -> Vec<Hit> {
         let window = &masks[start..start + m];
         let matches = |p: &[u8]| p.iter().zip(window).all(|(&p, &b)| b != 0 && b & !p == 0);
         if matches(&fwd) {
-            hits.push(Hit { start, len: m, forward: true });
+            hits.push(Hit {
+                start,
+                len: m,
+                forward: true,
+            });
         }
         if both && matches(&rc) {
-            hits.push(Hit { start, len: m, forward: false });
+            hits.push(Hit {
+                start,
+                len: m,
+                forward: false,
+            });
         }
     }
     hits
@@ -179,14 +193,25 @@ pub fn find_enzymes(digest: &Digest, query: &str) -> Vec<Hit> {
         .sites
         .iter()
         .filter(|s| enzymes[s.enzyme].name.to_ascii_lowercase().contains(&q))
-        .map(|s| Hit { start: s.start, len: s.len, forward: s.forward })
+        .map(|s| Hit {
+            start: s.start,
+            len: s.len,
+            forward: s.forward,
+        })
         .collect();
     hits.sort_by_key(|h| h.start);
     hits
 }
 
 pub fn find_features(seq: &Sequence, query: &str) -> Vec<Hit> {
-    const KEYS: [&str; 6] = ["label", "gene", "product", "note", "locus_tag", "standard_name"];
+    const KEYS: [&str; 6] = [
+        "label",
+        "gene",
+        "product",
+        "note",
+        "locus_tag",
+        "standard_name",
+    ];
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
@@ -219,7 +244,11 @@ mod tests {
     fn dna(s: &str, circular: bool) -> Sequence {
         let mut x = Sequence::new_empty(SeqKind::Dna);
         x.residues = s.to_owned();
-        x.topology = if circular { Topology::Circular } else { Topology::Linear };
+        x.topology = if circular {
+            Topology::Circular
+        } else {
+            Topology::Linear
+        };
         x
     }
 
@@ -249,7 +278,10 @@ mod tests {
     #[test]
     fn circular_wraps_origin() {
         let s = "AATTCAAAAG";
-        assert_eq!(pos(&find_sequence(&dna(s, true), "GAATTC")), vec![(9, true)]);
+        assert_eq!(
+            pos(&find_sequence(&dna(s, true), "GAATTC")),
+            vec![(9, true)]
+        );
         assert!(find_sequence(&dna(s, false), "GAATTC").is_empty());
     }
 

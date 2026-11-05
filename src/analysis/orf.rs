@@ -16,7 +16,11 @@ pub struct OrfOptions<'a> {
 
 impl OrfOptions<'_> {
     fn is_start(&self, idx: usize) -> bool {
-        if self.alt_starts { self.code.is_start(idx) } else { idx == ATG }
+        if self.alt_starts {
+            self.code.is_start(idx)
+        } else {
+            idx == ATG
+        }
     }
 }
 
@@ -176,14 +180,24 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
                         let len = i + 3 - s;
                         let fits = !circular || len <= n;
                         if fits && len / 3 - 1 >= o.min_aa {
-                            complete.push(Raw { start: s, len, trunc5: false, trunc3: false });
+                            complete.push(Raw {
+                                start: s,
+                                len,
+                                trunc5: false,
+                                trunc3: false,
+                            });
                         }
                     }
                 } else if o.truncated && !circular && first_stretch {
                     // Marco abierto desde el principio de la secuencia, sin inicio, hasta la parada.
                     let len = i + 3 - frame;
                     if len / 3 - 1 >= o.min_aa {
-                        partial.push(Raw { start: frame, len, trunc5: true, trunc3: false });
+                        partial.push(Raw {
+                            start: frame,
+                            len,
+                            trunc5: true,
+                            trunc3: false,
+                        });
                     }
                 }
                 first_stretch = false;
@@ -199,14 +213,24 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
                 for s in starts {
                     let len = (n - s) / 3 * 3;
                     if len >= 3 && len / 3 >= o.min_aa {
-                        partial.push(Raw { start: s, len, trunc5: false, trunc3: true });
+                        partial.push(Raw {
+                            start: s,
+                            len,
+                            trunc5: false,
+                            trunc3: true,
+                        });
                     }
                 }
             } else if first_stretch {
                 let s = frame;
                 let len = (n - s) / 3 * 3;
                 if len >= 3 && len / 3 >= o.min_aa {
-                    partial.push(Raw { start: s, len, trunc5: true, trunc3: true });
+                    partial.push(Raw {
+                        start: s,
+                        len,
+                        trunc5: true,
+                        trunc3: true,
+                    });
                 }
             }
         }
@@ -219,7 +243,11 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
 
 fn translate(codes: &[u8], raw: &Raw, o: &OrfOptions) -> String {
     let n = codes.len();
-    let codons = if raw.trunc3 { raw.len / 3 } else { raw.len / 3 - 1 }; // sin la parada final
+    let codons = if raw.trunc3 {
+        raw.len / 3
+    } else {
+        raw.len / 3 - 1
+    }; // sin la parada final
     (0..codons)
         .map(|k| {
             // El codón de inicio se traduce siempre como Met, sea ATG o alternativo.
@@ -270,9 +298,17 @@ pub fn find_orfs(seq: &Sequence, o: &OrfOptions) -> Vec<Orf> {
             out.push(Orf {
                 strand,
                 ranges: to_ranges(start_orig, raw.len, n),
-                aa: if raw.trunc3 { raw.len / 3 } else { raw.len / 3 - 1 },
+                aa: if raw.trunc3 {
+                    raw.len / 3
+                } else {
+                    raw.len / 3 - 1
+                },
                 protein,
-                frame: if strand == Strand::Forward { frame } else { -frame },
+                frame: if strand == Strand::Forward {
+                    frame
+                } else {
+                    -frame
+                },
                 trunc5: raw.trunc5,
                 trunc3: raw.trunc3,
             });
@@ -291,7 +327,11 @@ mod tests {
     fn seq(residues: &str, circular: bool) -> Sequence {
         let mut s = Sequence::new_empty(SeqKind::Dna);
         s.residues = residues.to_owned();
-        s.topology = if circular { Topology::Circular } else { Topology::Linear };
+        s.topology = if circular {
+            Topology::Circular
+        } else {
+            Topology::Linear
+        };
         s
     }
 
@@ -339,7 +379,10 @@ mod tests {
         // AGA es parada en la tabla 2 (mitocondria de vertebrados) y Arg en la estándar.
         let s = seq("ATGAAAAGA", false);
         let m = find_orfs(&s, &opts(2, 2, false));
-        assert!(m.iter().any(|o| o.strand == Strand::Forward && o.protein == "MK"));
+        assert!(
+            m.iter()
+                .any(|o| o.strand == Strand::Forward && o.protein == "MK")
+        );
         let st = find_orfs(&s, &opts(2, 1, false));
         assert!(!st.iter().any(|o| o.strand == Strand::Forward));
     }
@@ -412,7 +455,11 @@ fn keep_longest(orfs: Vec<Orf>, n: usize) -> Vec<Orf> {
     for (i, o) in orfs.iter().enumerate() {
         let key = (
             o.strand == Strand::Reverse,
-            if o.trunc3 { n + o.frame.unsigned_abs() as usize } else { o.stop_edge(n) },
+            if o.trunc3 {
+                n + o.frame.unsigned_abs() as usize
+            } else {
+                o.stop_edge(n)
+            },
             o.trunc3,
         );
         match best.get(&key) {

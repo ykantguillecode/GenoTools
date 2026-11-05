@@ -1,12 +1,13 @@
-use eframe::egui::{self, scroll_area::ScrollBarVisibility, Align2, Color32, FontId, Pos2, Rect, Sense, vec2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Pos2, Rect, Sense, scroll_area::ScrollBarVisibility, vec2,
+};
 
 use crate::analysis::gel::{
-    bands_of, build_lanes, last_base, make_lane, range_of, Agarose, Ladder, Lane, Band,
+    Agarose, Band, Ladder, Lane, bands_of, build_lanes, last_base, make_lane, range_of,
 };
-use crate::analysis::restriction::{revcomp, Enzyme, Site, ENZYMES};
+use crate::analysis::restriction::{ENZYMES, Enzyme, Site, revcomp};
 use crate::model::{SeqKind, Sequence, Topology};
 use crate::ui::seqview::{DocTab, SeqViewState, TOP_PAD};
-
 
 fn matches_query(e: &Enzyme, q: &str) -> bool {
     q.is_empty()
@@ -121,7 +122,7 @@ pub fn enzymes_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) 
 
 pub fn digest_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
     ui.add_space(TOP_PAD);
-    
+
     if !analysis_available(seq, view) {
         ui.weak("No hay análisis de restricción para esta secuencia.");
         return;
@@ -171,7 +172,7 @@ pub fn digest_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
                 }
             });
         ui.checkbox(&mut view.show_uncut, "Uncut");
-                if ui.button("Save PNG…").clicked() {
+        if ui.button("Save PNG…").clicked() {
             let rect: Option<Rect> = ui.data(|d| d.get_temp(egui::Id::NULL.with("gel_rect")));
             if let Some(rect) = rect {
                 if let Some(path) = rfd::FileDialog::new()
@@ -222,7 +223,8 @@ pub fn digest_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
         }
     });
 
-    let mut lanes = build_lanes(seq, &view.selected, &view.digest.sites);    if view.show_uncut {
+    let mut lanes = build_lanes(seq, &view.selected, &view.digest.sites);
+    if view.show_uncut {
         lanes.insert(0, make_lane("Uncut".to_owned(), n, circular, Vec::new()));
     }
     let ladder = view.ladder;
@@ -323,7 +325,11 @@ fn gel(
 
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 340.0), Sense::click());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, egui::CornerRadius::same(4), Color32::from_rgb(20, 22, 26));
+    p.rect_filled(
+        rect,
+        egui::CornerRadius::same(4),
+        Color32::from_rgb(20, 22, 26),
+    );
 
     let top = rect.top() + 24.0;
     let height = rect.height() - 48.0;
@@ -397,7 +403,11 @@ fn gel(
                 Pos2::new(x, y - 1.0),
                 vec2(lane_w, 2.5 + (b.count - 1) as f32 * 1.5),
             );
-            p.rect_filled(band, egui::CornerRadius::ZERO, Color32::from_white_alpha(alpha));
+            p.rect_filled(
+                band,
+                egui::CornerRadius::ZERO,
+                Color32::from_white_alpha(alpha),
+            );
             if hot == Some((k, bi)) {
                 p.rect_stroke(
                     band.expand(2.0),
@@ -443,7 +453,11 @@ fn gel(
     let mut picked = None;
     if let Some((k, bi)) = hot {
         let b = &samples[k][bi];
-        let count = if b.count > 1 { format!(" ×{}", b.count) } else { String::new() };
+        let count = if b.count > 1 {
+            format!(" ×{}", b.count)
+        } else {
+            String::new()
+        };
         resp.clone().on_hover_text(format!(
             "{} bp{}\n{}..{}",
             b.size,

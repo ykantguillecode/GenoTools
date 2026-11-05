@@ -27,7 +27,11 @@ pub fn mask(b: u8) -> u8 {
 pub fn complement(base: char, rna: bool) -> char {
     let c = match base.to_ascii_uppercase() {
         'A' => {
-            if rna { 'U' } else { 'T' }
+            if rna {
+                'U'
+            } else {
+                'T'
+            }
         }
         'T' | 'U' => 'A',
         'C' => 'G',
@@ -42,7 +46,11 @@ pub fn complement(base: char, rna: bool) -> char {
         'H' => 'D',
         c => c,
     };
-    if base.is_ascii_lowercase() { c.to_ascii_lowercase() } else { c }
+    if base.is_ascii_lowercase() {
+        c.to_ascii_lowercase()
+    } else {
+        c
+    }
 }
 
 /// Complemento inverso en ADN.
