@@ -1,68 +1,76 @@
-use super::{Feature, SeqKind, Sequence};
-use crate::analysis::iupac;
 use std::ops::Range;
+
+use crate::analysis::iupac;
+
+use super::{Feature, SeqKind, Sequence};
 
 const MAX_UNDO: usize = 200;
 
-/// Deja solo caracteres válidos para el tipo de secuencia, en mayúsculas.
+/// Deja únicamente caracteres válidos para el tipo
+/// de secuencia, en mayúsculas.
 pub fn sanitize(kind: SeqKind, text: &str) -> String {
-    let ok = |c: char| match kind {
-        SeqKind::Dna => "ACGTRYSWKMBDHVN".contains(c),
-        SeqKind::Rna => "ACGURYSWKMBDHVN".contains(c),
-        SeqKind::Protein => c.is_ascii_uppercase() || c == '*',
+    let valid = |base: char| match kind {
+        SeqKind::Dna => "ACGTRYSWKMBDHVN".contains(base),
+
+        SeqKind::Rna => "ACGURYSWKMBDHVN".contains(base),
+
+        SeqKind::Protein => base.is_ascii_uppercase() || base == '*',
     };
+
     text.chars()
-        .map(|c| c.to_ascii_uppercase())
-        .filter(|&c| ok(c))
+        .map(|base| base.to_ascii_uppercase())
+        .filter(|&base| valid(base))
         .collect()
 }
 
-/// Complemento inverso respetando RNA (U en lugar de T).
-/// Complemento inverso respetando RNA (U en lugar de T).
-pub fn reverse_complement(kind: SeqKind, s: &str) -> String {
-    iupac::reverse_complement(s, kind == SeqKind::Rna)
+/// Complemento inverso respetando RNA.
+pub fn reverse_complement(kind: SeqKind, sequence: &str) -> String {
+    iupac::reverse_complement(sequence, kind == SeqKind::Rna)
 }
 
-/// Reajusta los features tras sustituir [start, end) por `added` bases nuevas.
-/// - Lo que queda antes de `start` no cambia; lo que queda después de `end` se desplaza.
-/// - Insertar justo en el límite de un feature no lo amplía; insertar dentro sí.
-/// - Los tramos que quedan vacíos se eliminan; si un feature se queda sin tramos, desaparece.
+/// Reajusta las anotaciones tras sustituir
+/// [start, end) por added bases.
 fn adjust_features(features: &mut Vec<Feature>, start: usize, end: usize, added: usize) {
     let delta = added as isize - (end - start) as isize;
-    let shift = |p: usize| (p as isize + delta) as usize;
 
-    features.retain_mut(|f| {
-        f.ranges = f
+    let shift = |position: usize| (position as isize + delta) as usize;
+
+    features.retain_mut(|feature| {
+        feature.ranges = feature
             .ranges
             .iter()
-            .filter_map(|r| {
-                let s = if r.start >= end {
-                    shift(r.start)
-                } else if r.start <= start {
-                    r.start
+            .filter_map(|range| {
+                let new_start = if range.start >= end {
+                    shift(range.start)
+                } else if range.start <= start {
+                    range.start
                 } else {
-                    start + added // empezaba dentro de lo reemplazado
+                    start + added
                 };
-                let e = if r.end <= start {
-                    r.end
-                } else if r.end >= end {
-                    shift(r.end)
+
+                let new_end = if range.end <= start {
+                    range.end
+                } else if range.end >= end {
+                    shift(range.end)
                 } else {
-                    start // acababa dentro de lo reemplazado
+                    start
                 };
-                (e > s).then_some(s..e)
+
+                (new_end > new_start).then_some(new_start..new_end)
             })
             .collect();
-        !f.ranges.is_empty()
+
+        !feature.ranges.is_empty()
     });
 }
 
-/// Sustituye residues[start..end] por `text` y reajusta los features.
-/// Devuelve el texto eliminado. `residues` es ASCII, así que los índices en bytes son seguros.
 fn replace_raw(seq: &mut Sequence, start: usize, end: usize, text: &str) -> String {
     let removed = seq.residues[start..end].to_owned();
+
     seq.residues.replace_range(start..end, text);
+
     adjust_features(&mut seq.features, start, end, text.len());
+
     removed
 }
 
@@ -70,17 +78,45 @@ struct Edit {
     start: usize,
     removed: String,
     inserted: String,
-    /// Features justo antes de la edición (se rellena de nuevo en cada rehacer).
     features_before: Vec<Feature>,
+
+    state_before: u64,
+    state_after: u64,
 }
 
-#[derive(Default)]
 pub struct History {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
-    /// Aumenta con cada cambio: sirve para saber cuándo recalcular digestión y ORFs.
+
+    /// Revisión de ejecución.
+    ///
+    /// Cambia al editar, deshacer o rehacer.
+    /// Puede utilizarse para invalidar análisis.
     pub version: u64,
-    saved_version: u64,
+
+    /// Identidad del estado de la rama actual.
+    current_state: u64,
+
+    /// Identidad del estado marcado como guardado.
+    saved_state: u64,
+
+    /// Las nuevas ramas reciben identidades nuevas.
+    next_state: u64,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+
+            version: 0,
+
+            current_state: 0,
+            saved_state: 0,
+            next_state: 1,
+        }
+    }
 }
 
 impl History {
@@ -92,62 +128,122 @@ impl History {
         !self.redo.is_empty()
     }
 
+    /// Estado de cambios de la secuencia dentro
+    /// de este historial.
+    ///
+    /// No incluye todavía cambios externos:
+    /// primers, condiciones de PCR, nombre, etc.
     pub fn is_dirty(&self) -> bool {
-        self.version != self.saved_version
+        self.current_state != self.saved_state
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved_version = self.version;
+        self.saved_state = self.current_state;
     }
 
-    /// Reemplaza [start, end) por `text` (insertar: start == end; borrar: text vacío).
-    /// Devuelve false si no hay nada que hacer.
+    fn allocate_state(&mut self) -> u64 {
+        let state = self.next_state;
+
+        self.next_state = self
+            .next_state
+            .checked_add(1)
+            .expect("Se agotaron las identidades del historial");
+
+        state
+    }
+
+    fn bump_version(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// Reemplaza [start, end) por text.
+    ///
+    /// Devuelve false si el contenido no cambia.
     pub fn apply(&mut self, seq: &mut Sequence, start: usize, end: usize, text: &str) -> bool {
         let len = seq.len();
-        let (a, b) = (start.min(len), end.min(len));
-        let (start, end) = (a.min(b), a.max(b));
-        let text = text.to_owned();
-        if start == end && text.is_empty() {
+
+        let first = start.min(len);
+
+        let second = end.min(len);
+
+        let start = first.min(second);
+
+        let end = first.max(second);
+
+        if &seq.residues[start..end] == text {
             return false;
         }
 
         let features_before = seq.features.clone();
-        let removed = replace_raw(seq, start, end, &text);
+
+        let state_before = self.current_state;
+
+        let state_after = self.allocate_state();
+
+        let removed = replace_raw(seq, start, end, text);
+
         self.undo.push(Edit {
             start,
             removed,
-            inserted: text,
+            inserted: text.to_owned(),
             features_before,
+            state_before,
+            state_after,
         });
+
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }
+
         self.redo.clear();
-        self.version += 1;
+
+        self.current_state = state_after;
+
+        self.bump_version();
+
         true
     }
 
-    /// Deshace la última edición. Devuelve el rango que conviene seleccionar.
+    /// Deshace la última edición y devuelve
+    /// el rango que conviene seleccionar.
     pub fn undo(&mut self, seq: &mut Sequence) -> Option<Range<usize>> {
-        let mut e = self.undo.pop()?;
-        let end = e.start + e.inserted.len();
-        replace_raw(seq, e.start, end, &e.removed);
-        seq.features = std::mem::take(&mut e.features_before);
-        let sel = e.start..e.start + e.removed.len();
-        self.redo.push(e);
-        self.version += 1;
-        Some(sel)
+        let mut edit = self.undo.pop()?;
+
+        let end = edit.start + edit.inserted.len();
+
+        replace_raw(seq, edit.start, end, &edit.removed);
+
+        seq.features = std::mem::take(&mut edit.features_before);
+
+        let selection = edit.start..edit.start + edit.removed.len();
+
+        self.current_state = edit.state_before;
+
+        self.redo.push(edit);
+
+        self.bump_version();
+
+        Some(selection)
     }
 
-    /// Rehace la última edición deshecha. Devuelve el cursor resultante.
+    /// Rehace la última edición deshecha.
     pub fn redo(&mut self, seq: &mut Sequence) -> Option<Range<usize>> {
-        let mut e = self.redo.pop()?;
-        e.features_before = seq.features.clone();
-        let end = e.start + e.removed.len();
-        replace_raw(seq, e.start, end, &e.inserted);
-        let caret = e.start + e.inserted.len();
-        self.undo.push(e);
-        self.version += 1;
+        let mut edit = self.redo.pop()?;
+
+        edit.features_before = seq.features.clone();
+
+        let end = edit.start + edit.removed.len();
+
+        replace_raw(seq, edit.start, end, &edit.inserted);
+
+        let caret = edit.start + edit.inserted.len();
+
+        self.current_state = edit.state_after;
+
+        self.undo.push(edit);
+
+        self.bump_version();
+
         Some(caret..caret)
     }
 }
@@ -155,86 +251,194 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::model::Strand;
 
     fn seq() -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.residues = "AAAACCCCGGGG".to_owned();
-        s.features.push(Feature {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.residues = "AAAACCCCGGGG".to_owned();
+
+        sequence.features.push(Feature {
             name: "c".into(),
             kind: "misc".into(),
             strand: Strand::Forward,
             ranges: vec![4..8],
             qualifiers: Vec::new(),
         });
-        s
+
+        sequence
     }
 
-    fn range(s: &Sequence) -> Option<Range<usize>> {
-        s.features.first().map(|f| f.ranges[0].clone())
+    fn feature_range(sequence: &Sequence) -> Option<Range<usize>> {
+        sequence
+            .features
+            .first()
+            .map(|feature| feature.ranges[0].clone())
     }
 
     #[test]
     fn insert_before_and_at_boundaries() {
-        let mut s = seq();
-        let mut h = History::default();
-        h.apply(&mut s, 0, 0, "TT");
-        assert_eq!(range(&s), Some(6..10));
+        for (position, expected) in [(0, 6..10), (4, 6..10), (8, 4..8)] {
+            let mut sequence = seq();
+            let mut history = History::default();
 
-        let mut s = seq();
-        h.apply(&mut s, 4, 4, "TT"); // justo al inicio: desplaza
-        assert_eq!(range(&s), Some(6..10));
+            history.apply(&mut sequence, position, position, "TT");
 
-        let mut s = seq();
-        h.apply(&mut s, 8, 8, "TT"); // justo al final: no amplía
-        assert_eq!(range(&s), Some(4..8));
+            assert_eq!(feature_range(&sequence), Some(expected),);
+        }
     }
 
     #[test]
     fn insert_inside_grows() {
-        let mut s = seq();
-        History::default().apply(&mut s, 6, 6, "TT");
-        assert_eq!(range(&s), Some(4..10));
-        assert_eq!(s.residues, "AAAACCTTCCGGGG");
+        let mut sequence = seq();
+
+        History::default().apply(&mut sequence, 6, 6, "TT");
+
+        assert_eq!(feature_range(&sequence), Some(4..10),);
+
+        assert_eq!(sequence.residues, "AAAACCTTCCGGGG",);
     }
 
     #[test]
     fn delete_shifts_trims_and_removes() {
-        let mut s = seq();
-        History::default().apply(&mut s, 0, 4, "");
-        assert_eq!(range(&s), Some(0..4));
+        let mut sequence = seq();
 
-        let mut s = seq();
-        History::default().apply(&mut s, 6, 10, ""); // recorta
-        assert_eq!(range(&s), Some(4..6));
+        History::default().apply(&mut sequence, 0, 4, "");
 
-        let mut s = seq();
-        History::default().apply(&mut s, 4, 8, ""); // lo elimina
-        assert!(s.features.is_empty());
+        assert_eq!(feature_range(&sequence), Some(0..4),);
+
+        let mut sequence = seq();
+
+        History::default().apply(&mut sequence, 6, 10, "");
+
+        assert_eq!(feature_range(&sequence), Some(4..6),);
+
+        let mut sequence = seq();
+
+        History::default().apply(&mut sequence, 4, 8, "");
+
+        assert!(sequence.features.is_empty());
     }
 
     #[test]
     fn undo_redo_restore_everything() {
-        let mut s = seq();
-        let original = s.clone();
-        let mut h = History::default();
-        h.apply(&mut s, 4, 8, ""); // elimina el feature
-        assert!(h.is_dirty());
+        let mut sequence = seq();
+        let original = sequence.clone();
 
-        h.undo(&mut s);
-        assert_eq!(s.residues, original.residues);
-        assert_eq!(range(&s), Some(4..8));
+        let mut history = History::default();
 
-        h.redo(&mut s);
-        assert!(s.features.is_empty());
-        h.undo(&mut s);
-        assert_eq!(range(&s), Some(4..8));
+        history.apply(&mut sequence, 4, 8, "");
+
+        assert!(history.is_dirty());
+
+        history.undo(&mut sequence);
+
+        assert_eq!(sequence, original,);
+
+        assert!(!history.is_dirty());
+
+        history.redo(&mut sequence);
+
+        assert!(sequence.features.is_empty());
+
+        history.undo(&mut sequence);
+
+        assert_eq!(sequence, original,);
     }
 
     #[test]
     fn sanitize_filters_input() {
-        assert_eq!(sanitize(SeqKind::Dna, "ac gt\n1u"), "ACGT");
-        assert_eq!(sanitize(SeqKind::Rna, "acgu t"), "ACGU");
-        assert_eq!(reverse_complement(SeqKind::Rna, "AUG"), "CAU");
+        assert_eq!(sanitize(SeqKind::Dna, "ac gt\n1u",), "ACGT",);
+
+        assert_eq!(sanitize(SeqKind::Rna, "acgu t",), "ACGU",);
+
+        assert_eq!(reverse_complement(SeqKind::Rna, "AUG",), "CAU",);
+    }
+
+    #[test]
+    fn undo_to_saved_state_is_clean() {
+        let mut sequence = seq();
+        let mut history = History::default();
+
+        history.apply(&mut sequence, 0, 0, "TT");
+
+        history.mark_saved();
+
+        history.apply(&mut sequence, 2, 2, "GG");
+
+        assert!(history.is_dirty());
+
+        history.undo(&mut sequence);
+
+        assert!(!history.is_dirty());
+    }
+
+    #[test]
+    fn redo_to_saved_state_is_clean() {
+        let mut sequence = seq();
+        let mut history = History::default();
+
+        history.apply(&mut sequence, 0, 0, "TT");
+
+        history.mark_saved();
+
+        history.undo(&mut sequence);
+
+        assert!(history.is_dirty());
+
+        history.redo(&mut sequence);
+
+        assert!(!history.is_dirty());
+    }
+
+    #[test]
+    fn new_branch_does_not_reuse_saved_state() {
+        let mut sequence = seq();
+        let mut history = History::default();
+
+        history.apply(&mut sequence, 0, 0, "TT");
+
+        history.mark_saved();
+
+        history.undo(&mut sequence);
+
+        history.apply(&mut sequence, 0, 0, "GG");
+
+        assert!(history.is_dirty());
+
+        assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn replacing_identical_text_does_not_create_edit() {
+        let mut sequence = seq();
+        let mut history = History::default();
+
+        assert!(!history.apply(&mut sequence, 0, 4, "AAAA",));
+
+        assert!(!history.can_undo());
+
+        assert!(!history.is_dirty());
+
+        assert_eq!(history.version, 0,);
+    }
+
+    #[test]
+    fn analysis_version_changes_during_undo_and_redo() {
+        let mut sequence = seq();
+        let mut history = History::default();
+
+        history.apply(&mut sequence, 0, 0, "TT");
+
+        assert_eq!(history.version, 1,);
+
+        history.undo(&mut sequence);
+
+        assert_eq!(history.version, 2,);
+
+        history.redo(&mut sequence);
+
+        assert_eq!(history.version, 3,);
     }
 }

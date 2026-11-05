@@ -1,0 +1,426 @@
+//! Lectura y validación de sesiones `.grsx`.
+
+use std::path::PathBuf;
+
+use crate::seqview::Document;
+
+use super::{
+    MANIFEST_ENTRY,
+    container::{SessionContainer, SessionReadError, SessionReader},
+    grsx::StoredDocument,
+    manifest::SessionManifest,
+};
+
+/// Sesión válida, lista para incorporarse a la aplicación.
+pub struct LoadedSession {
+    pub path: PathBuf,
+
+    pub documents: Vec<Document>,
+
+    pub active_document: Option<usize>,
+}
+
+#[derive(Debug)]
+pub enum SessionLoadError {
+    Open {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
+    Read {
+        path: PathBuf,
+        source: SessionReadError,
+    },
+
+    Manifest {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+
+    Document {
+        path: PathBuf,
+        entry: String,
+        source: serde_json::Error,
+    },
+
+    Invalid {
+        path: PathBuf,
+        message: String,
+    },
+}
+
+impl std::fmt::Display for SessionLoadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Open { path, source } => {
+                write!(
+                    formatter,
+                    "No se pudo abrir «{}»: {source}.",
+                    path.display(),
+                )
+            }
+
+            Self::Read { path, source } => {
+                write!(formatter, "No se pudo leer «{}»: {source}.", path.display(),)
+            }
+
+            Self::Manifest { path, source } => {
+                write!(
+                    formatter,
+                    "El manifiesto de «{}» no es válido: {source}.",
+                    path.display(),
+                )
+            }
+
+            Self::Document {
+                path,
+                entry,
+                source,
+            } => {
+                write!(
+                    formatter,
+                    "El documento «{entry}» de «{}» no es válido: {source}.",
+                    path.display(),
+                )
+            }
+
+            Self::Invalid { path, message } => {
+                write!(
+                    formatter,
+                    "La sesión «{}» no es válida: {message}.",
+                    path.display(),
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for SessionLoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Open { source, .. } => Some(source),
+
+            Self::Read { source, .. } => Some(source),
+
+            Self::Manifest { source, .. } => Some(source),
+
+            Self::Document { source, .. } => Some(source),
+
+            Self::Invalid { .. } => None,
+        }
+    }
+}
+
+pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLoadError> {
+    let path = path.into();
+
+    let container =
+        SessionContainer::open(path.clone()).map_err(|source| SessionLoadError::Open {
+            path: path.clone(),
+            source,
+        })?;
+
+    let mut reader = container
+        .reader()
+        .map_err(|source| SessionLoadError::Open {
+            path: path.clone(),
+            source,
+        })?;
+
+    let manifest = read_manifest(&mut reader, &path)?;
+
+    manifest
+        .validate()
+        .map_err(|message| SessionLoadError::Invalid {
+            path: path.clone(),
+            message,
+        })?;
+
+    let mut documents = Vec::with_capacity(manifest.documents.len());
+
+    for document in &manifest.documents {
+        let stored = read_document(&mut reader, &path, &document.entry)?;
+
+        let document = stored
+            .to_document()
+            .map_err(|message| SessionLoadError::Invalid {
+                path: path.clone(),
+                message,
+            })?;
+
+        documents.push(document);
+    }
+
+    Ok(LoadedSession {
+        path,
+
+        documents,
+
+        active_document: manifest.active_document,
+    })
+}
+
+fn read_manifest<R: std::io::Read + std::io::Seek>(
+    reader: &mut SessionReader<R>,
+    path: &PathBuf,
+) -> Result<SessionManifest, SessionLoadError> {
+    if !reader.contains(MANIFEST_ENTRY) {
+        return Err(SessionLoadError::Invalid {
+            path: path.clone(),
+            message: format!("Falta «{MANIFEST_ENTRY}».",),
+        });
+    }
+
+    let text = reader
+        .read_text(MANIFEST_ENTRY)
+        .map_err(|source| SessionLoadError::Read {
+            path: path.clone(),
+            source,
+        })?;
+
+    SessionManifest::from_json(&text).map_err(|source| SessionLoadError::Manifest {
+        path: path.clone(),
+        source,
+    })
+}
+
+fn read_document<R: std::io::Read + std::io::Seek>(
+    reader: &mut SessionReader<R>,
+    path: &PathBuf,
+    entry: &str,
+) -> Result<StoredDocument, SessionLoadError> {
+    if !reader.contains(entry) {
+        return Err(SessionLoadError::Invalid {
+            path: path.clone(),
+            message: format!("Falta el documento «{entry}».",),
+        });
+    }
+
+    let text = reader
+        .read_text(entry)
+        .map_err(|source| SessionLoadError::Read {
+            path: path.clone(),
+            source,
+        })?;
+
+    StoredDocument::from_json(&text).map_err(|source| SessionLoadError::Document {
+        path: path.clone(),
+        entry: entry.to_owned(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::model::SeqKind;
+    use crate::session::MANIFEST_ENTRY;
+    use crate::session::container::SessionWriter;
+    use crate::session::save::save_session;
+    fn document(name: &str) -> Document {
+        let mut sequence = crate::model::Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = name.to_owned();
+
+        sequence.residues = "ACGTACGT".to_owned();
+
+        Document::new(sequence)
+    }
+
+    fn temporary_directory() -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("gene-rs-load-test-{}", std::process::id(),));
+
+        std::fs::create_dir_all(&directory).unwrap();
+
+        directory
+    }
+
+    #[test]
+    fn loads_saved_session() {
+        let directory = temporary_directory();
+
+        let path = directory.join("load.grsx");
+
+        let first = document("First");
+
+        let second = document("Second");
+
+        save_session(&path, &[&first, &second], Some(1)).unwrap();
+
+        let loaded = load_session(&path).unwrap();
+
+        assert_eq!(loaded.documents.len(), 2,);
+
+        assert_eq!(loaded.active_document, Some(1),);
+
+        assert_eq!(loaded.documents[0].data.sequence.name, "First",);
+
+        assert_eq!(loaded.documents[1].data.sequence.name, "Second",);
+
+        for document in &loaded.documents {
+            assert!(!document.is_dirty(),);
+        }
+
+        let _ = std::fs::remove_file(&path);
+
+        let _ = std::fs::remove_dir(directory);
+    }
+
+    #[test]
+    fn rejects_missing_manifest() {
+        let directory = temporary_directory();
+
+        let path = directory.join("no-manifest.grsx");
+
+        let first = document("First");
+
+        save_session(&path, &[&first], None).unwrap();
+
+        let mut writer = SessionWriter::new(std::fs::File::create(&path).unwrap()).unwrap();
+
+        writer
+            .add_text("documents/document-0000.json", "{}")
+            .unwrap();
+
+        writer.finish().unwrap();
+
+        let error = match load_session(&path) {
+            Ok(_) => {
+                panic!("La sesión inválida se cargó correctamente.");
+            }
+
+            Err(error) => error,
+        };
+        assert!(matches!(error, SessionLoadError::Invalid { .. }),);
+
+        let _ = std::fs::remove_file(&path);
+
+        let _ = std::fs::remove_dir(directory);
+    }
+
+    #[test]
+    fn rejects_missing_document_entry() {
+        let directory = temporary_directory();
+
+        let path = directory.join("missing-doc.grsx");
+
+        let first = document("First");
+
+        save_session(&path, &[&first], None).unwrap();
+
+        let manifest_json = r#"{
+            "format":"gene-rs-session",
+            "version":1,
+            "created_at":"2026-01-01T00:00:00Z",
+            "modified_at":"2026-01-01T00:00:00Z",
+            "application":"gene-rs",
+            "documents":[
+                {
+                    "id":"document-0000",
+                    "entry":"documents/document-0000.json"
+                },
+                {
+                    "id":"document-0001",
+                    "entry":"documents/document-0001.json"
+                }
+            ],
+            "active_document":0
+        }"#;
+
+        let document_json = r#"{
+            "data":{
+                "sequence":{
+                    "name":"First",
+                    "description":"",
+                    "kind":"Dna",
+                    "topology":"Linear",
+                    "residues":"ACGT",
+                    "features":[]
+                },
+                "primers":[],
+                "reaction":{
+                    "oligo_nm":50.0,
+                    "mono_mm":50.0,
+                    "mg_mm":1.5,
+                    "dntp_mm":0.6
+                }
+            },
+            "storage":{
+                "source":null,
+                "save_path":null,
+                "export_path":null
+            }
+        }"#;
+
+        let mut writer = SessionWriter::new(std::fs::File::create(&path).unwrap()).unwrap();
+
+        writer.add_text(MANIFEST_ENTRY, manifest_json).unwrap();
+
+        writer
+            .add_text("documents/document-0000.json", document_json)
+            .unwrap();
+
+        writer.finish().unwrap();
+
+        let error = match load_session(&path) {
+            Ok(_) => {
+                panic!("La sesión inválida se cargó correctamente.");
+            }
+
+            Err(error) => error,
+        };
+
+        assert!(matches!(error, SessionLoadError::Invalid { .. }),);
+
+        let _ = std::fs::remove_file(&path);
+
+        let _ = std::fs::remove_dir(directory);
+    }
+
+    #[test]
+    fn rejects_invalid_document_json() {
+        let directory = temporary_directory();
+
+        let path = directory.join("bad-doc.grsx");
+
+        let manifest_json = r#"{
+            "format":"gene-rs-session",
+            "version":1,
+            "created_at":"2026-01-01T00:00:00Z",
+            "modified_at":"2026-01-01T00:00:00Z",
+            "application":"gene-rs",
+            "documents":[
+                {
+                    "id":"document-0000",
+                    "entry":"documents/document-0000.json"
+                }
+            ],
+            "active_document":null
+        }"#;
+
+        let mut writer = SessionWriter::new(std::fs::File::create(&path).unwrap()).unwrap();
+
+        writer.add_text(MANIFEST_ENTRY, manifest_json).unwrap();
+
+        writer
+            .add_text("documents/document-0000.json", "{ not json")
+            .unwrap();
+
+        writer.finish().unwrap();
+
+        let error = match load_session(&path) {
+            Ok(_) => {
+                panic!("La sesión inválida se cargó correctamente.");
+            }
+
+            Err(error) => error,
+        };
+        assert!(matches!(error, SessionLoadError::Document { .. }),);
+
+        let _ = std::fs::remove_file(&path);
+
+        let _ = std::fs::remove_dir(directory);
+    }
+}

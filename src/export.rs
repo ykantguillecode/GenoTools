@@ -1,266 +1,422 @@
-use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
+//! Exportación de secuencias.
+//!
+//! No guarda DocumentData ni sesiones.
+//! La entrada debe ser la secuencia original,
+//! no la representación visual con predicciones.
+
+use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Escribe la secuencia; el formato se decide por la extensión (FASTA si es fa/fasta/fna/faa/fas, GenBank en otro caso).
-pub fn write_path(seq: &Sequence, path: &Path) -> std::io::Result<()> {
-    let ext = path
+use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
+
+pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
+    let extension = path
         .extension()
-        .and_then(|e| e.to_str())
+        .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let text = match ext.as_str() {
-        "fa" | "fasta" | "fna" | "faa" | "fas" => to_fasta(seq),
-        _ => to_genbank(seq),
+
+    let text = match extension.as_str() {
+        "fa" | "fasta" | "fna" | "faa" | "fas" => to_fasta(sequence),
+
+        "gb" | "gbk" | "genbank" | "gbff" => to_genbank(sequence),
+
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Formato de exportación no reconocido: \
+                         «{}». Utiliza GenBank o FASTA.",
+                    extension,
+                ),
+            ));
+        }
     };
+
     std::fs::write(path, text)
 }
 
-pub fn to_fasta(seq: &Sequence) -> String {
-    let mut s = format!(">{}", seq.name.replace('\n', " "));
-    if !seq.description.is_empty() {
-        s.push(' ');
-        s.push_str(&seq.description.replace('\n', " "));
+pub fn to_fasta(sequence: &Sequence) -> String {
+    let mut output = format!(">{}", sequence.name.replace('\n', " "),);
+
+    if !sequence.description.is_empty() {
+        output.push(' ');
+
+        output.push_str(&sequence.description.replace('\n', " "));
     }
-    s.push('\n');
-    for chunk in seq.residues.as_bytes().chunks(70) {
-        s.push_str(std::str::from_utf8(chunk).unwrap_or(""));
-        s.push('\n');
+
+    output.push('\n');
+
+    for chunk in sequence.residues.as_bytes().chunks(70) {
+        output.push_str(std::str::from_utf8(chunk).unwrap_or(""));
+
+        output.push('\n');
     }
-    s
+
+    output
 }
 
-pub fn to_genbank(seq: &Sequence) -> String {
-    let mut out = String::new();
+pub fn to_genbank(sequence: &Sequence) -> String {
+    let mut output = String::new();
 
-    let name: String = seq.name.split_whitespace().collect::<Vec<_>>().join("_");
+    let name = sequence
+        .name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_");
+
     let name: String = name.chars().take(16).collect();
+
     let name = if name.is_empty() {
         "unnamed".to_owned()
     } else {
         name
     };
-    let (unit, mol) = match seq.kind {
+
+    let (unit, molecule) = match sequence.kind {
         SeqKind::Dna => ("bp", "DNA"),
         SeqKind::Rna => ("bp", "RNA"),
         SeqKind::Protein => ("aa", ""),
     };
-    let topo = if seq.topology == Topology::Circular {
-        "circular"
-    } else {
-        "linear"
+
+    let topology = match sequence.topology {
+        Topology::Circular => "circular",
+        Topology::Linear => "linear",
     };
 
-    out.push_str(&format!(
+    output.push_str(&format!(
         "LOCUS       {:<16} {:>11} {}    {:<6}  {:<8} UNK {}\n",
         name,
-        seq.len(),
+        sequence.len(),
         unit,
-        mol,
-        topo,
-        today()
+        molecule,
+        topology,
+        today(),
     ));
-    let def = if seq.description.trim().is_empty() {
+
+    let definition = if sequence.description.trim().is_empty() {
         "."
     } else {
-        seq.description.trim()
+        sequence.description.trim()
     };
-    out.push_str(&wrap_words("DEFINITION  ", 12, def, 79));
 
-    out.push_str("FEATURES             Location/Qualifiers\n");
-    for f in seq
+    output.push_str(&wrap_words("DEFINITION  ", 12, definition, 79));
+
+    output.push_str("FEATURES             Location/Qualifiers\n");
+
+    for feature in sequence
         .features
         .iter()
-        .filter(|f| !f.kind.starts_with("ORF") && f.ranges.iter().any(|r| r.end > r.start))
+        .filter(|feature| feature.ranges.iter().any(|range| range.end > range.start))
     {
-        chunked(&format!("     {:<15} ", f.kind), &location(f), &mut out);
+        chunked(
+            &format!("     {:<15} ", feature.kind,),
+            &location(feature),
+            &mut output,
+        );
 
-        let pad = " ".repeat(21);
-        let mut quals: Vec<(String, String)> = f.qualifiers.clone();
-        if !f.name.is_empty() && !quals.iter().any(|(_, v)| v == &f.name) {
-            quals.push(("label".to_owned(), f.name.clone()));
+        let padding = " ".repeat(21);
+
+        let mut qualifiers = feature.qualifiers.clone();
+
+        if !feature.name.is_empty() && !qualifiers.iter().any(|(_, value)| value == &feature.name) {
+            qualifiers.push(("label".to_owned(), feature.name.clone()));
         }
-        for (k, v) in &quals {
-            let text = if v.is_empty() {
-                format!("/{k}")
+
+        for (key, value) in &qualifiers {
+            let text = if value.is_empty() {
+                format!("/{key}")
             } else {
-                format!("/{k}=\"{}\"", v.replace('\n', " ").replace('"', "\"\""))
+                format!(
+                    "/{key}=\"{}\"",
+                    value.replace('\n', " ").replace('"', "\"\""),
+                )
             };
-            chunked(&pad, &text, &mut out);
+
+            chunked(&padding, &text, &mut output);
         }
     }
 
-    out.push_str("ORIGIN\n");
-    let lower = seq.residues.to_ascii_lowercase();
-    for (li, line) in lower.as_bytes().chunks(60).enumerate() {
-        out.push_str(&format!("{:>9}", li * 60 + 1));
-        for g in line.chunks(10) {
-            out.push(' ');
-            out.push_str(std::str::from_utf8(g).unwrap_or(""));
+    output.push_str("ORIGIN\n");
+
+    let lower = sequence.residues.to_ascii_lowercase();
+
+    for (line_index, line) in lower.as_bytes().chunks(60).enumerate() {
+        output.push_str(&format!("{:>9}", line_index * 60 + 1,));
+
+        for group in line.chunks(10) {
+            output.push(' ');
+
+            output.push_str(std::str::from_utf8(group).unwrap_or(""));
         }
-        out.push('\n');
+
+        output.push('\n');
     }
-    out.push_str("//\n");
-    out
+
+    output.push_str("//\n");
+
+    output
 }
 
-fn location(f: &Feature) -> String {
-    let mut parts: Vec<String> = f
+fn location(feature: &Feature) -> String {
+    let mut parts: Vec<String> = feature
         .ranges
         .iter()
-        .filter(|r| r.end > r.start)
-        .map(|r| {
-            if r.end - r.start == 1 {
-                format!("{}", r.start + 1)
+        .filter(|range| range.end > range.start)
+        .map(|range| {
+            if range.end - range.start == 1 {
+                format!("{}", range.start + 1,)
             } else {
-                format!("{}..{}", r.start + 1, r.end)
+                format!("{}..{}", range.start + 1, range.end,)
             }
         })
         .collect();
+
     let inner = if parts.len() == 1 {
         parts.remove(0)
     } else {
-        format!("join({})", parts.join(","))
+        format!("join({})", parts.join(","),)
     };
-    if f.strand == Strand::Reverse {
-        format!("complement({inner})")
+
+    if feature.strand == Strand::Reverse {
+        format!("complement({inner})",)
     } else {
         inner
     }
 }
 
-/// Divide `s` en un trozo de ancho <= w (cortando en un espacio si hay) y el resto.
-fn split_at_width(s: &str, w: usize) -> (&str, &str) {
-    if s.chars().count() <= w {
-        return (s, "");
+fn split_at_width(text: &str, width: usize) -> (&str, &str) {
+    if text.chars().count() <= width {
+        return (text, "");
     }
-    let idx = s.char_indices().nth(w).map(|(i, _)| i).unwrap_or(s.len());
-    match s[..idx].rfind(' ') {
-        Some(sp) if sp > 0 => (&s[..sp], &s[sp + 1..]),
-        _ => (&s[..idx], &s[idx..]),
+
+    let index = text
+        .char_indices()
+        .nth(width)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+
+    match text[..index].rfind(' ') {
+        Some(space) if space > 0 => (&text[..space], &text[space + 1..]),
+
+        _ => (&text[..index], &text[index..]),
     }
 }
 
-/// Escribe `text` en líneas de 58 caracteres; la primera con `prefix`, el resto con sangría de 21.
-fn chunked(prefix: &str, text: &str, out: &mut String) {
-    let pad = " ".repeat(21);
+fn chunked(prefix: &str, text: &str, output: &mut String) {
+    let padding = " ".repeat(21);
+
     let mut rest = text;
     let mut first = true;
+
     loop {
         let (head, tail) = split_at_width(rest, 58);
-        out.push_str(if first { prefix } else { &pad });
-        out.push_str(head);
-        out.push('\n');
+
+        output.push_str(if first { prefix } else { &padding });
+
+        output.push_str(head);
+        output.push('\n');
+
         first = false;
+
         if tail.is_empty() {
             break;
         }
+
         rest = tail;
     }
 }
 
 fn wrap_words(first: &str, indent: usize, text: &str, width: usize) -> String {
-    let pad = " ".repeat(indent);
-    let mut out = String::new();
+    let padding = " ".repeat(indent);
+
+    let mut output = String::new();
+
     let mut line = first.to_owned();
+
     let mut empty = true;
-    for w in text.split_whitespace() {
-        if !empty && line.len() + 1 + w.len() > width {
-            out.push_str(&line);
-            out.push('\n');
-            line = pad.clone();
+
+    for word in text.split_whitespace() {
+        if !empty && line.len() + 1 + word.len() > width {
+            output.push_str(&line);
+            output.push('\n');
+
+            line = padding.clone();
+
             empty = true;
         }
+
         if !empty {
             line.push(' ');
         }
-        line.push_str(w);
+
+        line.push_str(word);
         empty = false;
     }
-    out.push_str(&line);
-    out.push('\n');
-    out
+
+    output.push_str(&line);
+    output.push('\n');
+
+    output
 }
 
-/// Fecha actual en formato GenBank (DD-MON-YYYY), sin dependencias externas.
 fn today() -> String {
     const MONTHS: [&str; 12] = [
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     ];
-    let secs = SystemTime::now()
+
+    let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|duration| duration.as_secs())
         .unwrap_or(0) as i64;
-    let z = secs / 86_400 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!("{:02}-{}-{}", d, MONTHS[(m - 1) as usize], y)
+
+    let shifted_days = seconds / 86_400 + 719_468;
+
+    let era = shifted_days.div_euclid(146_097);
+
+    let day_of_era = shifted_days.rem_euclid(146_097);
+
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+
+    let month_index = (5 * day_of_year + 2) / 153;
+
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+
+    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+
+    format!("{:02}-{}-{}", day, MONTHS[(month - 1) as usize], year,)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::formats;
 
     fn sample() -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.name = "test".into();
-        s.description = "Una secuencia de prueba".into();
-        s.topology = Topology::Circular;
-        s.residues = "ATGAAATTTGGGCCCTAA".repeat(10);
-        s.features.push(Feature {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = "test".to_owned();
+
+        sequence.description = "Una secuencia de prueba".to_owned();
+
+        sequence.topology = Topology::Circular;
+
+        sequence.residues = "ATGAAATTTGGGCCCTAA".repeat(10);
+
+        sequence.features.push(Feature {
             name: "gen1".into(),
             kind: "CDS".into(),
             strand: Strand::Reverse,
             ranges: vec![3..30, 40..60],
             qualifiers: vec![("label".into(), "gen1".into())],
         });
-        s
+
+        sequence
     }
 
-    fn sorted(f: &Feature) -> Vec<std::ops::Range<usize>> {
-        let mut r = f.ranges.clone();
-        r.sort_by_key(|x| x.start);
-        r
+    fn sorted(feature: &Feature) -> Vec<std::ops::Range<usize>> {
+        let mut ranges = feature.ranges.clone();
+
+        ranges.sort_by_key(|range| range.start);
+
+        ranges
     }
 
     #[test]
     fn genbank_round_trip() {
-        let s = sample();
+        let sequence = sample();
+
         let path = std::env::temp_dir().join("gene_rs_roundtrip.gb");
-        write_path(&s, &path).unwrap();
-        let back = formats::read_path(&path)
-            .map_err(|e| e.to_string())
+
+        write_path(&sequence, &path).unwrap();
+
+        let restored = formats::read_path(&path)
+            .map_err(|error| error.to_string())
             .unwrap();
-        let b = &back[0];
-        assert_eq!(b.residues, s.residues);
-        assert_eq!(b.topology, Topology::Circular);
-        let f = b.features.iter().find(|f| f.kind == "CDS").unwrap();
-        assert_eq!(sorted(f), sorted(&s.features[0]));
-        assert_eq!(f.strand, Strand::Reverse);
+
+        let back = &restored[0];
+
+        assert_eq!(back.residues, sequence.residues,);
+
+        assert_eq!(back.topology, Topology::Circular,);
+
+        let feature = back
+            .features
+            .iter()
+            .find(|feature| feature.kind == "CDS")
+            .unwrap();
+
+        assert_eq!(sorted(feature), sorted(&sequence.features[0]),);
+
+        assert_eq!(feature.strand, Strand::Reverse,);
+
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn fasta_round_trip() {
-        let s = sample();
+        let sequence = sample();
+
         let path = std::env::temp_dir().join("gene_rs_roundtrip.fasta");
-        write_path(&s, &path).unwrap();
-        let back = formats::read_path(&path)
-            .map_err(|e| e.to_string())
+
+        write_path(&sequence, &path).unwrap();
+
+        let restored = formats::read_path(&path)
+            .map_err(|error| error.to_string())
             .unwrap();
-        assert_eq!(back[0].residues, s.residues);
+
+        assert_eq!(restored[0].residues, sequence.residues,);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn original_orf_annotation_is_exported() {
+        let mut sequence = sample();
+
+        sequence.features.push(Feature {
+            name: "Imported ORF".into(),
+            kind: "ORF".into(),
+            strand: Strand::Forward,
+            ranges: vec![0..9],
+            qualifiers: Vec::new(),
+        });
+
+        let text = to_genbank(&sequence);
+
+        assert!(text.contains("Imported ORF"));
+
+        assert!(text.contains("     ORF"));
+    }
+
+    #[test]
+    fn unknown_extension_is_rejected() {
+        let sequence = sample();
+
+        let path = std::env::temp_dir().join("gene_rs_invalid_export.grsx");
+
+        let error = write_path(&sequence, &path).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput,);
     }
 
     #[test]
     fn date_has_genbank_shape() {
-        let d = today();
-        assert_eq!(d.len(), 11);
-        assert_eq!(&d[2..3], "-");
+        let date = today();
+
+        assert_eq!(date.len(), 11,);
+
+        assert_eq!(&date[2..3], "-",);
     }
 }

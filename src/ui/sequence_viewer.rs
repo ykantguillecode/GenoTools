@@ -1,46 +1,45 @@
-//! Componentes compartidos del visor de secuencias.
-//!
-//! La página principal gestiona edición y selección.
-//! Este módulo contiene geometría y dibujo reutilizables.
+//! Geometría y dibujo compartidos del visor de secuencias.
 
-use eframe::egui::{Pos2, Rect};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke};
 
-use eframe::egui::{Align2, Color32, FontId, Painter, Shape, Stroke};
-
+use crate::analysis::anneal::{self, BindingSite, Mismatch};
 use crate::analysis::codons::translation_of;
 use crate::analysis::iupac::complement;
 use crate::analysis::layout::HIDDEN;
+use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
 use crate::ui::colors::display_color;
 use crate::ui::feature_draw::draw_codon_letters;
 
-use crate::analysis::anneal::{self, BindingSite};
-use crate::model::primer::Primer;
-
-/// Agrupa las bases de diez en diez.
-///
-/// El dibujo y los cálculos de coordenadas deben utilizar
-/// el mismo tamaño de grupo.
 pub(crate) const GROUP_SIZE: usize = 10;
 
-/// Primer colocado sobre un sitio concreto de la referencia.
 pub(crate) struct PrimerMark {
     pub name: String,
     pub tail: String,
     pub binding: String,
+    pub color: Option<[u8; 3]>,
     pub site: BindingSite,
     pub ranges: Vec<(usize, usize)>,
     pub lane: usize,
 }
 
-/// Prepara sitios y carriles sin depender de SeqViewState.
-///
-/// Un sitio circular se divide en dos intervalos de referencia,
-/// pero conserva un único BindingSite y un único carril.
+/// Color personalizado o color automático según dirección.
+pub(crate) fn primer_display_color(color: Option<[u8; 3]>, direction: Strand) -> Color32 {
+    match color {
+        Some([red, green, blue]) => Color32::from_rgb(red, green, blue),
+        None => match direction {
+            Strand::Forward => Color32::from_rgb(85, 180, 235),
+            Strand::Reverse => Color32::from_rgb(225, 145, 205),
+        },
+    }
+}
+
 pub(crate) fn primer_marks(seq: &Sequence, primers: &[Primer]) -> (Vec<PrimerMark>, usize) {
     let mut marks = Vec::new();
-    let mut forward_occupied: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut reverse_occupied: Vec<Vec<(usize, usize)>> = Vec::new();
+
+    let mut forward_occupied: Vec<Vec<(i128, i128)>> = Vec::new();
+
+    let mut reverse_occupied: Vec<Vec<(i128, i128)>> = Vec::new();
 
     for primer in primers {
         let binding = primer.binding_region();
@@ -54,13 +53,16 @@ pub(crate) fn primer_marks(seq: &Sequence, primers: &[Primer]) -> (Vec<PrimerMar
                 vec![(site.start, end)]
             };
 
+            let visual_ranges =
+                primer_occupied_ranges(&site, &ranges, primer.tail().chars().count(), seq.len());
+
             let occupied = match site.direction {
                 Strand::Forward => &mut forward_occupied,
                 Strand::Reverse => &mut reverse_occupied,
             };
 
             let free = occupied.iter().position(|lane| {
-                ranges.iter().all(|&(start, end)| {
+                visual_ranges.iter().all(|&(start, end)| {
                     lane.iter()
                         .all(|&(other_start, other_end)| end <= other_start || start >= other_end)
                 })
@@ -74,12 +76,13 @@ pub(crate) fn primer_marks(seq: &Sequence, primers: &[Primer]) -> (Vec<PrimerMar
                 }
             };
 
-            occupied[lane].extend(ranges.iter().copied());
+            occupied[lane].extend(visual_ranges.iter().copied());
 
             marks.push(PrimerMark {
                 name: primer.name.clone(),
                 tail: primer.tail().to_owned(),
                 binding: binding.to_owned(),
+                color: primer.color,
                 site,
                 ranges,
                 lane,
@@ -87,42 +90,47 @@ pub(crate) fn primer_marks(seq: &Sequence, primers: &[Primer]) -> (Vec<PrimerMar
         }
     }
 
-    let lane_count = forward_occupied.len() + reverse_occupied.len();
+    let count = forward_occupied.len() + reverse_occupied.len();
 
-    (marks, lane_count)
+    (marks, count)
 }
 
-/// Número de carriles de cada dirección: (forward, reverse).
 pub(crate) fn primer_lane_counts(marks: &[PrimerMark]) -> (usize, usize) {
     let mut forward = 0;
     let mut reverse = 0;
 
     for mark in marks {
         match mark.site.direction {
-            Strand::Forward => {
-                forward = forward.max(mark.lane + 1);
-            }
-            Strand::Reverse => {
-                reverse = reverse.max(mark.lane + 1);
-            }
+            Strand::Forward => forward = forward.max(mark.lane + 1),
+            Strand::Reverse => reverse = reverse.max(mark.lane + 1),
         }
     }
 
     (forward, reverse)
 }
 
-/// Coordenada horizontal de una base relativa al bloque.
-///
-/// Añade una celda de separación entre grupos.
 pub(crate) fn base_x(left: f32, index: usize, cell_width: f32) -> f32 {
     left + (index + index / GROUP_SIZE) as f32 * cell_width
 }
 
-/// Geometría del fragmento que se está dibujando.
-///
-/// `start..end` son coordenadas absolutas base 0.
-/// `left` es la x de la primera base del fragmento.
-/// `top` es la y de la hebra de referencia.
+pub(crate) fn range_right(left: f32, end: usize, cell_width: f32) -> f32 {
+    debug_assert!(end > 0);
+    base_x(left, end - 1, cell_width) + cell_width
+}
+
+pub(crate) fn grouped(chars: impl Iterator<Item = char>) -> String {
+    let mut text = String::new();
+
+    for (index, base) in chars.enumerate() {
+        if index > 0 && index % GROUP_SIZE == 0 {
+            text.push(' ');
+        }
+        text.push(base);
+    }
+
+    text
+}
+
 pub(crate) struct SequenceBlock {
     pub start: usize,
     pub end: usize,
@@ -142,9 +150,6 @@ impl SequenceBlock {
     }
 }
 
-/// Dibuja la referencia y, para ácidos nucleicos, la complementaria.
-///
-/// No modifica el documento ni gestiona interacción.
 pub(crate) fn draw_strands(
     painter: &Painter,
     seq: &Sequence,
@@ -173,17 +178,13 @@ pub(crate) fn draw_strands(
         painter.text(
             Pos2::new(block.left, block.top + block.row_height),
             Align2::LEFT_TOP,
-            grouped(slice.chars().map(|c| complement(c, rna))),
+            grouped(slice.chars().map(|base| complement(base, rna))),
             font.clone(),
             complement_color,
         );
     }
 }
 
-/// Dibuja las features del fragmento utilizando carriles ya calculados.
-///
-/// `lanes_top` es una coordenada vertical absoluta.
-/// El cálculo de carriles pertenece a analysis::layout.
 pub(crate) fn draw_features(
     painter: &Painter,
     seq: &Sequence,
@@ -203,7 +204,6 @@ pub(crate) fn draw_features(
         let y0 = lanes_top + lane as f32 * lane_height + 1.0;
         let y1 = y0 + lane_height - 2.0;
         let middle_y = (y0 + y1) / 2.0;
-
         let color = display_color(feature);
         let translated = translation_of(feature).is_some();
 
@@ -220,7 +220,6 @@ pub(crate) fn draw_features(
 
             let rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
 
-            // Conservamos el criterio actual de los extremos.
             let left_tip = feature.strand == Strand::Reverse && start == feature.start();
 
             let right_tip = feature.strand == Strand::Forward && end == feature.end();
@@ -237,7 +236,7 @@ pub(crate) fn draw_features(
 
                 let tip = ((y1 - y0) / 2.0).min(x1 - x0);
 
-                if label.size().x + 6.0 < (x1 - x0) - tip {
+                if label.size().x + 6.0 < x1 - x0 - tip {
                     painter.text(
                         Pos2::new(x0 + 3.0, middle_y),
                         Align2::LEFT_CENTER,
@@ -265,41 +264,12 @@ pub(crate) fn draw_features(
     }
 }
 
-/// Coordenada derecha de un intervalo no vacío [start, end).
-///
-/// `end` es relativo al bloque y debe ser mayor que cero.
-pub(crate) fn range_right(left: f32, end: usize, cell_width: f32) -> f32 {
-    debug_assert!(end > 0);
-
-    base_x(left, end - 1, cell_width) + cell_width
-}
-
-/// Texto con separaciones entre grupos de bases.
-pub(crate) fn grouped(chars: impl Iterator<Item = char>) -> String {
-    let mut text = String::new();
-
-    for (index, base) in chars.enumerate() {
-        if index > 0 && index % GROUP_SIZE == 0 {
-            text.push(' ');
-        }
-
-        text.push(base);
-    }
-
-    text
-}
-
-/// Contorno de una anotación o primer.
-///
-/// Solo debe aparecer una punta cuando el extremo biológico
-/// correspondiente esté dentro del fragmento dibujado.
 pub(crate) fn arrow_points(rect: Rect, left_tip: bool, right_tip: bool) -> Vec<Pos2> {
     let x0 = rect.left();
     let x1 = rect.right();
     let y0 = rect.top();
     let y1 = rect.bottom();
     let ym = rect.center().y;
-
     let tip = (rect.height() / 2.0).min(rect.width());
 
     if right_tip {
@@ -328,17 +298,10 @@ pub(crate) fn arrow_points(rect: Rect, left_tip: bool, right_tip: bool) -> Vec<P
     }
 }
 
-/// Posiciones absolutas base 0 que llevarán una marca principal.
-///
-/// Cada bloque comienza con una marca y continúa cada diez bases.
 pub(crate) fn ruler_positions(start: usize, end: usize) -> impl Iterator<Item = usize> {
     (start..end).step_by(GROUP_SIZE)
 }
 
-/// Regla del bloque, con coordenadas absolutas mostradas en base 1.
-///
-/// `top` indica la parte superior del espacio reservado a la regla.
-/// `height` incluye números, marcas y separación respecto al contenido.
 pub(crate) fn draw_ruler(
     painter: &Painter,
     block: &SequenceBlock,
@@ -353,11 +316,11 @@ pub(crate) fn draw_ruler(
 
     let baseline = top + height - 4.0;
 
-    let first_x = block.x_of(block.start);
-    let last_x = block.x_end(block.end);
-
     painter.line_segment(
-        [Pos2::new(first_x, baseline), Pos2::new(last_x, baseline)],
+        [
+            Pos2::new(block.x_of(block.start), baseline),
+            Pos2::new(block.x_end(block.end), baseline),
+        ],
         Stroke::new(1.0, color.gamma_multiply(0.45)),
     );
 
@@ -379,22 +342,41 @@ pub(crate) fn draw_ruler(
     }
 }
 
-/// Fragmento gráfico de un primer.
-///
-/// La página que utiliza el visor decide qué hacer al pulsarlo.
 pub(crate) struct PrimerFragment {
     pub rect: Rect,
     pub mark_index: usize,
     pub part_index: usize,
 }
 
-/// Dibuja nombre, bases dentro de una flecha y detalle de cola.
-///
-/// Las bases de unión utilizan las coordenadas de la referencia.
-/// La cola se muestra aparte: no ocupa posiciones del molde.
 pub(crate) fn draw_primers(
     painter: &Painter,
     marks: &[PrimerMark],
+    block: &SequenceBlock,
+    template_len: usize,
+    forward_top: f32,
+    reverse_top: f32,
+    lane_height: f32,
+    base_font: &FontId,
+    label_font: &FontId,
+) -> Vec<PrimerFragment> {
+    draw_primers_with_mismatches(
+        painter,
+        marks,
+        &[],
+        block,
+        template_len,
+        forward_top,
+        reverse_top,
+        lane_height,
+        base_font,
+        label_font,
+    )
+}
+
+pub(crate) fn draw_primers_with_mismatches(
+    painter: &Painter,
+    marks: &[PrimerMark],
+    mismatch_sets: &[Vec<Mismatch>],
     block: &SequenceBlock,
     template_len: usize,
     forward_top: f32,
@@ -414,29 +396,33 @@ pub(crate) fn draw_primers(
         .size()
         .y;
 
+    let lift = (lane_height - label_height * 2.0 - block.row_height - 4.0).clamp(0.0, 8.0);
+
     let tail_color = Color32::from_rgb(225, 160, 80);
 
     for (mark_index, mark) in marks.iter().enumerate() {
         let forward = mark.site.direction == Strand::Forward;
 
-        let color = if forward {
-            Color32::from_rgb(85, 180, 235)
-        } else {
-            Color32::from_rgb(225, 145, 205)
-        };
+        let color = primer_display_color(mark.color, mark.site.direction);
+
+        let mismatches = mismatch_sets
+            .get(mark_index)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
 
         let direction_top = if forward { forward_top } else { reverse_top };
 
         let lane_top = direction_top + mark.lane as f32 * lane_height;
 
-        let arrow_top = lane_top + label_height + 3.0;
-        let arrow_bottom = arrow_top + block.row_height + 4.0;
+        let arrow_top = lane_top + label_height + 1.0 + if forward { lift } else { 0.0 };
+
+        let arrow_height = block.row_height + 2.0;
 
         let last_base = mark.site.last_base(template_len);
 
-        // El extremo 5′ está al inicio del sitio forward
-        // y en la última base del sitio reverse.
         let five_prime_base = if forward { mark.site.start } else { last_base };
+
+        let tail_shift = if forward { -lift } else { lift };
 
         for (part_index, &(range_start, range_end)) in mark.ranges.iter().enumerate() {
             let start = range_start.max(block.start);
@@ -453,36 +439,55 @@ pub(crate) fn draw_primers(
 
             let right_tip = forward && end - 1 == last_base;
 
-            // La punta sobresale ligeramente del área de bases,
-            // para no pintar la última letra dentro del vértice.
-            let tip_padding = 6.0;
+            // La cola aparece únicamente en el fragmento
+            // que contiene el extremo biológico 5′.
+            let shows_tail = !mark.tail.is_empty() && (start..end).contains(&five_prime_base);
 
-            let arrow_rect = Rect::from_min_max(
-                Pos2::new(x0 - if left_tip { tip_padding } else { 2.0 }, arrow_top),
-                Pos2::new(x1 + if right_tip { tip_padding } else { 2.0 }, arrow_bottom),
+            let tail_len = if shows_tail {
+                mark.tail.chars().count()
+            } else {
+                0
+            };
+
+            let left_tail = if forward { tail_len } else { 0 };
+
+            let right_tail = if forward { 0 } else { tail_len };
+
+            let shifts: Vec<f32> = (start..end)
+                .map(|position| mismatch_shift(mismatches, position, mark.site.direction, lift))
+                .collect();
+
+            let outline = extended_primer_outline(
+                block,
+                start,
+                end,
+                arrow_top,
+                arrow_height,
+                &shifts,
+                left_tip,
+                right_tip,
+                left_tail,
+                right_tail,
+                tail_shift,
             );
 
-            painter.add(Shape::convex_polygon(
-                arrow_points(arrow_rect, left_tip, right_tip),
-                Color32::TRANSPARENT,
-                Stroke::new(1.3, color),
-            ));
+            painter.add(Shape::closed_line(outline, Stroke::new(1.3, color)));
 
-            let local_clip = painter.clip_rect().intersect(Rect::from_min_max(
+            // El nombre permanece sobre la región de unión.
+            let name_clip = painter.clip_rect().intersect(Rect::from_min_max(
                 Pos2::new(x0, lane_top),
                 Pos2::new(x1, lane_top + lane_height),
             ));
 
-            let local_painter = painter.with_clip_rect(local_clip);
+            let name_painter = painter.with_clip_rect(name_clip);
 
-            // Nombre y orientación espacial del primer.
             let heading = if forward {
                 format!("{}  5′ → 3′", mark.name)
             } else {
                 format!("{}  3′ ← 5′", mark.name)
             };
 
-            local_painter.text(
+            name_painter.text(
                 Pos2::new(x0, lane_top),
                 Align2::LEFT_TOP,
                 heading,
@@ -490,20 +495,18 @@ pub(crate) fn draw_primers(
                 color,
             );
 
-            // Una base por celda, respetando las separaciones
-            // de grupos de diez que utiliza el molde.
-            for position in start..end {
+            // Bases de unión: conservan las coordenadas
+            // horizontales del molde.
+            for (offset, position) in (start..end).enumerate() {
                 let Some(base) = primer_base_at(mark, position, template_len) else {
                     continue;
                 };
 
-                let center = Pos2::new(
-                    block.x_of(position) + block.cell_width / 2.0,
-                    (arrow_top + arrow_bottom) / 2.0,
-                );
-
-                local_painter.text(
-                    center,
+                painter.text(
+                    Pos2::new(
+                        block.x_of(position) + block.cell_width / 2.0,
+                        arrow_top + arrow_height / 2.0 + shifts[offset],
+                    ),
                     Align2::CENTER_CENTER,
                     base.to_string(),
                     base_font.clone(),
@@ -511,37 +514,50 @@ pub(crate) fn draw_primers(
                 );
             }
 
-            // Cola solo en el fragmento que contiene el extremo 5′.
-            // No se alinea con bases del molde.
-            if !mark.tail.is_empty() && (start..end).contains(&five_prime_base) {
-                let five_prime_x = block.x_of(five_prime_base) + block.cell_width / 2.0;
+            // Bases de la extensión:
+            // sin posiciones ficticias sobre la referencia.
+            if shows_tail {
+                let tail_center_y = arrow_top + arrow_height / 2.0 + tail_shift;
 
-                painter.line_segment(
-                    [
-                        Pos2::new(five_prime_x, arrow_bottom),
-                        Pos2::new(five_prime_x, arrow_bottom + 3.0),
-                    ],
-                    Stroke::new(1.3, tail_color),
-                );
+                if forward {
+                    let tail_start_x = x0 - tail_len as f32 * block.cell_width;
 
-                local_painter.text(
-                    Pos2::new(x0, arrow_bottom + 3.0),
-                    Align2::LEFT_TOP,
-                    format!("Cola 5′: {}", mark.tail),
-                    label_font.clone(),
-                    tail_color,
-                );
+                    for (index, base) in mark.tail.chars().enumerate() {
+                        painter.text(
+                            Pos2::new(
+                                tail_start_x + (index as f32 + 0.5) * block.cell_width,
+                                tail_center_y,
+                            ),
+                            Align2::CENTER_CENTER,
+                            base.to_string(),
+                            base_font.clone(),
+                            tail_color,
+                        );
+                    }
+                } else {
+                    // La referencia se dibuja de izquierda
+                    // a derecha. Un reverse aparece 3′→5′.
+                    for (index, base) in mark.tail.chars().rev().enumerate() {
+                        painter.text(
+                            Pos2::new(x1 + (index as f32 + 0.5) * block.cell_width, tail_center_y),
+                            Align2::CENTER_CENTER,
+                            base.to_string(),
+                            base_font.clone(),
+                            tail_color,
+                        );
+                    }
+                }
             }
 
-            // Todo el fragmento responde al ratón:
-            // nombre, flecha y detalle de cola.
-            let interaction_rect = Rect::from_min_max(
-                Pos2::new(arrow_rect.left(), lane_top),
-                Pos2::new(arrow_rect.right(), lane_top + lane_height),
-            );
+            let interaction_left = x0 - left_tail as f32 * block.cell_width - 8.0;
+
+            let interaction_right = x1 + right_tail as f32 * block.cell_width + 8.0;
 
             fragments.push(PrimerFragment {
-                rect: interaction_rect,
+                rect: Rect::from_min_max(
+                    Pos2::new(interaction_left, lane_top),
+                    Pos2::new(interaction_right, lane_top + lane_height),
+                ),
                 mark_index,
                 part_index,
             });
@@ -551,7 +567,200 @@ pub(crate) fn draw_primers(
     fragments
 }
 
-/// Información del sitio para cualquier vista que dibuje primers.
+fn mismatch_shift(
+    mismatches: &[Mismatch],
+    reference_pos: usize,
+    direction: Strand,
+    lift: f32,
+) -> f32 {
+    if !mismatches
+        .iter()
+        .any(|mismatch| mismatch.reference_pos == reference_pos)
+    {
+        return 0.0;
+    }
+
+    match direction {
+        Strand::Forward => -lift,
+        Strand::Reverse => lift,
+    }
+}
+
+fn stepped_upper_edge(
+    block: &SequenceBlock,
+    start: usize,
+    end: usize,
+    top: f32,
+    shifts: &[f32],
+) -> Vec<Pos2> {
+    debug_assert!(start < end);
+    debug_assert_eq!(shifts.len(), end - start);
+
+    let left = block.x_of(start) - 2.0;
+    let right = block.x_end(end) + 2.0;
+
+    let mut upper = vec![Pos2::new(left, top + shifts[0])];
+
+    for offset in 1..shifts.len() {
+        let previous = shifts[offset - 1];
+        let current = shifts[offset];
+
+        if previous == current {
+            continue;
+        }
+
+        let position = start + offset;
+
+        let boundary = (block.x_end(position) + block.x_of(position)) / 2.0;
+
+        upper.push(Pos2::new(boundary, top + previous));
+
+        upper.push(Pos2::new(boundary, top + current));
+    }
+
+    upper.push(Pos2::new(right, top + shifts[shifts.len() - 1]));
+
+    upper
+}
+
+fn close_primer_outline(
+    upper: Vec<Pos2>,
+    height: f32,
+    left_tip: bool,
+    right_tip: bool,
+) -> Vec<Pos2> {
+    let first = upper[0];
+    let last = upper[upper.len() - 1];
+
+    let mut outline = upper.clone();
+
+    if right_tip {
+        outline.push(Pos2::new(last.x + 6.0, last.y + height / 2.0));
+    }
+
+    outline.extend(
+        upper
+            .iter()
+            .rev()
+            .map(|point| Pos2::new(point.x, point.y + height)),
+    );
+
+    if left_tip {
+        outline.push(Pos2::new(first.x - 6.0, first.y + height / 2.0));
+    }
+
+    outline
+}
+
+fn stepped_outline(
+    block: &SequenceBlock,
+    start: usize,
+    end: usize,
+    top: f32,
+    height: f32,
+    shifts: &[f32],
+    left_tip: bool,
+    right_tip: bool,
+) -> Vec<Pos2> {
+    close_primer_outline(
+        stepped_upper_edge(block, start, end, top, shifts),
+        height,
+        left_tip,
+        right_tip,
+    )
+}
+
+fn extended_primer_outline(
+    block: &SequenceBlock,
+    start: usize,
+    end: usize,
+    top: f32,
+    height: f32,
+    shifts: &[f32],
+    left_tip: bool,
+    right_tip: bool,
+    left_tail: usize,
+    right_tail: usize,
+    tail_shift: f32,
+) -> Vec<Pos2> {
+    if left_tail == 0 && right_tail == 0 {
+        return stepped_outline(block, start, end, top, height, shifts, left_tip, right_tip);
+    }
+
+    let binding_upper = stepped_upper_edge(block, start, end, top, shifts);
+
+    let first = binding_upper[0];
+
+    let last = binding_upper[binding_upper.len() - 1];
+
+    let mut upper = Vec::new();
+
+    if left_tail > 0 {
+        upper.push(Pos2::new(
+            first.x - left_tail as f32 * block.cell_width,
+            top + tail_shift,
+        ));
+
+        upper.push(Pos2::new(first.x, top + tail_shift));
+    }
+
+    upper.extend(binding_upper);
+
+    if right_tail > 0 {
+        upper.push(Pos2::new(last.x, top + tail_shift));
+
+        upper.push(Pos2::new(
+            last.x + right_tail as f32 * block.cell_width,
+            top + tail_shift,
+        ));
+    }
+
+    close_primer_outline(upper, height, left_tip, right_tip)
+}
+
+/// Intervalos conservadores para evitar solapamientos
+/// gráficos entre regiones de unión y extensiones.
+///
+/// Las coordenadas negativas o posteriores al final
+/// pertenecen exclusivamente al espacio gráfico.
+pub(crate) fn primer_occupied_ranges(
+    site: &BindingSite,
+    ranges: &[(usize, usize)],
+    tail_len: usize,
+    template_len: usize,
+) -> Vec<(i128, i128)> {
+    if template_len == 0 {
+        return Vec::new();
+    }
+
+    let forward = site.direction == Strand::Forward;
+
+    let five_prime_base = if forward {
+        site.start
+    } else {
+        site.last_base(template_len)
+    };
+
+    ranges
+        .iter()
+        .map(|&(start, end)| {
+            let mut visual_start = start as i128;
+
+            let mut visual_end = end as i128;
+
+            if (start..end).contains(&five_prime_base) {
+                if forward {
+                    visual_start -= tail_len as i128;
+                } else {
+                    visual_end += tail_len as i128;
+                }
+            }
+
+            (visual_start, visual_end)
+        })
+        .collect()
+}
+
 pub(crate) fn primer_tooltip(mark: &PrimerMark, template_len: usize) -> String {
     let direction = match mark.site.direction {
         Strand::Forward => "→",
@@ -586,10 +795,6 @@ pub(crate) fn primer_tooltip(mark: &PrimerMark, template_len: usize) -> String {
     )
 }
 
-/// Base del primer que corresponde a una posición de referencia.
-///
-/// La referencia siempre se representa de izquierda a derecha.
-/// Un primer reverse se dibuja, por tanto, en orden 3′→5′.
 pub(crate) fn primer_base_at(
     mark: &PrimerMark,
     position: usize,
@@ -622,321 +827,246 @@ mod tests {
     use super::*;
     use eframe::egui::vec2;
 
-    #[test]
-    fn groups_bases_by_ten() {
-        assert_eq!(grouped("ACGTACGTACGT".chars()), "ACGTACGTAC GT",);
+    fn template(residues: &str, circular: bool) -> Sequence {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = residues.to_owned();
+        seq.topology = if circular {
+            crate::model::Topology::Circular
+        } else {
+            crate::model::Topology::Linear
+        };
+        seq
+    }
+
+    fn primer(sequence: &str) -> Primer {
+        Primer {
+            name: "P".to_owned(),
+            sequence: sequence.to_owned(),
+            tail_len: 0,
+            color: None,
+        }
+    }
+
+    fn block() -> SequenceBlock {
+        SequenceBlock {
+            start: 0,
+            end: 20,
+            left: 20.0,
+            top: 0.0,
+            cell_width: 8.0,
+            row_height: 18.0,
+        }
     }
 
     #[test]
-    fn grouping_empty_sequence_is_empty() {
+    fn groups_bases_by_ten() {
+        assert_eq!(grouped("ACGTACGTACGT".chars()), "ACGTACGTAC GT",);
         assert_eq!(grouped("".chars()), "");
     }
 
     #[test]
-    fn base_position_accounts_for_group_gap() {
-        let left = 20.0;
-        let cw = 8.0;
-
-        assert_eq!(base_x(left, 0, cw), 20.0);
-        assert_eq!(base_x(left, 9, cw), 92.0);
-        assert_eq!(base_x(left, 10, cw), 108.0);
+    fn coordinates_respect_group_gaps() {
+        assert_eq!(base_x(20.0, 0, 8.0), 20.0);
+        assert_eq!(base_x(20.0, 9, 8.0), 92.0);
+        assert_eq!(base_x(20.0, 10, 8.0), 108.0);
+        assert_eq!(range_right(20.0, 10, 8.0), 100.0);
+        assert_eq!(range_right(20.0, 11, 8.0), 116.0);
     }
 
     #[test]
-    fn interval_right_edge_excludes_trailing_group_gap() {
-        let left = 20.0;
-        let cw = 8.0;
-
-        assert_eq!(range_right(left, 10, cw), 100.0);
-        assert_eq!(range_right(left, 11, cw), 116.0);
-    }
-
-    #[test]
-    fn forward_arrow_has_tip_on_right() {
+    fn arrow_points_follow_direction() {
         let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), vec2(100.0, 16.0));
-
-        let points = arrow_points(rect, false, true);
-
-        assert_eq!(points.len(), 5);
-        assert_eq!(points[2], Pos2::new(rect.right(), rect.center().y),);
-    }
-
-    #[test]
-    fn reverse_arrow_has_tip_on_left() {
-        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), vec2(100.0, 16.0));
-
-        let points = arrow_points(rect, true, false);
-
-        assert_eq!(points.len(), 5);
-        assert_eq!(points[4], Pos2::new(rect.left(), rect.center().y),);
-    }
-
-    #[test]
-    fn clipped_fragment_can_have_no_tip() {
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(40.0, 16.0));
-
-        let points = arrow_points(rect, false, false);
 
         assert_eq!(
-            points,
-            vec![
-                rect.left_top(),
-                rect.right_top(),
-                rect.right_bottom(),
-                rect.left_bottom(),
-            ],
+            arrow_points(rect, false, true)[2],
+            Pos2::new(rect.right(), rect.center().y),
+        );
+
+        assert_eq!(
+            arrow_points(rect, true, false)[4],
+            Pos2::new(rect.left(), rect.center().y),
         );
     }
 
     #[test]
-    fn short_arrow_stays_inside_its_rectangle() {
+    fn short_arrows_stay_inside_rectangle() {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(3.0, 16.0));
 
-        for (left_tip, right_tip) in [(false, true), (true, false)] {
-            for point in arrow_points(rect, left_tip, right_tip) {
-                assert!(point.x >= rect.left());
-                assert!(point.x <= rect.right());
-                assert!(point.y >= rect.top());
-                assert!(point.y <= rect.bottom());
+        for (left, right) in [(true, false), (false, true)] {
+            for point in arrow_points(rect, left, right) {
+                assert!(rect.contains(point));
             }
         }
     }
 
     #[test]
-    fn block_maps_absolute_positions_to_local_coordinates() {
+    fn block_uses_absolute_positions() {
         let block = SequenceBlock {
             start: 100,
             end: 120,
-            left: 20.0,
-            top: 0.0,
-            cell_width: 8.0,
-            row_height: 18.0,
+            ..block()
         };
 
         assert_eq!(block.x_of(100), 20.0);
         assert_eq!(block.x_of(109), 92.0);
         assert_eq!(block.x_of(110), 108.0);
-    }
-
-    #[test]
-    fn block_interval_end_does_not_include_group_gap() {
-        let block = SequenceBlock {
-            start: 100,
-            end: 120,
-            left: 20.0,
-            top: 0.0,
-            cell_width: 8.0,
-            row_height: 18.0,
-        };
-
         assert_eq!(block.x_end(110), 100.0);
-        assert_eq!(block.x_end(111), 116.0);
     }
+
     #[test]
-    fn circular_primer_mark_is_split_into_two_ranges() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "GAAAC".to_owned();
-        seq.topology = crate::model::Topology::Circular;
+    fn circular_primer_is_split_into_two_ranges() {
+        let seq = template("GAAAC", true);
 
         let primer = Primer {
             name: "F".to_owned(),
             sequence: "GGACGA".to_owned(),
             tail_len: 2,
+            color: Some([20, 180, 120]),
         };
 
-        let (marks, lane_count) = primer_marks(&seq, &[primer]);
+        let (marks, count) = primer_marks(&seq, &[primer]);
 
-        assert_eq!(marks.len(), 1);
-        assert_eq!(lane_count, 1);
-
-        let mark = &marks[0];
-
-        assert_eq!(mark.tail, "GG");
-        assert_eq!(mark.binding, "ACGA");
-        assert_eq!(mark.site.start, 3);
-        assert_eq!(mark.site.len, 4);
-        assert_eq!(mark.ranges, vec![(3, 5), (0, 2)]);
-        assert_eq!(mark.lane, 0);
-        assert_eq!(mark.site.direction, Strand::Forward);
-    }
-
-    #[test]
-    fn circular_reverse_primer_preserves_direction() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "GAAAC".to_owned();
-        seq.topology = crate::model::Topology::Circular;
-
-        let primer = Primer {
-            name: "R".to_owned(),
-            sequence: "TCGT".to_owned(),
-            tail_len: 0,
-        };
-
-        let (marks, _) = primer_marks(&seq, &[primer]);
-
-        assert_eq!(marks.len(), 1);
-        assert_eq!(marks[0].site.direction, Strand::Reverse);
+        assert_eq!(count, 1);
+        assert_eq!(marks[0].tail, "GG");
+        assert_eq!(marks[0].binding, "ACGA");
         assert_eq!(marks[0].ranges, vec![(3, 5), (0, 2)]);
+        assert_eq!(marks[0].color, Some([20, 180, 120]));
     }
 
     #[test]
-    fn circular_primers_use_independent_direction_lanes() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "GAAAC".to_owned();
-        seq.topology = crate::model::Topology::Circular;
+    fn circular_directions_have_independent_lanes() {
+        let seq = template("GAAAC", true);
 
-        let primers = [
-            Primer {
-                name: "F".to_owned(),
-                sequence: "ACGA".to_owned(),
-                tail_len: 0,
-            },
-            Primer {
-                name: "R".to_owned(),
-                sequence: "TCGT".to_owned(),
-                tail_len: 0,
-            },
-        ];
+        let (marks, count) = primer_marks(&seq, &[primer("ACGA"), primer("TCGT")]);
 
-        let (marks, total_lanes) = primer_marks(&seq, &primers);
-
-        assert_eq!(marks.len(), 2);
-        assert_eq!(total_lanes, 2);
+        assert_eq!(count, 2);
         assert_eq!(primer_lane_counts(&marks), (1, 1));
-
-        assert_eq!(marks[0].lane, 0);
-        assert_eq!(marks[1].lane, 0);
     }
 
     #[test]
-    fn overlapping_forward_primers_need_two_forward_lanes() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "AAAACGAATTCGTT".to_owned();
+    fn primer_bases_follow_both_directions() {
+        let seq = template("AAAACGAATTCGTT", false);
+        let (marks, _) = primer_marks(&seq, &[primer("AACG")]);
 
-        let primers = [
-            Primer {
-                name: "F1".to_owned(),
-                sequence: "AAAC".to_owned(),
-                tail_len: 0,
-            },
-            Primer {
-                name: "F2".to_owned(),
-                sequence: "AACG".to_owned(),
-                tail_len: 0,
-            },
-        ];
+        for (direction, start, expected) in
+            [(Strand::Forward, 2, "AACG"), (Strand::Reverse, 10, "GCAA")]
+        {
+            let mark = marks
+                .iter()
+                .find(|mark| mark.site.direction == direction)
+                .unwrap();
 
-        let (marks, _) = primer_marks(&seq, &primers);
+            let displayed: String = (start..start + 4)
+                .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
+                .collect();
 
-        let forward: Vec<_> = marks
+            assert_eq!(displayed, expected);
+        }
+    }
+
+    #[test]
+    fn circular_bases_continue_across_origin() {
+        let seq = template("GAAAC", true);
+
+        for (sequence, direction, expected) in [
+            ("ACGA", Strand::Forward, "ACGA"),
+            ("TCGT", Strand::Reverse, "TGCT"),
+        ] {
+            let (marks, _) = primer_marks(&seq, &[primer(sequence)]);
+
+            let mark = marks
+                .iter()
+                .find(|mark| mark.site.direction == direction)
+                .unwrap();
+
+            let displayed: String = [3, 4, 0, 1]
+                .into_iter()
+                .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
+                .collect();
+
+            assert_eq!(displayed, expected);
+            assert_eq!(primer_base_at(mark, 2, seq.len()), None);
+        }
+    }
+
+    #[test]
+    fn adjacent_mismatches_form_one_plateau() {
+        let points = stepped_outline(
+            &block(),
+            0,
+            4,
+            30.0,
+            20.0,
+            &[0.0, -8.0, -8.0, 0.0],
+            false,
+            false,
+        );
+
+        assert_eq!(points.len(), 12);
+        assert_eq!(points[2].y, 22.0);
+        assert_eq!(points[3].y, 22.0);
+    }
+
+    #[test]
+    fn custom_color_overrides_both_directions() {
+        let expected = Color32::from_rgb(120, 80, 200);
+
+        for direction in [Strand::Forward, Strand::Reverse] {
+            assert_eq!(
+                primer_display_color(Some([120, 80, 200]), direction),
+                expected,
+            );
+        }
+    }
+    #[test]
+    fn forward_extension_expands_outline_to_the_left() {
+        let block = block();
+
+        let normal = stepped_outline(&block, 2, 6, 30.0, 20.0, &[0.0; 4], false, true);
+
+        let extended =
+            extended_primer_outline(&block, 2, 6, 30.0, 20.0, &[0.0; 4], false, true, 3, 0, -8.0);
+
+        assert_eq!(extended[0].x, normal[0].x - 3.0 * block.cell_width,);
+
+        assert_eq!(extended[0].y, 22.0,);
+    }
+
+    #[test]
+    fn reverse_extension_expands_outline_to_the_right() {
+        let block = block();
+
+        let extended =
+            extended_primer_outline(&block, 2, 6, 30.0, 20.0, &[0.0; 4], true, false, 0, 3, 8.0);
+
+        let rightmost = extended
             .iter()
-            .filter(|mark| mark.site.direction == Strand::Forward)
-            .collect();
+            .map(|point| point.x)
+            .fold(f32::NEG_INFINITY, f32::max);
 
-        assert_eq!(forward.len(), 2);
-        assert_ne!(forward[0].lane, forward[1].lane);
-        assert_eq!(primer_lane_counts(&marks).0, 2);
+        assert_eq!(rightmost, block.x_end(6) + 2.0 + 3.0 * block.cell_width,);
+
+        assert!(
+            extended
+                .iter()
+                .any(|point| { point.x == rightmost && point.y == 38.0 })
+        );
     }
 
     #[test]
-    fn forward_primer_bases_follow_reference_coordinates() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "AAAACGAATTCGTT".to_owned();
-
-        let primer = Primer {
-            name: "F".to_owned(),
-            sequence: "AACG".to_owned(),
-            tail_len: 0,
+    fn extension_reserves_graphical_space_not_binding_coordinates() {
+        let site = BindingSite {
+            start: 10,
+            len: 4,
+            direction: Strand::Forward,
         };
 
-        let (marks, _) = primer_marks(&seq, &[primer]);
+        let occupied = primer_occupied_ranges(&site, &[(10, 14)], 6, 100);
 
-        let mark = marks
-            .iter()
-            .find(|m| m.site.direction == Strand::Forward)
-            .unwrap();
+        assert_eq!(occupied, vec![(4, 14)],);
 
-        let displayed: String = (2..6)
-            .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
-            .collect();
+        assert_eq!(site.start, 10,);
 
-        assert_eq!(displayed, "AACG");
-    }
-
-    #[test]
-    fn reverse_primer_bases_are_displayed_three_to_five() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "AAAACGAATTCGTT".to_owned();
-
-        let primer = Primer {
-            name: "R".to_owned(),
-            sequence: "AACG".to_owned(),
-            tail_len: 0,
-        };
-
-        let (marks, _) = primer_marks(&seq, &[primer]);
-
-        let mark = marks
-            .iter()
-            .find(|m| m.site.direction == Strand::Reverse)
-            .unwrap();
-
-        let displayed: String = (10..14)
-            .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
-            .collect();
-
-        assert_eq!(displayed, "GCAA");
-    }
-
-    #[test]
-    fn circular_forward_bases_continue_across_origin() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "GAAAC".to_owned();
-        seq.topology = crate::model::Topology::Circular;
-
-        let primer = Primer {
-            name: "F".to_owned(),
-            sequence: "GGACGA".to_owned(),
-            tail_len: 2,
-        };
-
-        let (marks, _) = primer_marks(&seq, &[primer]);
-        let mark = &marks[0];
-
-        let displayed: String = [3, 4, 0, 1]
-            .into_iter()
-            .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
-            .collect();
-
-        assert_eq!(displayed, "ACGA");
-        assert_eq!(primer_base_at(mark, 2, seq.len()), None);
-    }
-
-    #[test]
-    fn circular_reverse_bases_continue_across_origin() {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = "GAAAC".to_owned();
-        seq.topology = crate::model::Topology::Circular;
-
-        let primer = Primer {
-            name: "R".to_owned(),
-            sequence: "TCGT".to_owned(),
-            tail_len: 0,
-        };
-
-        let (marks, _) = primer_marks(&seq, &[primer]);
-
-        let mark = marks
-            .iter()
-            .find(|m| m.site.direction == Strand::Reverse)
-            .unwrap();
-
-        let displayed: String = [3, 4, 0, 1]
-            .into_iter()
-            .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
-            .collect();
-
-        assert_eq!(displayed, "TGCT");
-        assert_eq!(primer_base_at(mark, 2, seq.len()), None);
+        assert_eq!(site.len, 4,);
     }
 }

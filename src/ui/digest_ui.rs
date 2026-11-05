@@ -7,32 +7,40 @@ use crate::analysis::gel::{
 };
 use crate::analysis::restriction::{ENZYMES, Enzyme, Site, revcomp};
 use crate::model::{SeqKind, Sequence, Topology};
-use crate::ui::seqview::{DocTab, SeqViewState, TOP_PAD};
+use crate::ui::seqview::{DocTab, DocumentDerived, SeqViewState, TOP_PAD};
 
-fn matches_query(e: &Enzyme, q: &str) -> bool {
-    q.is_empty()
-        || e.name.to_uppercase().contains(q)
-        || e.site.contains(q)
-        || revcomp(&e.site).contains(q)
+fn matches_query(enzyme: &Enzyme, query: &str) -> bool {
+    query.is_empty()
+        || enzyme.name.to_uppercase().contains(query)
+        || enzyme.site.contains(query)
+        || revcomp(&enzyme.site).contains(query)
 }
 
-fn analysis_available(seq: &Sequence, view: &SeqViewState) -> bool {
-    seq.kind != SeqKind::Protein && !view.digest.counts.is_empty()
+fn analysis_available(sequence: &Sequence, derived: &DocumentDerived) -> bool {
+    sequence.kind != SeqKind::Protein && !sequence.is_empty() && !derived.digest.counts.is_empty()
 }
 
-// ---------- Pestaña Enzymes ----------
+// ---------- Enzymes ----------
 
-pub fn enzymes_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
+pub(crate) fn enzymes_page(
+    ui: &mut egui::Ui,
+    sequence: &Sequence,
+    view: &mut SeqViewState,
+    derived: &DocumentDerived,
+) {
     ui.add_space(TOP_PAD);
-    if !analysis_available(seq, view) {
+
+    if !analysis_available(sequence, derived) {
         ui.weak("No hay análisis de restricción para esta secuencia.");
         return;
     }
 
     let enzymes = &*ENZYMES;
-    let n = seq.len();
-    let mut pick: Option<(usize, usize)> = None;
-    let mut toggled: Option<usize> = None;
+
+    let n = sequence.len();
+
+    let mut pick = None;
+    let mut toggled = None;
 
     ui.horizontal(|ui| {
         ui.add(
@@ -40,24 +48,35 @@ pub fn enzymes_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) 
                 .hint_text("Search enzyme or site…")
                 .desired_width(220.0),
         );
+
         if !view.enzyme_query.is_empty() && ui.small_button("×").clicked() {
             view.enzyme_query.clear();
         }
+
         ui.checkbox(&mut view.show_all_enzymes, "Include non-cutters");
     });
 
-    let q = view.enzyme_query.trim().to_uppercase();
+    let query = view.enzyme_query.trim().to_uppercase();
+
     let mut rows: Vec<usize> = (0..enzymes.len())
-        .filter(|&i| {
-            (view.show_all_enzymes || view.digest.counts[i] > 0) && matches_query(&enzymes[i], &q)
+        .filter(|&index| {
+            let count = derived.digest.counts.get(index).copied().unwrap_or(0);
+
+            (view.show_all_enzymes || count > 0) && matches_query(&enzymes[index], &query)
         })
         .collect();
-    rows.sort_by_key(|&i| (view.digest.counts[i], enzymes[i].name));
+
+    rows.sort_by_key(|&index| {
+        (
+            derived.digest.counts.get(index).copied().unwrap_or(0),
+            enzymes[index].name,
+        )
+    });
 
     if rows.is_empty() {
         ui.weak("Ningún enzima coincide.");
     } else {
-        ui.weak(format!("{} enzimas", rows.len()));
+        ui.weak(format!("{} enzimas", rows.len(),));
 
         egui::ScrollArea::vertical()
             .id_salt("enzyme_list_scroll")
@@ -65,115 +84,155 @@ pub fn enzymes_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) 
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 egui::Grid::new("enz_grid").striped(true).show(ui, |ui| {
-                    for h in ["Digest", "Enzyme", "Site", "Ends", "Cuts", "Positions"] {
-                        ui.strong(h);
+                    for title in ["Digest", "Enzyme", "Site", "Ends", "Cuts", "Positions"] {
+                        ui.strong(title);
                     }
+
                     ui.end_row();
 
-                    for i in rows {
-                        let e = &enzymes[i];
-                        let sites: Vec<&Site> =
-                            view.digest.sites.iter().filter(|s| s.enzyme == i).collect();
+                    for index in rows {
+                        let enzyme = &enzymes[index];
 
-                        let mut on = view.selected.contains(&i);
-                        if ui.checkbox(&mut on, "").changed() {
-                            toggled = Some(i);
+                        let sites: Vec<&Site> = derived
+                            .digest
+                            .sites
+                            .iter()
+                            .filter(|site| site.enzyme == index)
+                            .collect();
+
+                        let mut selected = view.selected.contains(&index);
+
+                        if ui.checkbox(&mut selected, "").changed() {
+                            toggled = Some(index);
                         }
-                        if ui.link(e.name).clicked() {
-                            if let Some(s) = sites.first() {
-                                pick = Some((s.start, (s.start + s.len - 1).min(n - 1)));
+
+                        if ui.link(enzyme.name).clicked() {
+                            if let Some(site) = sites.first() {
+                                pick = Some((site.start, (site.start + site.len - 1).min(n - 1)));
                             }
                         }
-                        ui.monospace(&e.site);
-                        ui.label(e.ends());
+
+                        ui.monospace(&enzyme.site);
+                        ui.label(enzyme.ends());
                         ui.label(sites.len().to_string());
-                        let pos = if sites.is_empty() {
+
+                        let positions = if sites.is_empty() {
                             "—".to_owned()
                         } else if sites.len() <= 6 {
                             sites
                                 .iter()
-                                .map(|s| (if s.top_cut == 0 { n } else { s.top_cut }).to_string())
+                                .map(|site| {
+                                    (if site.top_cut == 0 { n } else { site.top_cut }).to_string()
+                                })
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         } else {
                             "…".to_owned()
                         };
-                        ui.label(pos);
+
+                        ui.label(positions);
                         ui.end_row();
                     }
                 });
             });
     }
 
-    if let Some(i) = toggled {
-        if let Some(p) = view.selected.iter().position(|&x| x == i) {
-            view.selected.remove(p);
+    if let Some(index) = toggled {
+        if let Some(position) = view
+            .selected
+            .iter()
+            .position(|&candidate| candidate == index)
+        {
+            view.selected.remove(position);
         } else {
-            view.selected.push(i);
+            view.selected.push(index);
         }
     }
-    if let Some((a, b)) = pick {
-        view.anchor = Some(a);
-        view.head = b;
+
+    if let Some((start, end)) = pick {
+        view.anchor = Some(start);
+        view.head = end;
+        view.caret = None;
     }
 }
 
-// ---------- Pestaña Digest ----------
+// ---------- Digest ----------
 
-pub fn digest_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
+pub(crate) fn digest_page(
+    ui: &mut egui::Ui,
+    sequence: &Sequence,
+    view: &mut SeqViewState,
+    derived: &DocumentDerived,
+) {
     ui.add_space(TOP_PAD);
 
-    if !analysis_available(seq, view) {
+    if !analysis_available(sequence, derived) {
         ui.weak("No hay análisis de restricción para esta secuencia.");
         return;
     }
+
     if view.selected.is_empty() {
         ui.weak("Aún no hay enzimas elegidos para la digestión.");
+
         if ui.link("Elegirlos en la pestaña Enzymes").clicked() {
             view.tab = DocTab::Enzymes;
         }
+
         return;
     }
 
     let enzymes = &*ENZYMES;
-    let n = seq.len();
-    let circular = seq.topology == Topology::Circular;
-    let mut remove: Option<usize> = None;
+
+    let n = sequence.len();
+
+    let circular = sequence.topology == Topology::Circular;
+
+    let mut remove = None;
     let mut clear = false;
-    let mut pick: Option<(usize, usize)> = None;
+    let mut pick = None;
 
     ui.horizontal_wrapped(|ui| {
-        for &i in &view.selected {
-            if ui.small_button(format!("{} ×", enzymes[i].name)).clicked() {
-                remove = Some(i);
+        for &index in &view.selected {
+            if let Some(enzyme) = enzymes.get(index) {
+                if ui.small_button(format!("{} ×", enzyme.name)).clicked() {
+                    remove = Some(index);
+                }
             }
         }
+
         if ui.small_button("Clear").clicked() {
             clear = true;
         }
     });
 
-    let msg: Option<String> = ui.data(|d| d.get_temp(egui::Id::NULL.with("gel_msg")));
+    let message: Option<String> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_msg")));
+
     ui.horizontal_wrapped(|ui| {
         ui.label("Ladder:");
+
         egui::ComboBox::from_id_salt("ladder_combo")
             .selected_text(view.ladder.label())
             .show_ui(ui, |ui| {
-                for l in Ladder::ALL {
-                    ui.selectable_value(&mut view.ladder, l, l.label());
+                for ladder in Ladder::ALL {
+                    ui.selectable_value(&mut view.ladder, ladder, ladder.label());
                 }
             });
+
         ui.label("Agarose:");
+
         egui::ComboBox::from_id_salt("agarose_combo")
             .selected_text(view.agarose.label())
             .show_ui(ui, |ui| {
-                for a in Agarose::ALL {
-                    ui.selectable_value(&mut view.agarose, a, a.label());
+                for agarose in Agarose::ALL {
+                    ui.selectable_value(&mut view.agarose, agarose, agarose.label());
                 }
             });
+
         ui.checkbox(&mut view.show_uncut, "Uncut");
+
         if ui.button("Save PNG…").clicked() {
-            let rect: Option<Rect> = ui.data(|d| d.get_temp(egui::Id::NULL.with("gel_rect")));
+            let rect: Option<Rect> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
+
             if let Some(rect) = rect {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("PNG", &["png"])
@@ -185,52 +244,81 @@ pub fn digest_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
                     } else {
                         path
                     };
+
                     let ctx = ui.ctx().clone();
-                    let ppp = ctx.pixels_per_point();
+
+                    let pixels_per_point = ctx.pixels_per_point();
+
                     let callback = egui::ScreenshotCallback::new(move |shot| {
-                        // Un píxel de margen por los redondeos de region().
                         let screen = Rect::from_min_size(
                             Pos2::ZERO,
-                            vec2(shot.width() as f32 / ppp, shot.height() as f32 / ppp),
+                            vec2(
+                                shot.width() as f32 / pixels_per_point,
+                                shot.height() as f32 / pixels_per_point,
+                            ),
                         )
                         .shrink(1.0);
-                        let r = rect.intersect(screen);
-                        let msg = if r.width() < 1.0 || r.height() < 1.0 {
+
+                        let region = rect.intersect(screen);
+
+                        let message = if region.width() < 1.0 || region.height() < 1.0 {
                             "The gel is outside the window".to_owned()
                         } else {
-                            let sub = shot.region(&r, Some(ppp));
+                            let image = shot.region(&region, Some(pixels_per_point));
+
                             match image::save_buffer(
                                 &path,
-                                sub.as_raw(),
-                                sub.width() as u32,
-                                sub.height() as u32,
+                                image.as_raw(),
+                                image.width() as u32,
+                                image.height() as u32,
                                 image::ColorType::Rgba8,
                             ) {
-                                Ok(()) => format!("Saved {}", path.display()),
-                                Err(e) => format!("Could not save: {e}"),
+                                Ok(()) => {
+                                    format!("Saved {}", path.display(),)
+                                }
+                                Err(error) => {
+                                    format!("Could not save: {error}",)
+                                }
                             }
                         };
-                        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("gel_msg"), msg));
+
+                        ctx.data_mut(|data| {
+                            data.insert_temp(egui::Id::NULL.with("gel_msg"), message);
+                        });
+
                         ctx.request_repaint();
                     });
+
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
                 }
             }
         }
-        if let Some(m) = &msg {
-            ui.weak(m);
+
+        if let Some(message) = &message {
+            ui.weak(message);
         }
     });
 
-    let mut lanes = build_lanes(seq, &view.selected, &view.digest.sites);
+    let selected: Vec<usize> = view
+        .selected
+        .iter()
+        .copied()
+        .filter(|&index| index < enzymes.len())
+        .collect();
+
+    let mut lanes = build_lanes(sequence, &selected, &derived.digest.sites);
+
     if view.show_uncut {
         lanes.insert(0, make_lane("Uncut".to_owned(), n, circular, Vec::new()));
     }
+
     let ladder = view.ladder;
+
     let agarose = view.agarose;
 
     ui.add_space(4.0);
+
     ui.label("Fragment sizes (bp), de mayor a menor · clic para seleccionar");
 
     egui::ScrollArea::vertical()
@@ -243,51 +331,67 @@ pub fn digest_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        let rows = lanes.iter().map(|l| l.frags.len()).max().unwrap_or(0);
+                        let rows = lanes.iter().map(|lane| lane.frags.len()).max().unwrap_or(0);
 
                         egui::Grid::new("frag_grid").striped(true).show(ui, |ui| {
                             ui.strong("#");
-                            for l in &lanes {
-                                ui.strong(&l.label);
-                            }
-                            ui.end_row();
 
+                            for lane in &lanes {
+                                ui.strong(&lane.label);
+                            }
+
+                            ui.end_row();
                             ui.label("");
-                            for l in &lanes {
-                                let t = if l.cuts == 0 {
-                                    "uncut".to_owned()
+
+                            for lane in &lanes {
+                                if lane.cuts == 0 {
+                                    ui.weak("uncut");
                                 } else {
-                                    format!("{} cuts", l.cuts)
-                                };
-                                ui.weak(t);
+                                    ui.weak(format!("{} cuts", lane.cuts,));
+                                }
                             }
+
                             ui.end_row();
 
-                            for r in 0..rows {
-                                ui.weak((r + 1).to_string());
-                                for l in &lanes {
-                                    match l.frags.get(r) {
-                                        Some(f) => {
-                                            let resp = ui.link(f.len.to_string()).on_hover_text(
-                                                format!("{}..{}", f.start + 1, last_base(f, n)),
-                                            );
-                                            if resp.clicked() {
-                                                pick = Some(range_of(f, n));
+                            for row in 0..rows {
+                                ui.weak((row + 1).to_string());
+
+                                for lane in &lanes {
+                                    match lane.frags.get(row) {
+                                        Some(fragment) => {
+                                            let response = ui
+                                                .link(fragment.len.to_string())
+                                                .on_hover_text(format!(
+                                                    "{}..{}",
+                                                    fragment.start + 1,
+                                                    last_base(fragment, n,),
+                                                ));
+
+                                            if response.clicked() {
+                                                pick = Some(range_of(fragment, n));
                                             }
                                         }
+
                                         None => {
                                             ui.label("");
                                         }
                                     }
                                 }
+
                                 ui.end_row();
                             }
                         });
 
                         ui.add_space(16.0);
+
                         let (picked, gel_rect) = gel(ui, &lanes, ladder, agarose, n);
+
                         let visible = gel_rect.intersect(ui.clip_rect());
-                        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("gel_rect"), visible));
+
+                        ui.data_mut(|data| {
+                            data.insert_temp(egui::Id::NULL.with("gel_rect"), visible);
+                        });
+
                         if picked.is_some() {
                             pick = picked;
                         }
@@ -297,20 +401,19 @@ pub fn digest_page(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
 
     if clear {
         view.selected.clear();
-    } else if let Some(i) = remove {
-        view.selected.retain(|&x| x != i);
+    } else if let Some(index) = remove {
+        view.selected.retain(|&candidate| candidate != index);
     }
-    if let Some((a, b)) = pick {
-        view.anchor = Some(a);
-        view.head = b;
+
+    if let Some((start, end)) = pick {
+        view.anchor = Some(start);
+        view.head = end;
+        view.caret = None;
     }
 }
 
-/// Recoge la captura pedida con "Save PNG…", recorta el gel y la guarda.
-
 // ---------- Gel ----------
 
-/// Gel virtual. Devuelve el rango de la banda pulsada y el rectángulo del gel.
 fn gel(
     ui: &mut egui::Ui,
     lanes: &[Lane],
@@ -318,156 +421,186 @@ fn gel(
     agarose: Agarose,
     n: usize,
 ) -> (Option<(usize, usize)>, Rect) {
-    let lane_w = 44.0;
+    let lane_width = 44.0;
     let gap = 10.0;
     let left = 44.0;
-    let width = left + (lanes.len() + 1) as f32 * (lane_w + gap) + 70.0;
 
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 340.0), Sense::click());
-    let p = ui.painter_at(rect);
-    p.rect_filled(
+    let width = left + (lanes.len() + 1) as f32 * (lane_width + gap) + 70.0;
+
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 340.0), Sense::click());
+
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(
         rect,
         egui::CornerRadius::same(4),
         Color32::from_rgb(20, 22, 26),
     );
 
     let top = rect.top() + 24.0;
+
     let height = rect.height() - 48.0;
+
     let y_of = |size: usize| top + agarose.pos(size) * height;
-    let lane_x = |k: usize| rect.left() + left + k as f32 * (lane_w + gap);
 
-    let samples: Vec<Vec<Band>> = lanes.iter().map(|l| bands_of(l, n)).collect();
+    let lane_x = |index: usize| rect.left() + left + index as f32 * (lane_width + gap);
 
-    // Banda bajo el puntero (carril, índice).
-    let mut hot: Option<(usize, usize)> = None;
-    if let Some(h) = resp.hover_pos() {
-        for (k, bands) in samples.iter().enumerate() {
-            let x = lane_x(k + 1);
-            if h.x >= x && h.x <= x + lane_w {
+    let samples: Vec<Vec<Band>> = lanes.iter().map(|lane| bands_of(lane, n)).collect();
+
+    let mut hot = None;
+
+    if let Some(position) = response.hover_pos() {
+        for (index, bands) in samples.iter().enumerate() {
+            let x = lane_x(index + 1);
+
+            if position.x >= x && position.x <= x + lane_width {
                 hot = bands
                     .iter()
                     .enumerate()
-                    .map(|(bi, b)| (bi, (y_of(b.size) - h.y).abs()))
-                    .filter(|&(_, d)| d <= 5.0)
+                    .map(|(band_index, band)| (band_index, (y_of(band.size) - position.y).abs()))
+                    .filter(|&(_, distance)| distance <= 5.0)
                     .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(bi, _)| (k, bi));
+                    .map(|(band_index, _)| (index, band_index));
             }
         }
     }
 
     let small = FontId::monospace(9.0);
+
     let label_font = FontId::monospace(10.0);
+
     let dim = Color32::from_gray(150);
 
-    for k in 0..=lanes.len() {
-        let well = Rect::from_min_size(Pos2::new(lane_x(k), rect.top() + 8.0), vec2(lane_w, 6.0));
-        p.rect_filled(well, egui::CornerRadius::same(1), Color32::from_gray(8));
+    for index in 0..=lanes.len() {
+        let well = Rect::from_min_size(
+            Pos2::new(lane_x(index), rect.top() + 8.0),
+            vec2(lane_width, 6.0),
+        );
+
+        painter.rect_filled(well, egui::CornerRadius::same(1), Color32::from_gray(8));
     }
 
-    // Marcador.
     let mut last_y = f32::MIN;
+
     for &size in ladder.bands() {
         let y = y_of(size);
+
         let alpha = (80.0 + 150.0 * ladder.intensity(size)) as u8;
-        p.rect_filled(
-            Rect::from_min_size(Pos2::new(lane_x(0), y - 1.0), vec2(lane_w, 2.5)),
+
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(lane_x(0), y - 1.0), vec2(lane_width, 2.5)),
             egui::CornerRadius::ZERO,
             Color32::from_white_alpha(alpha),
         );
+
         if y - last_y >= 10.5 {
-            p.text(
+            painter.text(
                 Pos2::new(lane_x(0) - 4.0, y),
                 Align2::RIGHT_CENTER,
                 size.to_string(),
                 label_font.clone(),
                 dim,
             );
+
             last_y = y;
         }
     }
-    p.text(
-        Pos2::new(lane_x(0) + lane_w / 2.0, rect.bottom() - 10.0),
+
+    painter.text(
+        Pos2::new(lane_x(0) + lane_width / 2.0, rect.bottom() - 10.0),
         Align2::CENTER_CENTER,
         "Ladder",
         small.clone(),
         dim,
     );
 
-    // Muestras.
-    for (k, lane) in lanes.iter().enumerate() {
-        let x = lane_x(k + 1);
-        for (bi, b) in samples[k].iter().enumerate() {
-            let y = y_of(b.size);
-            let alpha = (70.0 + 185.0 * b.mass.sqrt()).min(255.0) as u8;
-            let band = Rect::from_min_size(
+    for (index, lane) in lanes.iter().enumerate() {
+        let x = lane_x(index + 1);
+
+        for (band_index, band) in samples[index].iter().enumerate() {
+            let y = y_of(band.size);
+
+            let alpha = (70.0 + 185.0 * band.mass.sqrt()).min(255.0) as u8;
+
+            let band_rect = Rect::from_min_size(
                 Pos2::new(x, y - 1.0),
-                vec2(lane_w, 2.5 + (b.count - 1) as f32 * 1.5),
+                vec2(lane_width, 2.5 + (band.count - 1) as f32 * 1.5),
             );
-            p.rect_filled(
-                band,
+
+            painter.rect_filled(
+                band_rect,
                 egui::CornerRadius::ZERO,
                 Color32::from_white_alpha(alpha),
             );
-            if hot == Some((k, bi)) {
-                p.rect_stroke(
-                    band.expand(2.0),
+
+            if hot == Some((index, band_index)) {
+                painter.rect_stroke(
+                    band_rect.expand(2.0),
                     egui::CornerRadius::same(2),
                     egui::Stroke::new(1.0, Color32::from_rgb(255, 200, 0)),
                     egui::StrokeKind::Outside,
                 );
             }
         }
-        p.text(
-            Pos2::new(x + lane_w / 2.0, rect.bottom() - 10.0),
+
+        painter.text(
+            Pos2::new(x + lane_width / 2.0, rect.bottom() - 10.0),
             Align2::CENTER_CENTER,
             &lane.label,
             small.clone(),
             Color32::from_gray(210),
         );
 
-        // Etiquetas de tamaño solo junto al último carril, para no saturar.
-        if k + 1 == lanes.len() {
+        if index + 1 == lanes.len() {
             let mut last_y = f32::MIN;
-            for b in &samples[k] {
-                let y = y_of(b.size);
+
+            for band in &samples[index] {
+                let y = y_of(band.size);
+
                 if y - last_y >= 11.0 {
-                    let text = if b.count > 1 {
-                        format!("{} ×{}", b.size, b.count)
+                    let text = if band.count > 1 {
+                        format!("{} ×{}", band.size, band.count,)
                     } else {
-                        b.size.to_string()
+                        band.size.to_string()
                     };
-                    p.text(
-                        Pos2::new(x + lane_w + 4.0, y),
+
+                    painter.text(
+                        Pos2::new(x + lane_width + 4.0, y),
                         Align2::LEFT_CENTER,
                         text,
                         label_font.clone(),
                         Color32::from_gray(210),
                     );
+
                     last_y = y;
                 }
             }
         }
     }
 
-    // Información y selección al pasar o pulsar una banda.
     let mut picked = None;
-    if let Some((k, bi)) = hot {
-        let b = &samples[k][bi];
-        let count = if b.count > 1 {
-            format!(" ×{}", b.count)
+
+    if let Some((index, band_index)) = hot {
+        let band = &samples[index][band_index];
+
+        let count = if band.count > 1 {
+            format!(" ×{}", band.count)
         } else {
             String::new()
         };
-        resp.clone().on_hover_text(format!(
+
+        response.clone().on_hover_text(format!(
             "{} bp{}\n{}..{}",
-            b.size,
+            band.size,
             count,
-            b.range.0 + 1,
-            b.range.1 + 1
+            band.range.0 + 1,
+            band.range.1 + 1,
         ));
-        if resp.clicked() {
-            picked = Some(b.range);
+
+        if response.clicked() {
+            picked = Some(band.range);
         }
     }
+
     (picked, rect)
 }

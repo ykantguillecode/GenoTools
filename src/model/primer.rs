@@ -1,4 +1,4 @@
-//! Modelo de primers: secuencia completa, cola 5′ y región de unión.
+//! Modelo de primers: secuencia, cola 5′ y color.
 
 use serde::{Deserialize, Serialize};
 
@@ -6,33 +6,35 @@ use serde::{Deserialize, Serialize};
 pub struct Primer {
     pub name: String,
 
-    /// Secuencia completa en 5′→3′, incluida la cola 5′ si existe.
+    /// Secuencia completa en 5′→3′.
     pub sequence: String,
 
     /// Número de bases de cola en el extremo 5′.
-    /// `0` significa que toda la secuencia es región de unión.
     pub tail_len: usize,
+
+    /// Color RGB personalizado.
+    /// None utiliza el color automático de la vista.
+    #[serde(default)]
+    pub color: Option<[u8; 3]>,
 }
 
 impl Primer {
-    /// Región que anneala a la plantilla, en 5′→3′.
     pub fn binding_region(&self) -> &str {
         let start = self.tail_len.min(self.sequence.len());
+
         &self.sequence[start..]
     }
 
-    /// Cola 5′, si existe.
     pub fn tail(&self) -> &str {
         let end = self.tail_len.min(self.sequence.len());
+
         &self.sequence[..end]
     }
 
-    /// Longitud de la región de unión.
     pub fn binding_len(&self) -> usize {
         self.sequence.len().saturating_sub(self.tail_len)
     }
 
-    /// Longitud de la cola 5′.
     pub fn tail_len_clamped(&self) -> usize {
         self.tail_len.min(self.sequence.len())
     }
@@ -44,27 +46,45 @@ mod tests {
 
     #[test]
     fn primer_without_tail() {
-        let p = Primer {
+        let primer = Primer {
             name: "F".into(),
             sequence: "ACGTACGTACGT".into(),
             tail_len: 0,
+            color: None,
         };
 
-        assert_eq!(p.binding_region(), "ACGTACGTACGT");
-        assert_eq!(p.tail(), "");
-        assert_eq!(p.binding_len(), 12);
+        assert_eq!(primer.binding_region(), "ACGTACGTACGT",);
+
+        assert_eq!(primer.tail(), "",);
+
+        assert_eq!(primer.binding_len(), 12,);
     }
 
     #[test]
     fn primer_with_tail() {
-        let p = Primer {
+        let primer = Primer {
             name: "F".into(),
             sequence: "GGGGAATTCACGTACGTACGT".into(),
             tail_len: 9,
+            color: None,
         };
 
-        assert_eq!(p.tail(), "GGGGAATTC");
-        assert_eq!(p.binding_region(), "ACGTACGTACGT");
-        assert_eq!(p.binding_len(), 12);
+        assert_eq!(primer.tail(), "GGGGAATTC",);
+
+        assert_eq!(primer.binding_region(), "ACGTACGTACGT",);
+
+        assert_eq!(primer.binding_len(), 12,);
+    }
+
+    #[test]
+    fn cloning_preserves_color() {
+        let primer = Primer {
+            name: "F".into(),
+            sequence: "ACGTACGT".into(),
+            tail_len: 0,
+            color: Some([120, 190, 80]),
+        };
+
+        assert_eq!(primer.clone(), primer,);
     }
 }

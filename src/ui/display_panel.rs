@@ -1,72 +1,95 @@
-//! Cabecera del documento y panel flotante Display (capas, filtros, parámetros de ORFs).
+//! Cabecera y panel Display.
+//!
+//! La interfaz modifica datos o configuración y devuelve
+//! qué análisis deben actualizarse.
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Pos2, vec2};
 
-use crate::analysis::codons::is_orf_kind;
 use crate::genetic_code::CODES;
 use crate::model::{SeqKind, Sequence, Topology};
 use crate::orf_score::Organism;
-use crate::restriction::Digest;
-use crate::ui::seqview::{AUTO_DIGEST_LIMIT, EnzymeFilter, SeqViewState, refresh_orfs, relayout};
+use crate::ui::seqview::{DocumentDerived, EnzymeFilter, SeqViewState};
 
 const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
 
-pub fn header(ui: &mut egui::Ui, seq: &mut Sequence, view: &mut SeqViewState) {
-    let topology_before = seq.topology;
-    let mut relayout_needed = false;
-    let mut orf_dirty = false;
+#[derive(Default)]
+pub(crate) struct DisplayChanges {
+    pub analysis: bool,
+    pub layout: bool,
+}
+
+pub(crate) fn header(
+    ui: &mut egui::Ui,
+    sequence: &mut Sequence,
+    view: &mut SeqViewState,
+    derived: &DocumentDerived,
+) -> DisplayChanges {
+    let topology_before = sequence.topology;
+
+    let mut changes = DisplayChanges::default();
+
     let mut anchor: Option<Pos2> = None;
 
     ui.add_space(6.0);
+
     ui.horizontal(|ui| {
-        ui.heading(&seq.name);
+        ui.heading(&sequence.name);
+
         ui.weak(format!(
             "{} · {} {}",
-            seq.kind.label(),
-            seq.len(),
-            seq.kind.unit()
+            sequence.kind.label(),
+            sequence.len(),
+            sequence.kind.unit(),
         ));
 
-        if seq.kind != SeqKind::Protein {
+        if sequence.kind != SeqKind::Protein {
             ui.separator();
-            ui.selectable_value(&mut seq.topology, Topology::Linear, "Linear");
-            ui.selectable_value(&mut seq.topology, Topology::Circular, "Circular");
+
+            ui.selectable_value(&mut sequence.topology, Topology::Linear, "Linear");
+
+            ui.selectable_value(&mut sequence.topology, Topology::Circular, "Circular");
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let resp = ui.selectable_label(view.display_open, "Display");
-            if resp.clicked() {
+            let response = ui.selectable_label(view.display_open, "Display");
+
+            if response.clicked() {
                 view.display_open = !view.display_open;
             }
-            anchor = Some(resp.rect.right_bottom());
+
+            anchor = Some(response.rect.right_bottom());
         });
     });
 
-    // Panel flotante anclado bajo el botón. Se cierra con el botón Display o con la ×;
-    // no se cierra al hacer clic fuera, porque los desplegables de dentro cuentan como "fuera".
     if view.display_open {
-        if let Some(a) = anchor {
+        if let Some(anchor) = anchor {
             let ctx = ui.ctx().clone();
+
             let id = ui.make_persistent_id("display_panel");
+
             let mut close = false;
 
             egui::Area::new(id)
                 .order(egui::Order::Foreground)
                 .pivot(Align2::RIGHT_TOP)
-                .fixed_pos(a + vec2(0.0, 4.0))
+                .fixed_pos(anchor + vec2(0.0, 4.0))
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_min_width(230.0);
+
                         ui.horizontal(|ui| {
                             ui.strong("Display");
+
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.small_button("×").clicked() {
                                     close = true;
                                 }
                             });
                         });
+
                         ui.separator();
-                        display_contents(ui, seq, view, &mut relayout_needed, &mut orf_dirty);
+
+                        display_contents(ui, sequence, view, derived, &mut changes);
                     });
                 });
 
@@ -76,54 +99,48 @@ pub fn header(ui: &mut egui::Ui, seq: &mut Sequence, view: &mut SeqViewState) {
         }
     }
 
-    if !seq.description.is_empty() {
-        ui.weak(&seq.description);
+    if !sequence.description.is_empty() {
+        ui.weak(&sequence.description);
     }
-    for w in &seq.warnings {
-        ui.colored_label(Color32::YELLOW, format!("⚠ {w}"));
+
+    for warning in &sequence.warnings {
+        ui.colored_label(Color32::YELLOW, warning);
     }
+
     ui.separator();
 
-    // Al cambiar la topología cambian los sitios y los ORFs que cruzan el origen.
-    let topology_changed = seq.topology != topology_before;
-    if topology_changed {
-        view.digest = if seq.len() <= AUTO_DIGEST_LIMIT {
-            Digest::analyse(seq)
-        } else {
-            Digest::default()
-        };
+    if sequence.topology != topology_before {
+        changes.analysis = true;
     }
-    if orf_dirty || topology_changed {
-        refresh_orfs(seq, view);
-    } else if relayout_needed {
-        relayout(seq, view);
-    }
+
+    changes
 }
 
-/// Contenido del panel Display: una columna estrecha con una sección por capa.
 fn display_contents(
     ui: &mut egui::Ui,
-    seq: &Sequence,
+    sequence: &Sequence,
     view: &mut SeqViewState,
-    relayout_needed: &mut bool,
-    orf_dirty: &mut bool,
+    derived: &DocumentDerived,
+    changes: &mut DisplayChanges,
 ) {
-    let nucleotide = seq.kind != SeqKind::Protein;
-    let n_annot = seq
+    let nucleotide = sequence.kind != SeqKind::Protein;
+
+    let annotation_count = sequence
         .features
         .iter()
-        .filter(|f| f.kind != "source" && !is_orf_kind(&f.kind))
+        .filter(|feature| feature.kind != "source")
         .count();
-    let n_orf = seq.features.iter().filter(|f| is_orf_kind(&f.kind)).count();
+
+    let prediction_count = derived.predicted_orfs.len();
 
     if ui
         .checkbox(
             &mut view.layers.annotations,
-            format!("Annotations ({n_annot})"),
+            format!("Annotations ({annotation_count})",),
         )
         .changed()
     {
-        *relayout_needed = true;
+        changes.layout = true;
     }
 
     if !nucleotide {
@@ -131,7 +148,9 @@ fn display_contents(
     }
 
     ui.separator();
+
     ui.checkbox(&mut view.layers.restriction, "Restriction sites");
+
     ui.add_enabled_ui(view.layers.restriction, |ui| {
         egui::ComboBox::from_id_salt("enz_filter")
             .width(190.0)
@@ -144,44 +163,59 @@ fn display_contents(
     });
 
     ui.separator();
+
     let label = if view.layers.orfs {
-        format!("ORFs ({n_orf})")
+        format!("ORFs ({prediction_count})",)
     } else {
         "ORFs".to_owned()
     };
+
     if ui.checkbox(&mut view.layers.orfs, label).changed() {
-        *orf_dirty = true;
+        changes.analysis = true;
     }
 
     ui.add_enabled_ui(view.layers.orfs, |ui| {
         ui.horizontal(|ui| {
             ui.label("Min. length");
+
             egui::ComboBox::from_id_salt("orf_min")
-                .selected_text(format!("≥ {} aa", view.orf_min_aa))
+                .selected_text(format!("≥ {} aa", view.orf_min_aa,))
                 .show_ui(ui, |ui| {
-                    for m in ORF_PRESETS {
+                    for minimum in ORF_PRESETS {
                         if ui
-                            .selectable_value(&mut view.orf_min_aa, m, format!("≥ {m} aa"))
+                            .selectable_value(
+                                &mut view.orf_min_aa,
+                                minimum,
+                                format!("≥ {minimum} aa",),
+                            )
                             .changed()
                         {
-                            *orf_dirty = true;
+                            changes.analysis = true;
                         }
                     }
                 });
         });
 
         ui.label("Genetic code");
-        let current = &CODES[view.code_idx];
+
+        let code_idx = view.code_idx.min(CODES.len() - 1);
+
+        let current = &CODES[code_idx];
+
         egui::ComboBox::from_id_salt("orf_code")
             .width(190.0)
-            .selected_text(format!("{} · {}", current.id, current.name))
+            .selected_text(format!("{} · {}", current.id, current.name,))
             .show_ui(ui, |ui| {
-                for (i, c) in CODES.iter().enumerate() {
+                for (index, code) in CODES.iter().enumerate() {
                     if ui
-                        .selectable_value(&mut view.code_idx, i, format!("{} · {}", c.id, c.name))
+                        .selectable_value(
+                            &mut view.code_idx,
+                            index,
+                            format!("{} · {}", code.id, code.name,),
+                        )
                         .changed()
                     {
-                        *orf_dirty = true;
+                        changes.analysis = true;
                     }
                 }
             });
@@ -190,34 +224,37 @@ fn display_contents(
             .checkbox(&mut view.alt_starts, "Alternative start codons")
             .changed()
         {
-            *orf_dirty = true;
+            changes.analysis = true;
         }
+
         if ui
             .checkbox(&mut view.show_truncated, "Truncated ORFs")
             .changed()
         {
-            *orf_dirty = true;
+            changes.analysis = true;
         }
 
         ui.label("Start signal");
+
         egui::ComboBox::from_id_salt("orf_organism")
             .width(190.0)
             .selected_text(view.organism.label())
             .show_ui(ui, |ui| {
-                for o in Organism::ALL {
+                for organism in Organism::ALL {
                     if ui
-                        .selectable_value(&mut view.organism, o, o.label())
+                        .selectable_value(&mut view.organism, organism, organism.label())
                         .changed()
                     {
-                        *orf_dirty = true;
+                        changes.analysis = true;
                     }
                 }
             });
+
         if ui
             .checkbox(&mut view.layers.hide_unlikely, "Hide unlikely ORFs")
             .changed()
         {
-            *relayout_needed = true;
+            changes.layout = true;
         }
     });
 }

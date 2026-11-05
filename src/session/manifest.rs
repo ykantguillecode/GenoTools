@@ -1,0 +1,188 @@
+//! Manifiesto de una sesión `.grsx`.
+
+use serde::{Deserialize, Serialize};
+
+use super::{DOCUMENT_EXTENSION, DOCUMENT_PREFIX, DOCUMENTS_DIR, SESSION_FORMAT_VERSION};
+
+pub const MANIFEST_FILE_NAME: &str = "manifest.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionManifest {
+    pub format: String,
+
+    pub version: u32,
+
+    pub created_at: String,
+
+    pub modified_at: String,
+
+    pub application: String,
+
+    pub documents: Vec<DocumentRef>,
+
+    pub active_document: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentRef {
+    pub id: String,
+
+    pub entry: String,
+}
+
+impl SessionManifest {
+    pub fn new(created_at: String, modified_at: String) -> Self {
+        Self {
+            format: "gene-rs-session".to_owned(),
+
+            version: SESSION_FORMAT_VERSION,
+
+            created_at,
+            modified_at,
+
+            application: "gene-rs".to_owned(),
+
+            documents: Vec::new(),
+
+            active_document: None,
+        }
+    }
+
+    pub fn document_entry(index: usize) -> String {
+        format!(
+            "{DOCUMENTS_DIR}/\
+             {DOCUMENT_PREFIX}{index:04}.\
+             {DOCUMENT_EXTENSION}",
+        )
+    }
+
+    pub fn document_id(index: usize) -> String {
+        format!("{DOCUMENT_PREFIX}{index:04}",)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.format != "gene-rs-session" {
+            return Err(format!(
+                "Formato de sesión no reconocido: «{}».",
+                self.format,
+            ));
+        }
+
+        if self.version > SESSION_FORMAT_VERSION {
+            return Err(format!(
+                "La sesión usa la versión {} del formato, \
+                 pero esta aplicación admite como máximo la {}.",
+                self.version, SESSION_FORMAT_VERSION,
+            ));
+        }
+
+        if self.documents.is_empty() {
+            return Err("La sesión no contiene documentos.".to_owned());
+        }
+
+        for (index, document) in self.documents.iter().enumerate() {
+            let expected_id = Self::document_id(index);
+
+            if document.id != expected_id {
+                return Err(format!(
+                    "Identificador de documento inesperado \
+                     en la posición {}: «{}».",
+                    index, document.id,
+                ));
+            }
+
+            let expected_entry = Self::document_entry(index);
+
+            if document.entry != expected_entry {
+                return Err(format!(
+                    "Ruta de documento inesperada \
+                     en la posición {}: «{}».",
+                    index, document.entry,
+                ));
+            }
+        }
+
+        if let Some(active) = self.active_document {
+            if active >= self.documents.len() {
+                return Err(format!("El documento activo {} no existe.", active,));
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> SessionManifest {
+        let mut manifest =
+            SessionManifest::new("2026-01-01T00:00:00Z".into(), "2026-01-01T00:00:00Z".into());
+
+        manifest.documents.push(DocumentRef {
+            id: SessionManifest::document_id(0),
+
+            entry: SessionManifest::document_entry(0),
+        });
+
+        manifest.active_document = Some(0);
+
+        manifest
+    }
+
+    #[test]
+    fn valid_manifest_passes() {
+        assert!(sample().validate().is_ok(),);
+    }
+
+    #[test]
+    fn future_version_is_rejected() {
+        let mut manifest = sample();
+
+        manifest.version = SESSION_FORMAT_VERSION + 1;
+
+        assert!(manifest.validate().is_err(),);
+    }
+
+    #[test]
+    fn active_index_is_validated() {
+        let mut manifest = sample();
+
+        manifest.active_document = Some(1);
+
+        assert!(manifest.validate().is_err(),);
+    }
+
+    #[test]
+    fn manifest_json_round_trip() {
+        let manifest = sample();
+
+        let json = manifest.to_json().unwrap();
+
+        let restored = SessionManifest::from_json(&json).unwrap();
+
+        assert_eq!(restored, manifest,);
+    }
+
+    #[test]
+    fn entry_names_are_stable() {
+        assert_eq!(
+            SessionManifest::document_entry(0),
+            "documents/document-0000.json",
+        );
+
+        assert_eq!(
+            SessionManifest::document_entry(17),
+            "documents/document-0017.json",
+        );
+    }
+}

@@ -1,11 +1,8 @@
-//! Editor compacto de primers en una ventana independiente.
-//!
-//! Mantiene los campos y las inserciones en la zona superior.
-//! El preview distribuye información y visor lado a lado.
-//! La altura puede ajustarse al contenido.
+//! Editor compacto de primers en ventana independiente.
+
+use std::ops::Range;
 
 use eframe::egui;
-use std::ops::Range;
 
 use crate::analysis::tm::TmParams;
 use crate::model::Sequence;
@@ -18,10 +15,12 @@ use crate::ui::window_frame::WindowFrame;
 const WINDOW_WIDTH: f32 = 1040.0;
 const INITIAL_HEIGHT: f32 = 640.0;
 const MIN_HEIGHT: f32 = 360.0;
+const INITIAL_CUSTOM_COLOR: [u8; 3] = [85, 180, 235];
 
 pub struct PrimerEditor {
     index: Option<usize>,
     name: String,
+    color: Option<[u8; 3]>,
     tail: String,
     binding: String,
     tail_selection: Range<usize>,
@@ -49,6 +48,7 @@ impl PrimerEditor {
         Self {
             index,
             name: primer.name,
+            color: primer.color,
             tail,
             binding,
             tail_selection: cursor..cursor,
@@ -99,7 +99,7 @@ impl PrimerEditor {
             .with_transparent(true);
 
         ctx.show_viewport_immediate(viewport_id, builder, |child_ctx, _class| {
-            if child_ctx.input(|i| i.viewport().close_requested()) {
+            if child_ctx.input(|input| input.viewport().close_requested()) {
                 cancel = true;
             }
 
@@ -107,7 +107,7 @@ impl PrimerEditor {
                 .frame(egui::Frame::NONE)
                 .show(child_ctx, |ui| {
                     let viewport_top = ui.max_rect().top();
-                    let window_frame = WindowFrame::begin(ui);
+                    let frame = WindowFrame::begin(ui);
 
                     if titlebar::show_dialog(ui, title) {
                         cancel = true;
@@ -118,24 +118,22 @@ impl PrimerEditor {
                     });
 
                     if self.auto_fit {
-                        let desired_height = (content.response.rect.bottom() - viewport_top + 2.0)
+                        let desired = (content.response.rect.bottom() - viewport_top + 2.0)
                             .ceil()
                             .max(MIN_HEIGHT);
 
-                        let height_difference = (desired_height - self.window_height).abs();
-
-                        if height_difference > 2.0 {
-                            self.window_height = desired_height;
+                        if (desired - self.window_height).abs() > 2.0 {
+                            self.window_height = desired;
 
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                                egui::vec2(WINDOW_WIDTH, desired_height),
+                                egui::vec2(WINDOW_WIDTH, desired),
                             ));
 
                             ui.ctx().request_repaint();
                         }
                     }
 
-                    window_frame.finish(ui);
+                    frame.finish(ui);
                 });
         });
 
@@ -174,7 +172,7 @@ impl PrimerEditor {
     ) {
         ui.spacing_mut().item_spacing.y = 5.0;
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Nombre");
 
             if ui
@@ -187,15 +185,17 @@ impl PrimerEditor {
             {
                 self.error = None;
             }
+
+            ui.add_space(12.0);
+            self.color_control(ui);
         });
 
         ui.add_space(3.0);
 
         ui.columns(2, |columns| {
             columns[0].label("Cola 5′ — opcional").on_hover_text(
-                "Los paneles insertan en el cursor o \
-                     sustituyen las bases seleccionadas \
-                     de la cola.",
+                "Los paneles insertan en el cursor o sustituyen \
+                     las bases seleccionadas de la cola.",
             );
 
             self.tail_field(&mut columns[0]);
@@ -229,13 +229,16 @@ impl PrimerEditor {
         ui.separator();
         ui.add_space(3.0);
 
-        self.preview(ui, seq, reaction);
+        let tail = normalize(&self.tail);
+        let binding = normalize(&self.binding);
+
+        PrimerPreview::new(&tail, &binding)
+            .with_color(self.color)
+            .show(ui, seq, reaction);
 
         ui.add_space(6.0);
         ui.separator();
 
-        // Reservar una línea evita mover los botones
-        // cuando aparece un error.
         ui.horizontal(|ui| {
             if let Some(error) = &self.error {
                 ui.add(
@@ -252,9 +255,8 @@ impl PrimerEditor {
             if ui
                 .checkbox(&mut self.auto_fit, "Ajustar altura al contenido")
                 .on_hover_text(
-                    "Ajusta automáticamente la altura. \
-                     El ancho permanece fijo; las secuencias \
-                     largas se desplazan dentro del visor.",
+                    "Ajusta la altura. El ancho permanece fijo; \
+                 las secuencias largas se desplazan en el visor.",
                 )
                 .changed()
             {
@@ -277,6 +279,32 @@ impl PrimerEditor {
                 }
             });
         });
+    }
+
+    fn color_control(&mut self, ui: &mut egui::Ui) {
+        let mut custom = self.color.is_some();
+
+        if ui.checkbox(&mut custom, "Color personalizado").changed() {
+            self.color = if custom {
+                Some(INITIAL_CUSTOM_COLOR)
+            } else {
+                None
+            };
+        }
+
+        if let Some(color) = self.color.as_mut() {
+            ui.color_edit_button_srgb(color)
+                .on_hover_text("Color del nombre, las bases y el contorno.");
+        }
+
+        if self.color.is_some() {
+            if ui.small_button("Restablecer").clicked() {
+                self.color = None;
+            }
+        } else {
+            ui.weak("Automático")
+                .on_hover_text("Azul para forward y rosa para reverse.");
+        }
     }
 
     fn tail_field(&mut self, ui: &mut egui::Ui) {
@@ -304,40 +332,26 @@ impl PrimerEditor {
             output.state.clone().store(ui.ctx(), output.response.id);
 
             output.response.request_focus();
-
             self.tail_selection = position..position;
         } else if let Some(range) = output.cursor_range {
-            let a: usize = range.primary.index.into();
-            let b: usize = range.secondary.index.into();
-
-            self.tail_selection = a.min(b)..a.max(b);
+            let first: usize = range.primary.index.into();
+            let second: usize = range.secondary.index.into();
+            self.tail_selection = first.min(second)..first.max(second);
         }
     }
 
     fn insert_tail(&mut self, fragment: &str) {
         let mut chars: Vec<char> = self.tail.chars().collect();
-
         let start = self.tail_selection.start.min(chars.len());
-
         let end = self.tail_selection.end.min(chars.len()).max(start);
-
         let added = fragment.chars().count();
 
         chars.splice(start..end, fragment.chars());
-
         self.tail = chars.into_iter().collect();
 
         let position = start + added;
-
         self.tail_selection = position..position;
         self.pending_tail_cursor = Some(position);
-    }
-
-    fn preview(&self, ui: &mut egui::Ui, seq: &Sequence, reaction: &TmParams) {
-        let tail = normalize(&self.tail);
-        let binding = normalize(&self.binding);
-
-        PrimerPreview::new(&tail, &binding).show(ui, seq, reaction);
     }
 
     fn build(&self, items: &[Primer]) -> Result<Primer, String> {
@@ -347,14 +361,14 @@ impl PrimerEditor {
             return Err("Escribe un nombre para el primer.".to_owned());
         }
 
-        if self.index.is_some_and(|i| i >= items.len()) {
+        if self.index.is_some_and(|index| index >= items.len()) {
             return Err("El primer que estabas editando ya no existe.".to_owned());
         }
 
         if items
             .iter()
             .enumerate()
-            .any(|(i, primer)| Some(i) != self.index && primer.name == name)
+            .any(|(index, primer)| Some(index) != self.index && primer.name == name)
         {
             return Err("Ya existe otro primer con ese nombre.".to_owned());
         }
@@ -373,15 +387,14 @@ impl PrimerEditor {
         }
 
         if binding.len() < 2 {
-            return Err("La región de unión debe tener al menos \
-                 2 bases."
-                .to_owned());
+            return Err("La región de unión debe tener al menos 2 bases.".to_owned());
         }
 
         Ok(Primer {
             name: name.to_owned(),
             sequence: format!("{tail}{binding}"),
             tail_len: tail.len(),
+            color: self.color,
         })
     }
 }
@@ -389,15 +402,15 @@ impl PrimerEditor {
 fn normalize(sequence: &str) -> String {
     sequence
         .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| c.to_ascii_uppercase())
+        .filter(|base| !base.is_whitespace())
+        .map(|base| base.to_ascii_uppercase())
         .collect()
 }
 
 fn valid_dna(sequence: &str) -> bool {
     sequence
         .bytes()
-        .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T'))
+        .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
 }
 
 #[cfg(test)]
@@ -409,17 +422,15 @@ mod tests {
             name: "P1_F".to_owned(),
             sequence: "GGGGACGTACGT".to_owned(),
             tail_len: 4,
+            color: None,
         }
     }
 
     #[test]
     fn preserves_existing_tail_and_binding() {
         let original = existing_primer();
-
         let editor = PrimerEditor::new(original.clone(), Some(0), 0);
-
         let saved = editor.build(&[original.clone()]).unwrap();
-
         assert_eq!(saved, original);
     }
 
@@ -460,7 +471,34 @@ mod tests {
     #[test]
     fn rejects_duplicate_name() {
         let editor = PrimerEditor::new(existing_primer(), None, 0);
-
         assert!(editor.build(&[existing_primer()]).is_err());
+    }
+
+    #[test]
+    fn preserves_existing_custom_color() {
+        let mut original = existing_primer();
+        original.color = Some([190, 100, 220]);
+
+        let editor = PrimerEditor::new(original.clone(), Some(0), 0);
+        let saved = editor.build(&[original.clone()]).unwrap();
+
+        assert_eq!(saved, original);
+    }
+
+    #[test]
+    fn saves_and_restores_custom_color() {
+        let mut editor = PrimerEditor::new(existing_primer(), Some(0), 0);
+
+        editor.color = Some([60, 200, 140]);
+
+        let saved = editor.build(&[existing_primer()]).unwrap();
+
+        assert_eq!(saved.color, Some([60, 200, 140]));
+
+        editor.color = None;
+
+        let saved = editor.build(&[existing_primer()]).unwrap();
+
+        assert_eq!(saved.color, None);
     }
 }
