@@ -1,0 +1,940 @@
+//! Diseñador de parejas en ventana independiente.
+//!
+//! Lista y detalle utilizan scrolls independientes.
+
+use std::ops::Range;
+
+use eframe::egui;
+
+use crate::analysis::anneal::BindingSite;
+use crate::analysis::primer_design::{self, DesignOptions, DesignReport, PrimerPair};
+use crate::analysis::tm::TmParams;
+use crate::model::primer::Primer;
+use crate::model::{SeqKind, Sequence, Strand};
+use crate::titlebar;
+use crate::ui::primer_preview::PrimerPreview;
+use crate::ui::sequence_viewer::{
+    PrimerMark, SequenceBlock, base_x, draw_primers, draw_ruler, draw_strands,
+};
+use crate::ui::window_frame::WindowFrame;
+
+const WINDOW_WIDTH: f32 = 1280.0;
+const WINDOW_HEIGHT: f32 = 800.0;
+const MIN_WIDTH: f32 = 1040.0;
+const MIN_HEIGHT: f32 = 600.0;
+const FOOTER_HEIGHT: f32 = 68.0;
+const PANEL_GAP: f32 = 14.0;
+
+pub enum DesignerResult {
+    AddPair { forward: Primer, reverse: Primer },
+    Cancel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailTab {
+    Product,
+    Forward,
+    Reverse,
+}
+
+struct GeneratedFor {
+    residues: String,
+    reaction: [f64; 4],
+    options: DesignOptions,
+    target: Range<usize>,
+}
+
+pub struct PrimerDesigner {
+    target: Range<usize>,
+    options: DesignOptions,
+    prefix: String,
+    report: Option<DesignReport>,
+    generated_for: Option<GeneratedFor>,
+    selected: usize,
+    detail_tab: DetailTab,
+    error: Option<String>,
+}
+
+impl PrimerDesigner {
+    pub fn new(target: Range<usize>, items: &[Primer]) -> Self {
+        let mut number = 1;
+
+        let prefix = loop {
+            let prefix = format!("PCR{number}");
+            let forward_name = format!("{prefix}_F");
+            let reverse_name = format!("{prefix}_R");
+
+            if !items
+                .iter()
+                .any(|primer| primer.name == forward_name || primer.name == reverse_name)
+            {
+                break prefix;
+            }
+
+            number += 1;
+        };
+
+        Self {
+            target,
+            options: DesignOptions::default(),
+            prefix,
+            report: None,
+            generated_for: None,
+            selected: 0,
+            detail_tab: DetailTab::Product,
+            error: None,
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        seq: &Sequence,
+        reaction: &TmParams,
+        items: &[Primer],
+    ) -> Option<DesignerResult> {
+        self.invalidate_if_changed(seq, reaction);
+
+        let mut add = false;
+        let mut cancel = false;
+
+        let viewport_id = egui::ViewportId(egui::Id::unique("gene_rs_primer_designer_native"));
+
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Diseñar pareja de primers")
+            .with_inner_size([WINDOW_WIDTH, WINDOW_HEIGHT])
+            .with_min_inner_size([MIN_WIDTH, MIN_HEIGHT])
+            .with_resizable(true)
+            .with_decorations(false)
+            .with_transparent(true);
+
+        ctx.show_viewport_immediate(viewport_id, builder, |child_ctx, _class| {
+            if child_ctx.input(|input| input.viewport().close_requested()) {
+                cancel = true;
+            }
+
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(child_ctx, |ui| {
+                    let frame = WindowFrame::begin(ui);
+
+                    if titlebar::show_dialog(ui, "Diseñar pareja de primers") {
+                        cancel = true;
+                    }
+
+                    egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
+                        self.contents(ui, seq, reaction, &mut add, &mut cancel);
+                    });
+
+                    frame.finish(ui);
+                });
+        });
+
+        if cancel {
+            ctx.request_repaint();
+            return Some(DesignerResult::Cancel);
+        }
+
+        if add {
+            match self.build_pair(items) {
+                Ok((forward, reverse)) => {
+                    ctx.request_repaint();
+
+                    return Some(DesignerResult::AddPair { forward, reverse });
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    ctx.request_repaint();
+                }
+            }
+        }
+
+        None
+    }
+
+    fn contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        seq: &Sequence,
+        reaction: &TmParams,
+        add: &mut bool,
+        cancel: &mut bool,
+    ) {
+        ui.spacing_mut().item_spacing.y = 5.0;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "Objetivo: {}–{} pb",
+                self.target.start + 1,
+                self.target.end,
+            ));
+
+            ui.separator();
+
+            ui.weak(format!(
+                "{} bases",
+                self.target.end.saturating_sub(self.target.start),
+            ));
+
+            ui.separator();
+            ui.weak("Primers externos a la selección");
+
+            ui.label("Limitaciones").on_hover_text(
+                "No diseña productos que crucen el origen. \
+                 No evalúa horquillas, dímeros ni \
+                 especificidad de la pareja.",
+            );
+        });
+
+        egui::CollapsingHeader::new("Parámetros de diseño")
+            .id_salt("primer_designer_parameters_open_v2")
+            .default_open(true)
+            .show(ui, |ui| {
+                self.options_ui(ui);
+            });
+
+        self.invalidate_if_changed(seq, reaction);
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Generar parejas").clicked() {
+                self.generate(seq, reaction);
+            }
+
+            ui.add_space(10.0);
+            ui.label("Prefijo");
+
+            ui.add(
+                egui::TextEdit::singleline(&mut self.prefix)
+                    .id_salt("primer_designer_prefix")
+                    .desired_width(150.0),
+            );
+
+            if let Some(report) = &self.report {
+                ui.separator();
+
+                ui.weak(format!(
+                    "{} F / {} R · {} combinaciones",
+                    report.forward_candidates, report.reverse_candidates, report.evaluated_pairs,
+                ));
+            }
+        });
+
+        ui.separator();
+
+        let body_height = (ui.available_height() - FOOTER_HEIGHT).max(0.0);
+
+        let body_width = ui.available_width();
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(body_width, body_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_size(egui::vec2(body_width, body_height));
+
+                self.workspace_ui(ui, seq, reaction, body_height);
+            },
+        );
+
+        ui.separator();
+        self.footer_ui(ui, add, cancel);
+    }
+
+    fn workspace_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        seq: &Sequence,
+        reaction: &TmParams,
+        height: f32,
+    ) {
+        let usable_width = (ui.available_width() - PANEL_GAP).max(0.0);
+
+        let list_width = (usable_width * 0.40).clamp(370.0, 660.0).min(usable_width);
+
+        let detail_width = (usable_width - list_width).max(0.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = PANEL_GAP;
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(list_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(list_width);
+                    ui.set_min_height(height);
+                    self.candidate_list_ui(ui, height);
+                },
+            );
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(detail_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(detail_width);
+                    ui.set_min_height(height);
+                    self.detail_ui(ui, seq, reaction, height);
+                },
+            );
+        });
+    }
+
+    fn candidate_list_ui(&mut self, ui: &mut egui::Ui, height: f32) {
+        let count = self.report.as_ref().map_or(0, |report| report.pairs.len());
+
+        ui.horizontal(|ui| {
+            ui.label(format!("Parejas candidatas ({count})"));
+
+            ui.weak("Menor score primero")
+                .on_hover_text("Orden heurístico, no probabilidad de éxito.");
+        });
+
+        ui.separator();
+
+        egui::ScrollArea::both()
+            .id_salt("designer_candidate_list")
+            .auto_shrink([false, false])
+            .max_height((height - 40.0).max(0.0))
+            .show(ui, |ui| {
+                let Some(report) = &self.report else {
+                    ui.weak("Pulsa «Generar parejas» para obtener candidatos.");
+                    return;
+                };
+
+                if report.pairs.is_empty() {
+                    ui.label("No hay parejas compatibles con todos los límites.");
+                    ui.weak("Revisa los parámetros de diseño.");
+                    return;
+                }
+
+                self.selected = self.selected.min(report.pairs.len() - 1);
+
+                egui::Grid::new("designer_candidate_grid")
+                    .num_columns(6)
+                    .striped(true)
+                    .spacing([10.0, 7.0])
+                    .show(ui, |ui| {
+                        for title in ["Pareja", "Tm F", "Tm R", "ΔTm", "Producto", "Score"] {
+                            ui.label(title);
+                        }
+
+                        ui.end_row();
+
+                        for (index, pair) in report.pairs.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected, index, (index + 1).to_string())
+                                .on_hover_text(format!(
+                                    "Forward: {}\nReverse: {}",
+                                    coordinates(&pair.forward.range),
+                                    coordinates(&pair.reverse.range),
+                                ));
+
+                            ui.label(format!("{:.1}", pair.forward.tm));
+                            ui.label(format!("{:.1}", pair.reverse.tm));
+                            ui.label(format!("{:.1}", pair.tm_difference));
+                            ui.label(format!("{} pb", pair.product_len()));
+                            ui.label(format!("{:.2}", pair.score));
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+
+    fn detail_ui(&mut self, ui: &mut egui::Ui, seq: &Sequence, reaction: &TmParams, height: f32) {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(
+                &mut self.detail_tab,
+                DetailTab::Product,
+                "Pareja y producto",
+            );
+
+            ui.selectable_value(&mut self.detail_tab, DetailTab::Forward, "Sitios forward");
+
+            ui.selectable_value(&mut self.detail_tab, DetailTab::Reverse, "Sitios reverse");
+        });
+
+        ui.separator();
+
+        egui::ScrollArea::vertical()
+            .id_salt("designer_detail_panel")
+            .auto_shrink([false, false])
+            .max_height((height - 40.0).max(0.0))
+            .show(ui, |ui| {
+                let Some(pair) = self
+                    .report
+                    .as_ref()
+                    .and_then(|report| report.pairs.get(self.selected))
+                else {
+                    ui.weak("El detalle de la pareja aparecerá aquí.");
+                    return;
+                };
+
+                match self.detail_tab {
+                    DetailTab::Product => {
+                        selected_pair_info(ui, pair, self.selected);
+                        ui.separator();
+                        pair_preview(ui, seq, pair);
+                    }
+
+                    DetailTab::Forward | DetailTab::Reverse => {
+                        let forward = self.detail_tab == DetailTab::Forward;
+
+                        let candidate = if forward {
+                            &pair.forward
+                        } else {
+                            &pair.reverse
+                        };
+
+                        ui.label(format!(
+                            "{} de la pareja {}",
+                            if forward { "Forward" } else { "Reverse" },
+                            self.selected + 1,
+                        ));
+
+                        ui.monospace(&candidate.sequence);
+
+                        ui.weak(format!(
+                            "Sitio diseñado: {} pb",
+                            coordinates(&candidate.range),
+                        ));
+
+                        ui.weak(
+                            "Exploración individual del oligo. \
+                             La pareja diseñada se muestra en \
+                             «Pareja y producto».",
+                        );
+
+                        ui.separator();
+
+                        ui.push_id(
+                            if forward {
+                                "designer_forward_sites"
+                            } else {
+                                "designer_reverse_sites"
+                            },
+                            |ui| {
+                                PrimerPreview::new("", &candidate.sequence).show(ui, seq, reaction);
+                            },
+                        );
+                    }
+                }
+            });
+    }
+
+    fn footer_ui(&mut self, ui: &mut egui::Ui, add: &mut bool, cancel: &mut bool) {
+        ui.horizontal(|ui| {
+            if let Some(error) = &self.error {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(error).color(egui::Color32::YELLOW))
+                        .truncate(),
+                )
+                .on_hover_text(error);
+            } else {
+                ui.label(" ");
+            }
+        });
+
+        let can_add = self
+            .report
+            .as_ref()
+            .is_some_and(|report| !report.pairs.is_empty());
+
+        ui.horizontal(|ui| {
+            ui.weak("Selecciona una pareja para ver su detalle.");
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(can_add, egui::Button::new("Añadir pareja"))
+                    .clicked()
+                {
+                    *add = true;
+                }
+
+                if ui.button("Cancelar").clicked() {
+                    *cancel = true;
+                }
+            });
+        });
+    }
+
+    fn options_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_top(|ui| {
+            ui.group(|ui| {
+                ui.label("Longitud y búsqueda");
+
+                egui::Grid::new("designer_length_options")
+                    .num_columns(2)
+                    .spacing([10.0, 5.0])
+                    .show(ui, |ui| {
+                        ui.label("Mínima");
+                        ui.add(egui::DragValue::new(&mut self.options.min_len).range(2..=100));
+                        ui.end_row();
+
+                        ui.label("Preferida");
+                        ui.add(
+                            egui::DragValue::new(&mut self.options.preferred_len).range(2..=100),
+                        );
+                        ui.end_row();
+
+                        ui.label("Máxima");
+                        ui.add(egui::DragValue::new(&mut self.options.max_len).range(2..=100));
+                        ui.end_row();
+
+                        ui.label("Flanco por lado");
+                        ui.add(
+                            egui::DragValue::new(&mut self.options.flank)
+                                .range(1..=500)
+                                .suffix(" pb"),
+                        );
+                        ui.end_row();
+                    });
+            });
+
+            ui.group(|ui| {
+                ui.label("Temperatura");
+
+                egui::Grid::new("designer_temperature_options")
+                    .num_columns(2)
+                    .spacing([10.0, 5.0])
+                    .show(ui, |ui| {
+                        ui.label("Tm mínima");
+                        temperature(ui, &mut self.options.min_tm);
+                        ui.end_row();
+
+                        ui.label("Tm preferida");
+                        temperature(ui, &mut self.options.preferred_tm);
+                        ui.end_row();
+
+                        ui.label("Tm máxima");
+                        temperature(ui, &mut self.options.max_tm);
+                        ui.end_row();
+
+                        ui.label("ΔTm máxima");
+                        ui.add(
+                            egui::DragValue::new(&mut self.options.max_tm_difference)
+                                .range(0.0..=30.0)
+                                .speed(0.1)
+                                .suffix(" °C"),
+                        );
+                        ui.end_row();
+                    });
+            });
+
+            ui.group(|ui| {
+                ui.label("GC y producto");
+
+                egui::Grid::new("designer_product_options")
+                    .num_columns(2)
+                    .spacing([10.0, 5.0])
+                    .show(ui, |ui| {
+                        ui.label("GC mínimo");
+                        percentage(ui, &mut self.options.min_gc);
+                        ui.end_row();
+
+                        ui.label("GC máximo");
+                        percentage(ui, &mut self.options.max_gc);
+                        ui.end_row();
+
+                        ui.label("Producto mínimo");
+                        ui.add(
+                            egui::DragValue::new(&mut self.options.min_product)
+                                .range(1..=1_000_000)
+                                .suffix(" pb"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Producto máximo");
+                        ui.add(
+                            egui::DragValue::new(&mut self.options.max_product)
+                                .range(1..=1_000_000)
+                                .suffix(" pb"),
+                        );
+                        ui.end_row();
+                    });
+            });
+        });
+    }
+
+    fn invalidate_if_changed(&mut self, seq: &Sequence, reaction: &TmParams) {
+        let stale = self.generated_for.as_ref().is_some_and(|generated| {
+            generated.residues != seq.residues
+                || generated.reaction != reaction_key(reaction)
+                || generated.options != self.options
+                || generated.target != self.target
+                || seq.kind != SeqKind::Dna
+        });
+
+        if stale {
+            self.report = None;
+            self.generated_for = None;
+            self.error = Some(
+                "Los datos han cambiado. Genera de nuevo \
+                 antes de añadir una pareja."
+                    .to_owned(),
+            );
+        }
+    }
+
+    fn generate(&mut self, seq: &Sequence, reaction: &TmParams) {
+        self.report = None;
+        self.generated_for = None;
+        self.selected = 0;
+        self.error = None;
+
+        match primer_design::design_pairs(seq, self.target.clone(), reaction, &self.options) {
+            Ok(report) => {
+                self.report = Some(report);
+
+                self.generated_for = Some(GeneratedFor {
+                    residues: seq.residues.clone(),
+                    reaction: reaction_key(reaction),
+                    options: self.options.clone(),
+                    target: self.target.clone(),
+                });
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn build_pair(&self, items: &[Primer]) -> Result<(Primer, Primer), String> {
+        let prefix = self.prefix.trim();
+
+        if prefix.is_empty() {
+            return Err("Escribe un prefijo para la pareja.".to_owned());
+        }
+
+        let forward_name = format!("{prefix}_F");
+        let reverse_name = format!("{prefix}_R");
+
+        if items
+            .iter()
+            .any(|primer| primer.name == forward_name || primer.name == reverse_name)
+        {
+            return Err("Ya existe uno de esos nombres. Cambia el prefijo.".to_owned());
+        }
+
+        let pair = self
+            .report
+            .as_ref()
+            .and_then(|report| report.pairs.get(self.selected))
+            .ok_or_else(|| "Genera y selecciona una pareja.".to_owned())?;
+
+        Ok((
+            Primer {
+                name: forward_name,
+                sequence: pair.forward.sequence.clone(),
+                tail_len: 0,
+                color: None,
+            },
+            Primer {
+                name: reverse_name,
+                sequence: pair.reverse.sequence.clone(),
+                tail_len: 0,
+                color: None,
+            },
+        ))
+    }
+}
+
+fn selected_pair_info(ui: &mut egui::Ui, pair: &PrimerPair, selected: usize) {
+    ui.horizontal_wrapped(|ui| {
+        ui.heading(format!("Pareja {}", selected + 1));
+        ui.separator();
+        ui.label(format!("{} pb", pair.product_len()));
+        ui.label(format!("ΔTm {:.2} °C", pair.tm_difference));
+        ui.label(format!("Score {:.2}", pair.score));
+    });
+
+    ui.add_space(5.0);
+
+    for (label, candidate) in [("Forward", &pair.forward), ("Reverse", &pair.reverse)] {
+        ui.push_id(label, |ui| {
+            ui.group(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(label);
+
+                    ui.weak(format!(
+                        "{} pb · {} nt · {:.2} °C · GC {:.1}%",
+                        coordinates(&candidate.range),
+                        candidate.sequence.len(),
+                        candidate.tm,
+                        candidate.gc,
+                    ));
+
+                    if ui.small_button("Copiar").clicked() {
+                        ui.ctx().copy_text(candidate.sequence.clone());
+                    }
+                });
+
+                ui.monospace(&candidate.sequence);
+            });
+        });
+    }
+
+    ui.weak(
+        "Ambos oligos se muestran en 5′→3′. \
+         La Tm corresponde al dúplex perfecto.",
+    );
+}
+
+fn reaction_key(reaction: &TmParams) -> [f64; 4] {
+    [
+        reaction.oligo_nm,
+        reaction.mono_mm,
+        reaction.mg_mm,
+        reaction.dntp_mm,
+    ]
+}
+
+fn coordinates(range: &Range<usize>) -> String {
+    format!("{}–{}", range.start + 1, range.end)
+}
+
+fn temperature(ui: &mut egui::Ui, value: &mut f64) {
+    ui.add(
+        egui::DragValue::new(value)
+            .range(-100.0..=150.0)
+            .speed(0.1)
+            .suffix(" °C"),
+    );
+}
+
+fn percentage(ui: &mut egui::Ui, value: &mut f64) {
+    ui.add(
+        egui::DragValue::new(value)
+            .range(0.0..=100.0)
+            .speed(0.5)
+            .suffix("%"),
+    );
+}
+
+fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
+    let font = egui::FontId::monospace(14.0);
+    let small = egui::FontId::monospace(11.0);
+
+    let probe =
+        ui.painter()
+            .layout_no_wrap("0000000000".to_owned(), font.clone(), egui::Color32::WHITE);
+
+    let small_probe =
+        ui.painter()
+            .layout_no_wrap("Ag".to_owned(), small.clone(), egui::Color32::WHITE);
+
+    let cw = probe.size().x / 10.0;
+    let row_h = probe.size().y;
+    let small_h = small_probe.size().y.ceil();
+    let ruler_h = small_h + 12.0;
+    let lane_h = small_h * 2.0 + row_h.ceil() + 14.0;
+
+    let start = pair.product.start.saturating_sub(5);
+    let end = pair.product.end.saturating_add(5).min(seq.len());
+
+    let content_width = base_x(0.0, end - start, cw) + 32.0;
+    let height = ruler_h + lane_h * 2.0 + row_h * 2.0 + 16.0;
+
+    let marks = vec![
+        PrimerMark {
+            name: "Forward".to_owned(),
+            tail: String::new(),
+            binding: pair.forward.sequence.clone(),
+            color: None,
+            site: BindingSite {
+                start: pair.forward.range.start,
+                len: pair.forward.sequence.len(),
+                direction: Strand::Forward,
+            },
+            ranges: vec![(pair.forward.range.start, pair.forward.range.end)],
+            lane: 0,
+        },
+        PrimerMark {
+            name: "Reverse".to_owned(),
+            tail: String::new(),
+            binding: pair.reverse.sequence.clone(),
+            color: None,
+            site: BindingSite {
+                start: pair.reverse.range.start,
+                len: pair.reverse.sequence.len(),
+                direction: Strand::Reverse,
+            },
+            ranges: vec![(pair.reverse.range.start, pair.reverse.range.end)],
+            lane: 0,
+        },
+    ];
+
+    ui.label(format!(
+        "Producto: {}–{} pb",
+        pair.product.start + 1,
+        pair.product.end,
+    ));
+
+    egui::ScrollArea::horizontal()
+        .id_salt("designed_pair_preview")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let width = content_width.max(ui.available_width());
+
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+
+            let painter = ui.painter();
+            let top = rect.top() + 4.0;
+            let forward_top = top + ruler_h;
+            let sequence_top = forward_top + lane_h;
+            let reverse_top = sequence_top + row_h * 2.0 + 4.0;
+
+            let block = SequenceBlock {
+                start,
+                end,
+                left: rect.left() + 12.0,
+                top: sequence_top,
+                cell_width: cw,
+                row_height: row_h,
+            };
+
+            draw_ruler(
+                painter,
+                &block,
+                top,
+                ruler_h,
+                &small,
+                ui.visuals().weak_text_color(),
+            );
+
+            draw_strands(
+                painter,
+                seq,
+                &block,
+                &font,
+                ui.visuals().text_color(),
+                ui.visuals().weak_text_color(),
+            );
+
+            let _ = draw_primers(
+                painter,
+                &marks,
+                &block,
+                seq.len(),
+                forward_top,
+                reverse_top,
+                lane_h,
+                &font,
+                &small,
+            );
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn existing_primer() -> Primer {
+        Primer {
+            name: "PCR1_F".to_owned(),
+            sequence: "ACGTACGTACGTACGTACGT".to_owned(),
+            tail_len: 0,
+            color: None,
+        }
+    }
+
+    fn sample_pair() -> PrimerPair {
+        use crate::analysis::primer_design::Candidate;
+
+        PrimerPair {
+            forward: Candidate {
+                sequence: "AACG".to_owned(),
+                range: 10..14,
+                tm: 60.0,
+                gc: 50.0,
+                penalty: 0.0,
+            },
+            reverse: Candidate {
+                sequence: "TCGT".to_owned(),
+                range: 40..44,
+                tm: 60.0,
+                gc: 50.0,
+                penalty: 0.0,
+            },
+            product: 10..44,
+            tm_difference: 0.0,
+            score: 0.0,
+        }
+    }
+
+    fn designer_with_results() -> PrimerDesigner {
+        let mut designer = PrimerDesigner::new(20..30, &[]);
+
+        designer.report = Some(DesignReport {
+            pairs: vec![sample_pair()],
+            forward_candidates: 1,
+            reverse_candidates: 1,
+            evaluated_pairs: 1,
+        });
+
+        designer
+    }
+
+    #[test]
+    fn prefix_avoids_existing_pair_names() {
+        let designer = PrimerDesigner::new(20..30, &[existing_primer()]);
+
+        assert_eq!(designer.prefix, "PCR2");
+    }
+
+    #[test]
+    fn builds_both_primers_without_tails_or_custom_color() {
+        let designer = designer_with_results();
+        let (forward, reverse) = designer.build_pair(&[]).unwrap();
+
+        assert_eq!(forward.name, "PCR1_F");
+        assert_eq!(reverse.name, "PCR1_R");
+        assert_eq!(forward.sequence, "AACG");
+        assert_eq!(reverse.sequence, "TCGT");
+        assert_eq!(forward.tail_len, 0);
+        assert_eq!(reverse.tail_len, 0);
+        assert_eq!(forward.color, None);
+        assert_eq!(reverse.color, None);
+    }
+
+    #[test]
+    fn duplicate_name_prevents_adding_pair() {
+        let designer = designer_with_results();
+        assert!(designer.build_pair(&[existing_primer()]).is_err());
+    }
+
+    #[test]
+    fn empty_prefix_is_rejected() {
+        let mut designer = designer_with_results();
+        designer.prefix = "   ".to_owned();
+        assert!(designer.build_pair(&[]).is_err());
+    }
+
+    #[test]
+    fn cannot_build_without_results() {
+        let designer = PrimerDesigner::new(20..30, &[]);
+        assert!(designer.build_pair(&[]).is_err());
+    }
+
+    #[test]
+    fn changed_options_invalidate_results() {
+        let mut designer = designer_with_results();
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGT".repeat(20);
+
+        let reaction = TmParams::default();
+
+        designer.generated_for = Some(GeneratedFor {
+            residues: seq.residues.clone(),
+            reaction: reaction_key(&reaction),
+            options: designer.options.clone(),
+            target: designer.target.clone(),
+        });
+
+        designer.options.preferred_tm += 1.0;
+        designer.invalidate_if_changed(&seq, &reaction);
+
+        assert!(designer.report.is_none());
+        assert!(designer.generated_for.is_none());
+    }
+
+    #[test]
+    fn product_tab_is_selected_initially() {
+        let designer = PrimerDesigner::new(20..30, &[]);
+        assert!(designer.detail_tab == DetailTab::Product);
+    }
+}

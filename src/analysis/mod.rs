@@ -8,6 +8,7 @@ pub mod iupac;
 pub mod layout;
 pub mod orf;
 pub mod orf_score;
+pub mod primer_design;
 pub mod restriction;
 pub mod search;
 pub mod tails;

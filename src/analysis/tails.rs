@@ -4,58 +4,57 @@ use crate::model::primer::Primer;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TailKind {
-    /// Sitio de restricción con bases protectoras.
     Restriction {
         enzyme: String,
         site: String,
         spacer: String,
     },
-
-    /// Adaptador corto.
-    Adapter { label: String, sequence: String },
-
-    /// Etiqueta de proteína o purificación.
-    Tag { label: String, sequence: String },
-
-    /// Homología para overlap extension PCR.
-    /// El tipo existe desde ahora; su UI llegará más adelante.
-    Overlap { label: String, sequence: String },
+    Adapter {
+        label: String,
+        sequence: String,
+    },
+    Tag {
+        label: String,
+        sequence: String,
+    },
+    Overlap {
+        label: String,
+        sequence: String,
+    },
 }
 
 impl TailKind {
     pub fn label(&self) -> &str {
         match self {
-            TailKind::Restriction { enzyme, .. } => enzyme,
-            TailKind::Adapter { label, .. } => label,
-            TailKind::Tag { label, .. } => label,
-            TailKind::Overlap { label, .. } => label,
+            Self::Restriction { enzyme, .. } => enzyme,
+            Self::Adapter { label, .. } | Self::Tag { label, .. } | Self::Overlap { label, .. } => {
+                label
+            }
         }
     }
 
-    /// Descripción para menús y tooltips.
     pub fn kind_label(&self) -> &'static str {
         match self {
-            TailKind::Restriction { .. } => "Restricción",
-            TailKind::Adapter { .. } => "Adaptador",
-            TailKind::Tag { .. } => "Tag",
-            TailKind::Overlap { .. } => "Overlap",
+            Self::Restriction { .. } => "Restricción",
+            Self::Adapter { .. } => "Adaptador",
+            Self::Tag { .. } => "Tag",
+            Self::Overlap { .. } => "Overlap",
         }
     }
 
-    /// Secuencia de la cola, ya en el orden final 5′→3′.
+    /// Secuencia final de la cola, en 5′→3′.
     pub fn tail_sequence(&self) -> String {
         match self {
-            TailKind::Restriction { site, spacer, .. } => {
+            Self::Restriction { site, spacer, .. } => {
                 format!("{spacer}{site}")
             }
-            TailKind::Adapter { sequence, .. }
-            | TailKind::Tag { sequence, .. }
-            | TailKind::Overlap { sequence, .. } => sequence.clone(),
+            Self::Adapter { sequence, .. }
+            | Self::Tag { sequence, .. }
+            | Self::Overlap { sequence, .. } => sequence.clone(),
         }
     }
 }
 
-/// Catálogo inicial de colas.
 pub fn catalog() -> Vec<TailKind> {
     vec![
         TailKind::Restriction {
@@ -109,7 +108,6 @@ pub fn catalog() -> Vec<TailKind> {
     ]
 }
 
-/// Construye un primer con una cola 5′ a partir de su región de unión.
 pub fn apply_tail(name: &str, binding: &str, tail: &TailKind) -> Result<Primer, String> {
     let binding = normalize(binding)?;
 
@@ -127,22 +125,26 @@ pub fn apply_tail(name: &str, binding: &str, tail: &TailKind) -> Result<Primer, 
         name: name.to_owned(),
         sequence: format!("{tail_sequence}{binding}"),
         tail_len: tail_sequence.len(),
+        color: None,
     })
 }
 
-/// Normaliza una secuencia de ADN sin eliminar bases inválidas.
+/// Normaliza ADN sin eliminar silenciosamente bases inválidas.
 pub fn normalize(sequence: &str) -> Result<String, String> {
-    let s: String = sequence
+    let sequence: String = sequence
         .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| c.to_ascii_uppercase())
+        .filter(|base| !base.is_whitespace())
+        .map(|base| base.to_ascii_uppercase())
         .collect();
 
-    if !s.bytes().all(|b| matches!(b, b'A' | b'C' | b'G' | b'T')) {
+    if !sequence
+        .bytes()
+        .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+    {
         return Err("Las colas solo aceptan A, C, G y T por ahora.".into());
     }
 
-    Ok(s)
+    Ok(sequence)
 }
 
 #[cfg(test)]
@@ -157,11 +159,12 @@ mod tests {
             spacer: "GGG".into(),
         };
 
-        let p = apply_tail("F", "ACGTACGTACGT", &tail).unwrap();
+        let primer = apply_tail("F", "ACGTACGTACGT", &tail).unwrap();
 
-        assert_eq!(p.tail(), "GGGGAATTC");
-        assert_eq!(p.binding_region(), "ACGTACGTACGT");
-        assert_eq!(p.tail_len, 9);
+        assert_eq!(primer.tail(), "GGGGAATTC");
+        assert_eq!(primer.binding_region(), "ACGTACGTACGT");
+        assert_eq!(primer.tail_len, 9);
+        assert_eq!(primer.color, None);
     }
 
     #[test]
@@ -171,10 +174,10 @@ mod tests {
             sequence: "CACCATCACCATCACCAT".into(),
         };
 
-        let p = apply_tail("F", "ACGTACGTACGT", &tail).unwrap();
+        let primer = apply_tail("F", "ACGTACGTACGT", &tail).unwrap();
 
-        assert_eq!(p.tail(), "CACCATCACCATCACCAT");
-        assert_eq!(p.binding_region(), "ACGTACGTACGT");
+        assert_eq!(primer.tail(), "CACCATCACCATCACCAT");
+        assert_eq!(primer.binding_region(), "ACGTACGTACGT");
     }
 
     #[test]
@@ -185,6 +188,7 @@ mod tests {
         };
 
         assert!(apply_tail("F", "ACGTN", &tail).is_err());
+
         assert!(apply_tail("F", "ACGTACGTACGT", &tail).is_ok());
     }
 }

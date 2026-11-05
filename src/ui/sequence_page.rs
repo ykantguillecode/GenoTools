@@ -1,20 +1,22 @@
-//! Pestaña Sequence: bases, restricción, features y sitios de unión de primers.
+//! Pestaña Sequence:
+//! bases, restricción, anotaciones y primers.
+
+use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
 use crate::feature_menu;
-use crate::model::{SeqKind, Sequence};
+use crate::model::{DocumentData, SeqKind};
 use crate::restriction::ENZYMES;
 use crate::search::Marks;
 use crate::ui::edit_input::{self, EditCmd};
-
 use crate::ui::feature_draw::feature_tip;
-use crate::ui::seqview::{SeqViewState, TOP_PAD};
-
+use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
-    SequenceBlock, base_x, draw_features, draw_primers, draw_ruler, draw_strands,
-    primer_lane_counts, primer_marks, primer_tooltip, range_right,
+    SequenceBlock, base_x, draw_features, draw_primers_with_mismatches, draw_ruler, draw_strands,
+    primer_lane_counts, range_right,
 };
+use crate::ui::seqview::{DocumentDerived, SeqViewState, TOP_PAD};
 
 // ---------- Geometría ----------
 
@@ -55,62 +57,85 @@ impl Metrics {
         self.reverse_top() + self.reverse_h + 2.0
     }
 
-    fn x_of(&self, left: f32, i: usize) -> f32 {
-        base_x(left, i, self.cw)
+    fn x_of(&self, left: f32, index: usize) -> f32 {
+        base_x(left, index, self.cw)
     }
 
-    fn x_end(&self, left: f32, e: usize) -> f32 {
-        range_right(left, e, self.cw)
+    fn x_end(&self, left: f32, end: usize) -> f32 {
+        range_right(left, end, self.cw)
     }
 
     fn hit(&self, origin: Pos2, pos: Pos2) -> (usize, Option<usize>) {
-        let rel = pos - origin;
-        let b = ((rel.y.max(0.0) / self.block_h) as usize).min(self.n_blocks() - 1);
+        let relative = pos - origin;
 
-        let in_y = rel.y - b as f32 * self.block_h;
+        let block = (relative.y.max(0.0) / self.block_h) as usize;
 
-        let lane = if self.n_lanes > 0 && in_y >= self.lanes_top() {
-            let l = ((in_y - self.lanes_top()) / self.lane_h) as usize;
-            (l < self.n_lanes).then_some(l)
+        let block = block.min(self.n_blocks() - 1);
+
+        let local_y = relative.y - block as f32 * self.block_h;
+
+        let lane = if self.n_lanes > 0 && local_y >= self.lanes_top() {
+            let lane = ((local_y - self.lanes_top()) / self.lane_h) as usize;
+
+            (lane < self.n_lanes).then_some(lane)
         } else {
             None
         };
 
-        let ux = ((rel.x - self.gutter) / self.cw).max(0.0) as usize;
-        let idx = ((ux / 11) * 10 + (ux % 11).min(9)).min(self.bpl - 1);
+        let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0) as usize;
 
-        ((b * self.bpl + idx).min(self.len - 1), lane)
+        let index = ((unit_x / 11) * 10 + (unit_x % 11).min(9)).min(self.bpl - 1);
+
+        ((block * self.bpl + index).min(self.len - 1), lane)
     }
 
     fn boundary(&self, origin: Pos2, pos: Pos2) -> usize {
-        let rel = pos - origin;
-        let b = ((rel.y.max(0.0) / self.block_h) as usize).min(self.n_blocks() - 1);
+        let relative = pos - origin;
 
-        let ux = ((rel.x - self.gutter) / self.cw).max(0.0);
-        let g = (ux / 11.0).floor();
-        let within = (ux - g * 11.0).min(10.0);
-        let col = (g * 10.0 + within).round() as usize;
+        let block = (relative.y.max(0.0) / self.block_h) as usize;
 
-        (b * self.bpl + col.min(self.bpl)).min(self.len)
+        let block = block.min(self.n_blocks() - 1);
+
+        let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0);
+
+        let group = (unit_x / 11.0).floor();
+
+        let within = (unit_x - group * 11.0).min(10.0);
+
+        let column = (group * 10.0 + within).round() as usize;
+
+        (block * self.bpl + column.min(self.bpl)).min(self.len)
     }
 }
 
 // ---------- Página ----------
 
-pub fn show(
+pub(crate) fn show(
     ui: &mut egui::Ui,
-    seq: &Sequence,
+    data: &mut DocumentData,
     view: &mut SeqViewState,
+    derived: &mut DocumentDerived,
     marks: &Marks,
 ) -> Option<EditCmd> {
     ui.add_space(TOP_PAD);
 
-    let cmd = edit_input::read(ui, seq, view);
+    let command = edit_input::read(ui, &data.sequence, view);
 
-    if seq.is_empty() {
-        ui.weak("Secuencia vacía · escribe bases o pega una secuencia (Ctrl+V).");
-        return cmd;
+    if data.sequence.is_empty() {
+        ui.weak(
+            "Secuencia vacía · escribe bases o pega \
+             una secuencia (Ctrl+V).",
+        );
+
+        return command;
     }
+
+    // La copia Arc no clona la secuencia.
+    // Mantiene estable el conjunto de features
+    // durante el dibujo del fotograma.
+    let sequence = Arc::clone(&derived.display_sequence);
+
+    let seq = sequence.as_ref();
 
     let unit = if seq.kind == SeqKind::Protein {
         "aa"
@@ -123,25 +148,34 @@ pub fn show(
 
         if seq.kind != SeqKind::Protein {
             ui.separator();
+
             ui.weak(format!("Topología: {}", seq.topology.label(),));
         }
 
         ui.separator();
+
         ui.weak("Numeración base 1");
     });
+
+    if seq.kind == SeqKind::Dna && !data.primers.is_empty() {
+        search_controls(ui, &mut view.primers, &data.primers);
+    }
 
     ui.add_space(6.0);
 
     let typing = ui.ctx().egui_wants_keyboard_input();
 
-    let (copy, select_all, esc) = if typing {
+    let (copy, select_all, escape) = if typing {
         (false, false, false)
     } else {
-        ui.input(|i| {
+        ui.input(|input| {
             (
-                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
-                i.modifiers.command && i.key_pressed(egui::Key::A),
-                i.key_pressed(egui::Key::Escape),
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Copy)),
+                input.modifiers.command && input.key_pressed(egui::Key::A),
+                input.key_pressed(egui::Key::Escape),
             )
         })
     };
@@ -152,18 +186,21 @@ pub fn show(
         view.caret = None;
     }
 
-    if esc {
+    if escape {
         view.anchor = None;
         view.caret = None;
     }
 
     if copy {
         if let Some((lo, hi)) = view.selection() {
-            ui.ctx().copy_text(seq.residues[lo..=hi].to_owned());
+            if let Some(selected) = data.sequence.residues.get(lo..=hi) {
+                ui.ctx().copy_text(selected.to_owned());
+            }
         }
     }
 
     let font = FontId::monospace(14.0);
+
     let small = FontId::monospace(11.0);
 
     let probe = ui
@@ -171,6 +208,7 @@ pub fn show(
         .layout_no_wrap("0000000000".to_owned(), font.clone(), Color32::WHITE);
 
     let cw = probe.size().x / 10.0;
+
     let row_h = probe.size().y;
 
     let probe_small =
@@ -178,40 +216,72 @@ pub fn show(
             .layout_no_wrap("0000000000".to_owned(), small.clone(), Color32::WHITE);
 
     let small_cw = probe_small.size().x / 10.0;
+
     let ruler_h = probe_small.size().y.ceil() + 12.0;
+
     let double = seq.kind != SeqKind::Protein;
+
     let n_rows = if double { 2 } else { 1 };
+
     let lane_h = (row_h * 0.95).ceil();
-    let gutter = (seq.len().to_string().len() + 2) as f32 * cw;
+
+    let max_tail_len = data
+        .primers
+        .iter()
+        .map(|primer| primer.tail().chars().count())
+        .max()
+        .unwrap_or(0);
+
+    let tail_margin = if max_tail_len > 0 {
+        max_tail_len as f32 * cw + 10.0
+    } else {
+        0.0
+    };
+
+    let gutter = (seq.len().to_string().len() + 2) as f32 * cw + tail_margin;
+
     let width = ui.available_width();
 
-    let groups = (((width - gutter - cw) / cw + 1.0) / 11.0).floor().max(1.0) as usize;
+    let groups = (((width - gutter - tail_margin - cw) / cw + 1.0) / 11.0)
+        .floor()
+        .max(1.0) as usize;
 
     let enzymes = &*ENZYMES;
+
     let mut top_cuts: Vec<(usize, usize)> = Vec::new();
+
     let mut bottom_cuts: Vec<usize> = Vec::new();
 
-    for s in &view.digest.sites {
-        let e = &enzymes[s.enzyme];
+    for site in &derived.digest.sites {
+        let enzyme = &enzymes[site.enzyme];
 
-        if !view.site_visible(s.enzyme, e.specific_len()) {
+        if !view.site_visible(derived, site.enzyme, enzyme.specific_len()) {
             continue;
         }
 
-        top_cuts.push((s.top_cut, s.enzyme));
-        bottom_cuts.push(s.bottom_cut);
+        top_cuts.push((site.top_cut, site.enzyme));
+
+        bottom_cuts.push(site.bottom_cut);
     }
 
-    top_cuts.sort_by_key(|c| c.0);
+    top_cuts.sort_by_key(|cut| cut.0);
+
     bottom_cuts.sort_unstable();
 
     let enz_on = !top_cuts.is_empty();
+
     let enz_row_h = (row_h * 0.85).ceil();
+
     let enz_h = if enz_on { 2.0 * enz_row_h + 2.0 } else { 0.0 };
 
-    let (primer_marks, _) = primer_marks(seq, &view.primers.items);
+    let primer_results =
+        derived
+            .primer_sites
+            .search_results(&data.sequence, &data.primers, &view.primers);
 
-    let (forward_lanes, reverse_lanes) = primer_lane_counts(&primer_marks);
+    let primer_marks = &primer_results.marks;
+
+    let (forward_lanes, reverse_lanes) = primer_lane_counts(primer_marks);
 
     let primer_lane_h = probe_small.size().y.ceil() * 2.0 + row_h.ceil() + 14.0;
 
@@ -219,10 +289,11 @@ pub fn show(
 
     let reverse_h = reverse_lanes as f32 * primer_lane_h;
 
-    let m = Metrics {
+    let metrics = Metrics {
         cw,
         row_h,
         lane_h,
+
         block_h: ruler_h
             + enz_h
             + forward_h
@@ -230,162 +301,191 @@ pub fn show(
             + 4.0
             + reverse_h
             + 2.0
-            + view.n_lanes as f32 * lane_h
+            + derived.n_lanes as f32 * lane_h
             + 14.0,
+
         gutter,
         ruler_h,
         enz_h,
+
+        bpl: groups * 10,
+
+        n_rows,
+
+        n_lanes: derived.n_lanes,
+
+        len: seq.len(),
+
         forward_h,
         reverse_h,
-        bpl: groups * 10,
-        n_rows,
-        n_lanes: view.n_lanes,
-        len: seq.len(),
     };
 
-    let total_h = m.n_blocks() as f32 * m.block_h;
+    let total_height = metrics.n_blocks() as f32 * metrics.block_h;
+
     let tick_color = Color32::from_rgb(220, 70, 60);
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, viewport| {
-            let (rect, resp) =
-                ui.allocate_exact_size(vec2(width, total_h), Sense::click_and_drag());
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(width, total_height), Sense::click_and_drag());
 
-            if let Some(pos) = view.scroll_to.take() {
-                let b = pos.min(m.len - 1) / m.bpl;
+            if let Some(position) = view.scroll_to.take() {
+                let block = position.min(metrics.len - 1) / metrics.bpl;
 
                 let target = Rect::from_min_size(
-                    Pos2::new(rect.min.x, rect.min.y + b as f32 * m.block_h),
-                    vec2(width, m.block_h),
+                    Pos2::new(rect.min.x, rect.min.y + block as f32 * metrics.block_h),
+                    vec2(width, metrics.block_h),
                 );
 
                 ui.scroll_to_rect(target, None);
+
                 ui.ctx().request_repaint();
             }
 
-            if resp.hovered() {
+            if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
 
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let (base, lane) = m.hit(rect.min, pos);
+            if let Some(position) = response.interact_pointer_pos() {
+                let (base, lane) = metrics.hit(rect.min, position);
 
-                if resp.drag_started() {
+                if response.drag_started() {
                     view.anchor = Some(base);
+
                     view.head = base;
                     view.caret = None;
-                } else if resp.dragged() {
+                } else if response.dragged() {
                     view.head = base;
-                } else if resp.clicked() {
-                    let feat = lane.and_then(|l| {
+                } else if response.clicked() {
+                    let feature = lane.and_then(|lane| {
                         seq.features
                             .iter()
                             .enumerate()
-                            .find(|(i, f)| {
-                                view.lanes[*i] == l && f.ranges.iter().any(|r| r.contains(&base))
+                            .find(|(index, feature)| {
+                                derived.lanes.get(*index).copied() == Some(lane)
+                                    && feature.ranges.iter().any(|range| range.contains(&base))
                             })
-                            .map(|(_, f)| f)
+                            .map(|(_, feature)| feature)
                     });
 
-                    match feat {
-                        Some(f) => {
-                            view.anchor = Some(f.start());
-                            view.head = f.end().saturating_sub(1).max(f.start());
+                    match feature {
+                        Some(feature) => {
+                            view.anchor = Some(feature.start());
+
+                            view.head = feature.end().saturating_sub(1).max(feature.start());
+
                             view.caret = None;
                         }
+
                         None => {
                             view.anchor = None;
-                            view.caret = Some(m.boundary(rect.min, pos));
+
+                            view.caret = Some(metrics.boundary(rect.min, position));
                         }
                     }
                 }
             }
 
-            if let Some(h) = resp.hover_pos() {
-                let (base, lane) = m.hit(rect.min, h);
+            if let Some(position) = response.hover_pos() {
+                let (base, lane) = metrics.hit(rect.min, position);
 
-                if let Some(l) = lane {
-                    let hovered = seq.features.iter().enumerate().find(|(i, f)| {
-                        view.lanes[*i] == l && f.ranges.iter().any(|r| r.contains(&base))
+                if let Some(lane) = lane {
+                    let hovered = seq.features.iter().enumerate().find(|(index, feature)| {
+                        derived.lanes.get(*index).copied() == Some(lane)
+                            && feature.ranges.iter().any(|range| range.contains(&base))
                     });
 
-                    if let Some((_, f)) = hovered {
-                        let _ = resp.clone().on_hover_text(feature_tip(f));
+                    if let Some((_, feature)) = hovered {
+                        let _ = response.clone().on_hover_text(feature_tip(feature));
                     }
                 }
             }
 
-            // Clic derecho: menú contextual.
-            if resp.secondary_clicked() {
-                if let Some(h) = resp.interact_pointer_pos().or(resp.hover_pos()) {
-                    let (base, lane) = m.hit(rect.min, h);
+            if response.secondary_clicked() {
+                if let Some(position) = response.interact_pointer_pos().or(response.hover_pos()) {
+                    let (base, lane) = metrics.hit(rect.min, position);
 
-                    let on_feature = lane.and_then(|l| {
+                    let on_feature = lane.and_then(|lane| {
                         seq.features
                             .iter()
                             .enumerate()
-                            .find(|(i, f)| {
-                                view.lanes[*i] == l && f.ranges.iter().any(|r| r.contains(&base))
+                            .find(|(index, feature)| {
+                                derived.lanes.get(*index).copied() == Some(lane)
+                                    && feature.ranges.iter().any(|range| range.contains(&base))
                             })
-                            .map(|(_, f)| f)
+                            .map(|(_, feature)| feature)
                     });
 
-                    if let Some(f) = on_feature {
-                        view.feature_ui.open_menu(f, h);
-                    } else {
-                        // Si hay selección bajo el cursor, abre el menú contextual existente.
-                        if let Some((lo, hi)) = view.selection() {
-                            if (lo..=hi).contains(&base) {
-                                view.feature_ui
-                                    .open_menu(&feature_menu::selection_feature(lo, hi), h);
-                            }
+                    if let Some(feature) = on_feature {
+                        view.feature_ui.open_menu(feature, position);
+                    } else if let Some((lo, hi)) = view.selection() {
+                        if (lo..=hi).contains(&base) {
+                            view.feature_ui
+                                .open_menu(&feature_menu::selection_feature(lo, hi), position);
                         }
                     }
                 }
             }
 
             let painter = ui.painter();
-            let text_left = rect.min.x + m.gutter;
-            let sel = view.selection();
+
+            let text_left = rect.min.x + metrics.gutter;
+
+            let selection = view.selection();
+
             let weak = ui.visuals().weak_text_color();
+
             let text_color = ui.visuals().text_color();
-            let sel_bg = ui.visuals().selection.bg_fill;
+
+            let selection_bg = ui.visuals().selection.bg_fill;
+
             let hit_bg = Color32::from_rgba_unmultiplied(255, 200, 0, 70);
 
-            let first = (viewport.min.y / m.block_h).floor().max(0.0) as usize;
-            let last = ((viewport.max.y / m.block_h).ceil() as usize).min(m.n_blocks());
+            let first = (viewport.min.y / metrics.block_h).floor().max(0.0) as usize;
 
-            for b in first..last {
-                let bs = b * m.bpl;
-                let be = (bs + m.bpl).min(m.len);
-                let top = rect.min.y + b as f32 * m.block_h;
-                let y_seq = top + m.sequence_top();
+            let last = ((viewport.max.y / metrics.block_h).ceil() as usize).min(metrics.n_blocks());
+
+            for block_index in first..last {
+                let block_start = block_index * metrics.bpl;
+
+                let block_end = (block_start + metrics.bpl).min(metrics.len);
+
+                let top = rect.min.y + block_index as f32 * metrics.block_h;
+
+                let sequence_y = top + metrics.sequence_top();
 
                 let block = SequenceBlock {
-                    start: bs,
-                    end: be,
+                    start: block_start,
+
+                    end: block_end,
+
                     left: text_left,
-                    top: y_seq,
-                    cell_width: m.cw,
-                    row_height: m.row_h,
+
+                    top: sequence_y,
+
+                    cell_width: metrics.cw,
+
+                    row_height: metrics.row_h,
                 };
 
-                draw_ruler(painter, &block, top, m.ruler_h, &small, weak);
+                draw_ruler(painter, &block, top, metrics.ruler_h, &small, weak);
 
-                for (s, e) in marks.overlapping(bs, be) {
-                    let (s, e) = (s.max(bs), e.min(be));
+                for (start, end) in marks.overlapping(block_start, block_end) {
+                    let start = start.max(block_start);
 
-                    if s >= e {
+                    let end = end.min(block_end);
+
+                    if start >= end {
                         continue;
                     }
 
                     painter.rect_filled(
                         Rect::from_min_max(
-                            Pos2::new(m.x_of(text_left, s - bs), y_seq),
+                            Pos2::new(metrics.x_of(text_left, start - block_start), sequence_y),
                             Pos2::new(
-                                m.x_end(text_left, e - bs),
-                                y_seq + m.n_rows as f32 * m.row_h,
+                                metrics.x_end(text_left, end - block_start),
+                                sequence_y + metrics.n_rows as f32 * metrics.row_h,
                             ),
                         ),
                         egui::CornerRadius::ZERO,
@@ -393,37 +493,40 @@ pub fn show(
                     );
                 }
 
-                if let Some((lo, hi)) = sel {
-                    let s = lo.max(bs);
-                    let e = (hi + 1).min(be);
+                if let Some((lo, hi)) = selection {
+                    let start = lo.max(block_start);
 
-                    if s < e {
+                    let end = hi.saturating_add(1).min(block_end);
+
+                    if start < end {
                         painter.rect_filled(
                             Rect::from_min_max(
-                                Pos2::new(m.x_of(text_left, s - bs), y_seq),
+                                Pos2::new(metrics.x_of(text_left, start - block_start), sequence_y),
                                 Pos2::new(
-                                    m.x_end(text_left, e - bs),
-                                    y_seq + m.n_rows as f32 * m.row_h,
+                                    metrics.x_end(text_left, end - block_start),
+                                    sequence_y + metrics.n_rows as f32 * metrics.row_h,
                                 ),
                             ),
                             egui::CornerRadius::ZERO,
-                            sel_bg,
+                            selection_bg,
                         );
                     }
                 }
 
-                if let Some(c) = view.caret {
-                    if (c >= bs && c < be) || (be == m.len && c == be) {
-                        let x = if c < be {
-                            m.x_of(text_left, c - bs)
+                if let Some(caret) = view.caret {
+                    if (caret >= block_start && caret < block_end)
+                        || (block_end == metrics.len && caret == block_end)
+                    {
+                        let x = if caret < block_end {
+                            metrics.x_of(text_left, caret - block_start)
                         } else {
-                            m.x_end(text_left, c - bs)
+                            metrics.x_end(text_left, caret - block_start)
                         };
 
                         painter.line_segment(
                             [
-                                Pos2::new(x, y_seq),
-                                Pos2::new(x, y_seq + m.n_rows as f32 * m.row_h),
+                                Pos2::new(x, sequence_y),
+                                Pos2::new(x, sequence_y + metrics.n_rows as f32 * metrics.row_h),
                             ],
                             Stroke::new(1.5, text_color),
                         );
@@ -431,9 +534,9 @@ pub fn show(
                 }
 
                 painter.text(
-                    Pos2::new(rect.min.x + m.gutter - m.cw, y_seq),
+                    Pos2::new(rect.min.x + metrics.gutter - metrics.cw, sequence_y),
                     Align2::RIGHT_TOP,
-                    (bs + 1).to_string(),
+                    (block_start + 1).to_string(),
                     small.clone(),
                     weak,
                 );
@@ -441,34 +544,43 @@ pub fn show(
                 draw_strands(painter, seq, &block, &font, text_color, weak);
 
                 if enz_on {
-                    let x_at = |c: usize| {
-                        if c == bs {
+                    let x_at = |cut: usize| {
+                        if cut == block_start {
                             text_left
                         } else {
-                            m.x_end(text_left, c - bs)
+                            metrics.x_end(text_left, cut - block_start)
                         }
                     };
 
-                    let hi_bound = if be == m.len { m.len + 1 } else { be };
-                    let lo = top_cuts.partition_point(|c| c.0 < bs);
-                    let hi = top_cuts.partition_point(|c| c.0 < hi_bound);
+                    let high_bound = if block_end == metrics.len {
+                        metrics.len + 1
+                    } else {
+                        block_end
+                    };
+
+                    let lo = top_cuts.partition_point(|cut| cut.0 < block_start);
+
+                    let hi = top_cuts.partition_point(|cut| cut.0 < high_bound);
+
                     let mut row_end = [f32::MIN; 2];
 
-                    for &(c, enz) in &top_cuts[lo..hi] {
+                    for &(cut, enzyme) in &top_cuts[lo..hi] {
                         let label = format!(
                             "{} ({})",
-                            enzymes[enz].name,
-                            if c == 0 { seq.len() } else { c },
+                            enzymes[enzyme].name,
+                            if cut == 0 { seq.len() } else { cut },
                         );
 
-                        let x = x_at(c);
-                        let w = label.chars().count() as f32 * small_cw + 6.0;
-                        let mut y_start = y_seq;
-                        let slot = (0..2).find(|&r| x >= row_end[r]);
+                        let x = x_at(cut);
 
-                        if let Some(r) = slot {
-                            row_end[r] = x + w;
-                            let y = top + m.ruler_h + r as f32 * enz_row_h;
+                        let label_width = label.chars().count() as f32 * small_cw + 6.0;
+
+                        let mut y_start = sequence_y;
+
+                        if let Some(row) = (0..2).find(|&row| x >= row_end[row]) {
+                            row_end[row] = x + label_width;
+
+                            let y = top + metrics.ruler_h + row as f32 * enz_row_h;
 
                             painter.text(
                                 Pos2::new(x + 2.0, y),
@@ -481,32 +593,33 @@ pub fn show(
                             y_start = y + 2.0;
                         }
 
-                        if m.forward_h > 0.0 {
-                            // Mantener la marca sobre la hebra,
-                            // sin atravesar los carriles de primers.
-                            painter.line_segment(
-                                [Pos2::new(x, y_seq), Pos2::new(x, y_seq + m.row_h)],
-                                Stroke::new(1.5, tick_color),
-                            );
+                        let tick_top = if metrics.forward_h > 0.0 {
+                            sequence_y
                         } else {
-                            painter.line_segment(
-                                [Pos2::new(x, y_start), Pos2::new(x, y_seq + m.row_h)],
-                                Stroke::new(1.5, tick_color),
-                            );
-                        }
+                            y_start
+                        };
+
+                        painter.line_segment(
+                            [
+                                Pos2::new(x, tick_top),
+                                Pos2::new(x, sequence_y + metrics.row_h),
+                            ],
+                            Stroke::new(1.5, tick_color),
+                        );
                     }
 
                     if double {
-                        let lo = bottom_cuts.partition_point(|&c| c < bs);
-                        let hi = bottom_cuts.partition_point(|&c| c < hi_bound);
+                        let lo = bottom_cuts.partition_point(|&cut| cut < block_start);
 
-                        for &c in &bottom_cuts[lo..hi] {
-                            let x = x_at(c);
+                        let hi = bottom_cuts.partition_point(|&cut| cut < high_bound);
+
+                        for &cut in &bottom_cuts[lo..hi] {
+                            let x = x_at(cut);
 
                             painter.line_segment(
                                 [
-                                    Pos2::new(x, y_seq + m.row_h),
-                                    Pos2::new(x, y_seq + 2.0 * m.row_h),
+                                    Pos2::new(x, sequence_y + metrics.row_h),
+                                    Pos2::new(x, sequence_y + 2.0 * metrics.row_h),
                                 ],
                                 Stroke::new(1.5, tick_color),
                             );
@@ -518,33 +631,35 @@ pub fn show(
                     painter,
                     seq,
                     &block,
-                    &view.lanes,
-                    top + m.lanes_top(),
-                    m.lane_h,
+                    &derived.lanes,
+                    top + metrics.lanes_top(),
+                    metrics.lane_h,
                     &small,
                 );
 
-                let primer_fragments = draw_primers(
+                let fragments = draw_primers_with_mismatches(
                     painter,
-                    &primer_marks,
+                    primer_marks,
+                    &primer_results.mismatch_sets,
                     &block,
-                    m.len,
-                    top + m.forward_top(),
-                    top + m.reverse_top(),
+                    metrics.len,
+                    top + metrics.forward_top(),
+                    top + metrics.reverse_top(),
                     primer_lane_h,
                     &font,
                     &small,
                 );
 
-                for fragment in primer_fragments {
+                for fragment in fragments {
                     let mark = &primer_marks[fragment.mark_index];
-                    let wraps = mark.site.wraps_origin(m.len);
+
+                    let wraps = mark.site.wraps_origin(metrics.len);
 
                     let response = ui.interact(
                         fragment.rect,
                         ui.make_persistent_id((
                             "sequence_primer",
-                            b,
+                            block_index,
                             fragment.mark_index,
                             fragment.part_index,
                         )),
@@ -555,14 +670,13 @@ pub fn show(
                         view.caret = None;
 
                         if wraps {
-                            // La selección editable actual solo admite
-                            // intervalos continuos: no seleccionar
-                            // por error la región central.
                             view.anchor = None;
+
                             view.scroll_to = Some(mark.site.start);
                         } else {
                             view.anchor = Some(mark.site.start);
-                            view.head = mark.site.last_base(m.len);
+
+                            view.head = mark.site.last_base(metrics.len);
                         }
 
                         ui.ctx().request_repaint();
@@ -570,19 +684,24 @@ pub fn show(
 
                     let action = if wraps {
                         "\nClic para ir al inicio del sitio. \
-                         La selección circular aún no está habilitada."
+                             La selección circular aún \
+                             no está habilitada."
                     } else {
                         "\nClic para seleccionar el sitio."
                     };
 
                     let _ = response.on_hover_text(format!(
                         "{}{}",
-                        primer_tooltip(mark, m.len),
+                        matched_primer_tooltip(
+                            mark,
+                            &primer_results.mismatch_sets[fragment.mark_index],
+                            metrics.len,
+                        ),
                         action,
                     ));
                 }
             }
         });
 
-    cmd
+    command
 }

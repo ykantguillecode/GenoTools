@@ -1,7 +1,10 @@
-use super::SeqKind;
 use std::ops::Range;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+use serde::{Deserialize, Serialize};
+
+use super::SeqKind;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Topology {
     Linear,
     Circular,
@@ -10,13 +13,13 @@ pub enum Topology {
 impl Topology {
     pub fn label(self) -> &'static str {
         match self {
-            Topology::Linear => "linear",
-            Topology::Circular => "circular",
+            Self::Linear => "linear",
+            Self::Circular => "circular",
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Strand {
     Forward,
     Reverse,
@@ -25,14 +28,16 @@ pub enum Strand {
 impl Strand {
     pub fn symbol(self) -> &'static str {
         match self {
-            Strand::Forward => "+",
-            Strand::Reverse => "−",
+            Self::Forward => "+",
+            Self::Reverse => "−",
         }
     }
 }
 
-/// Coordenadas base 0, intervalos semiabiertos [start, end).
-#[derive(Clone, Debug)]
+/// Coordenadas base 0.
+///
+/// Cada intervalo es semiabierto: [start, end).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feature {
     pub name: String,
     pub kind: String,
@@ -45,38 +50,54 @@ impl Feature {
     pub fn start(&self) -> usize {
         self.ranges
             .iter()
-            .map(|r: &Range<usize>| r.start)
+            .map(|range| range.start)
             .min()
             .unwrap_or(0)
     }
 
     pub fn end(&self) -> usize {
-        self.ranges.iter().map(|r| r.end).max().unwrap_or(0)
+        self.ranges.iter().map(|range| range.end).max().unwrap_or(0)
     }
 
     pub fn qualifier(&self, key: &str) -> Option<&str> {
         self.qualifiers
             .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sequence {
     pub name: String,
     pub description: String,
     pub kind: SeqKind,
     pub topology: Topology,
-    pub residues: String, // siempre ASCII en mayúsculas
+
+    /// Secuencia ASCII.
+    ///
+    /// Puede conservar mayúsculas y minúsculas.
+    /// Los algoritmos deben aplicar su propia
+    /// normalización cuando sea necesario.
+    pub residues: String,
+
+    /// Anotaciones de la secuencia.
+    ///
+    /// En la migración de Document separaremos de aquí
+    /// las predicciones generadas durante la ejecución.
     pub features: Vec<Feature>,
+
+    /// Diagnósticos de importación o ejecución.
+    ///
+    /// No forman parte del contenido persistente.
+    #[serde(skip)]
     pub warnings: Vec<String>,
 }
 
 impl Sequence {
     pub fn new_empty(kind: SeqKind) -> Self {
         Self {
-            name: format!("New {} file", kind.label()),
+            name: format!("New {} file", kind.label(),),
             description: String::new(),
             kind,
             topology: Topology::Linear,
@@ -92,5 +113,79 @@ impl Sequence {
 
     pub fn is_empty(&self) -> bool {
         self.residues.is_empty()
+    }
+
+    /// Compara el contenido que se conservará al guardar.
+    ///
+    /// Los avisos no hacen que dos secuencias con el
+    /// mismo contenido sean documentos diferentes.
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.description == other.description
+            && self.kind == other.kind
+            && self.topology == other.topology
+            && self.residues == other.residues
+            && self.features == other.features
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sequence() -> Sequence {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = "Example".to_owned();
+        sequence.residues = "ACGTacgt".to_owned();
+
+        sequence
+    }
+
+    #[test]
+    fn same_content_ignores_runtime_warnings() {
+        let first = sequence();
+        let mut second = first.clone();
+
+        second.warnings.push("Aviso temporal".to_owned());
+
+        assert!(first.same_content(&second));
+
+        // La comparación estructural completa sí
+        // distingue los avisos.
+        assert_ne!(first, second,);
+    }
+
+    #[test]
+    fn same_content_detects_topology_changes() {
+        let first = sequence();
+        let mut second = first.clone();
+
+        second.topology = Topology::Circular;
+
+        assert!(!first.same_content(&second));
+    }
+
+    #[test]
+    fn same_content_detects_annotation_changes() {
+        let first = sequence();
+        let mut second = first.clone();
+
+        second.features.push(Feature {
+            name: "Feature".to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![0..4],
+            qualifiers: Vec::new(),
+        });
+
+        assert!(!first.same_content(&second));
+    }
+
+    #[test]
+    fn residue_case_is_preserved() {
+        let sequence = sequence();
+
+        assert_eq!(sequence.residues, "ACGTacgt",);
     }
 }

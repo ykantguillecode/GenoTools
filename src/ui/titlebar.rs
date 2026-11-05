@@ -91,8 +91,14 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         if item(ui, "Open File…", "", true) {
             *action = HomeAction::OpenFile;
         }
+        if item(ui, "Open Session…", "", true) {
+            *action = HomeAction::OpenSession;
+        }
         if item(ui, "Open Folder…", "", true) {
             *action = HomeAction::OpenFolder;
+        }
+        if item(ui, "Open Session…", "", true) {
+            *action = HomeAction::OpenSession;
         }
         ui.separator();
         if item(ui, "Save", "Ctrl+S", st.has_doc) {
@@ -100,6 +106,24 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         }
         if item(ui, "Save As…", "Ctrl+Shift+S", st.has_doc) {
             *action = HomeAction::SaveAs;
+        }
+        ui.separator();
+
+        if item(ui, "Save Session", "Ctrl+Alt+S", st.has_doc) {
+            *action = HomeAction::SaveSession;
+        }
+
+        if item(ui, "Save Session As…", "Ctrl+Alt+Shift+S", st.has_doc) {
+            *action = HomeAction::SaveSessionAs;
+        }
+        ui.separator();
+
+        if item(ui, "Save Session", "Ctrl+Alt+S", st.has_doc) {
+            *action = HomeAction::SaveSession;
+        }
+
+        if item(ui, "Save Session As…", "Ctrl+Alt+Shift+S", st.has_doc) {
+            *action = HomeAction::SaveSessionAs;
         }
         ui.separator();
         if item(ui, "Close Tab", "", st.active != 0) {

@@ -5,6 +5,7 @@ mod export;
 mod formats;
 mod model;
 mod services;
+mod session;
 mod ui;
 
 // Rutas antiguas, para no tocar los `use crate::...` de los demás archivos.

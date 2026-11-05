@@ -9,6 +9,7 @@ pub enum HomeAction {
     None,
     OpenFolder,
     OpenFile,
+    OpenSession,
     NewSequence,
     CreateSequence(SeqKind),
     Import,
@@ -18,6 +19,8 @@ pub enum HomeAction {
     CloseTab(usize),
     Save,
     SaveAs,
+    SaveSession,
+    SaveSessionAs,
     Undo,
     Redo,
     Copy,
@@ -146,7 +149,7 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
 
     // Archivo "activo": el que coincide con el nombre de la pestaña abierta
     let active_path = match app.tabs.get(app.active) {
-        Some(crate::app::Tab::Sequence(d)) => d.source.clone(),
+        Some(crate::app::Tab::Sequence(d)) => d.storage.source.clone(),
         _ => None,
     };
     let needle = search.to_lowercase();
@@ -206,6 +209,10 @@ pub fn toolbar(ui: &mut egui::Ui, action: &mut HomeAction) {
             }
             if toolbar_button(ui, icons::open(), "Open").clicked() {
                 *action = HomeAction::OpenFile;
+            }
+
+            if toolbar_button(ui, icons::import(), "Session").clicked() {
+                *action = HomeAction::OpenSession;
             }
             if toolbar_button(ui, icons::import(), "Import").clicked() {
                 *action = HomeAction::Import;

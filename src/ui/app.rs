@@ -1,11 +1,14 @@
-use eframe::egui;
 use std::path::PathBuf;
+
+use eframe::egui;
 
 use crate::home::{self, HomeAction};
 use crate::model::{SeqKind, Sequence};
 use crate::seqview::{self, Document};
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
+
+use crate::session::{self, LoadedSession, SessionSaveError};
 
 pub enum Tab {
     Home,
@@ -14,21 +17,32 @@ pub enum Tab {
 }
 
 enum Choice {
-    Save,
+    Export,
+    SaveSession,
     Discard,
     Cancel,
+}
+
+enum ExportOutcome {
+    Exported,
+    Cancelled,
+    Failed,
 }
 
 impl Tab {
     pub fn title(&self) -> String {
         match self {
-            Tab::Home => "Home".to_owned(),
-            Tab::NewSequence => "New Sequence".to_owned(),
-            Tab::Sequence(d) => {
-                if d.history.is_dirty() {
-                    format!("{} •", d.seq.name)
+            Self::Home => "Home".to_owned(),
+
+            Self::NewSequence => "New Sequence".to_owned(),
+
+            Self::Sequence(document) => {
+                let name = &document.data.sequence.name;
+
+                if document.is_dirty() {
+                    format!("{name} •")
                 } else {
-                    d.seq.name.clone()
+                    name.clone()
                 }
             }
         }
@@ -39,9 +53,15 @@ pub struct GeneRs {
     pub project_folder: Option<PathBuf>,
     pub recent_files: Vec<PathBuf>,
     pub recent_projects: Vec<PathBuf>,
+
     pub tabs: Vec<Tab>,
     pub active: usize,
+
     pub error: Option<String>,
+
+    /// Mensaje informativo, separado de los errores.
+    pub notice: Option<String>,
+
     pub pending_close: Option<usize>,
     pub quit_pending: bool,
     pub allow_close: bool,
@@ -51,11 +71,18 @@ impl Default for GeneRs {
     fn default() -> Self {
         Self {
             project_folder: None,
+
             recent_files: load_list("recent_files.txt"),
+
             recent_projects: load_list("recent_projects.txt"),
+
             tabs: vec![Tab::Home],
+
             active: 0,
+
             error: None,
+            notice: None,
+
             pending_close: None,
             quit_pending: false,
             allow_close: false,
@@ -66,42 +93,214 @@ impl Default for GeneRs {
 impl GeneRs {
     pub fn open_sequence(&mut self, path: PathBuf) {
         match formats::read_path(&path) {
-            Ok(seqs) => {
+            Ok(sequences) => {
+                if sequences.is_empty() {
+                    self.error = Some(format!(
+                        "{}: el archivo no contiene secuencias.",
+                        home::file_name(&path),
+                    ));
+                    return;
+                }
+
                 self.error = None;
-                self.recent_files.retain(|p| p != &path);
+                self.notice = None;
+
+                self.recent_files.retain(|candidate| candidate != &path);
+
                 self.recent_files.insert(0, path.clone());
+
                 self.recent_files.truncate(10);
+
                 save_list("recent_files.txt", &self.recent_files);
 
-                for s in seqs {
-                    let mut doc = Document::new(s);
-                    doc.source = Some(path.clone());
-                    self.tabs.push(Tab::Sequence(doc));
+                for sequence in sequences {
+                    let document = Document::from_import(sequence, path.clone());
+
+                    self.tabs.push(Tab::Sequence(document));
                 }
-                self.active = self.tabs.len() - 1;
+
                 self.active = self.tabs.len() - 1;
             }
-            Err(e) => {
-                self.error = Some(format!("{}: {e}", home::file_name(&path)));
+
+            Err(error) => {
+                self.error = Some(format!("{}: {error}", home::file_name(&path),));
             }
         }
     }
 
-    fn request_close(&mut self, i: usize) {
-        let dirty = matches!(self.tabs.get(i), Some(Tab::Sequence(d)) if d.history.is_dirty());
+    pub fn open_session(&mut self, path: PathBuf) {
+        match session::load_session(&path) {
+            Ok(LoadedSession {
+                documents,
+                active_document,
+                ..
+            }) => {
+                if documents.is_empty() {
+                    self.error = Some("La sesión no contiene documentos.".to_owned());
+
+                    return;
+                }
+
+                self.error = None;
+                self.notice = None;
+
+                // Conservamos Home y sustituimos los documentos abiertos
+                // por los contenidos en la sesión.
+                self.tabs.retain(|tab| matches!(tab, Tab::Home));
+
+                for document in documents {
+                    self.tabs.push(Tab::Sequence(document));
+                }
+
+                self.active = active_document.map(|index| index + 1).unwrap_or(1);
+
+                self.notice = Some(format!(
+                    "Sesión abierta: {} documento(s).",
+                    self.tabs.len() - 1,
+                ));
+            }
+
+            Err(error) => {
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn session_documents(&self) -> Vec<&Document> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Sequence(document) => Some(document),
+
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn active_session_index(&self) -> Option<usize> {
+        let mut index = None;
+
+        for (position, tab) in self.tabs.iter().enumerate() {
+            if matches!(tab, Tab::Sequence(_)) {
+                if position == self.active {
+                    index = Some(self.session_documents().len() - 1);
+                }
+            }
+        }
+
+        index
+    }
+
+    fn session_dialog(&self, document: Option<&Document>) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Guardar sesión")
+            .add_filter("gene-rs session", &["grsx"]);
+
+        let default_name = document
+            .map(|document| format!("{}.grsx", document.data.sequence.name,))
+            .unwrap_or_else(|| "session.grsx".to_owned());
+
+        dialog = dialog.set_file_name(default_name);
+
+        let directory = document
+            .and_then(|document| {
+                document
+                    .storage
+                    .save_path
+                    .as_ref()
+                    .or(document.storage.source.as_ref())
+            })
+            .and_then(|path| path.parent());
+
+        if let Some(directory) = directory {
+            dialog = dialog.set_directory(directory);
+        }
+
+        dialog.add_filter("gene-rs session", &["grsx"]).save_file()
+    }
+
+    fn save_session_active(&mut self, choose_new_path: bool) -> Result<(), SessionSaveError> {
+        let documents = self.session_documents();
+
+        if documents.is_empty() {
+            return Err(SessionSaveError::InvalidSession {
+                message: "No hay documentos que guardar.".to_owned(),
+            });
+        }
+
+        let active_index = self.active_session_index();
+
+        let target = {
+            let active_document = active_index.and_then(|index| documents.get(index)).copied();
+
+            let existing_path =
+                active_document.and_then(|document| document.storage.save_path.clone());
+
+            if !choose_new_path {
+                existing_path.or_else(|| self.session_dialog(active_document))
+            } else {
+                self.session_dialog(active_document)
+            }
+        };
+
+        let Some(mut path) = target else {
+            return Err(SessionSaveError::InvalidSession {
+                message: "Guardado cancelado.".to_owned(),
+            });
+        };
+
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.eq_ignore_ascii_case("grsx"))
+            != Some(true)
+        {
+            path.set_extension("grsx");
+        }
+
+        let document_refs: Vec<&Document> = self.session_documents();
+
+        session::save_session(&path, &document_refs, active_index)?;
+
+        for document in self.tabs.iter_mut().filter_map(|tab| match tab {
+            Tab::Sequence(document) => Some(document),
+
+            _ => None,
+        }) {
+            document.storage.save_path = Some(path.clone());
+
+            document.mark_saved();
+        }
+
+        self.error = None;
+
+        self.notice = Some(format!("Sesión guardada en {}.", path.display(),));
+
+        Ok(())
+    }
+
+    fn request_close(&mut self, index: usize) {
+        let dirty = matches!(
+            self.tabs.get(index),
+            Some(Tab::Sequence(document))
+                if document.is_dirty()
+        );
+
         if dirty {
-            self.pending_close = Some(i);
+            self.pending_close = Some(index);
         } else {
-            self.close_tab(i);
+            self.close_tab(index);
         }
     }
 
     fn unsaved_dialog(&mut self, ctx: &egui::Context) {
-        let Some(i) = self.pending_close else {
+        let Some(index) = self.pending_close else {
             return;
         };
-        let name = match self.tabs.get(i) {
-            Some(Tab::Sequence(d)) => d.seq.name.clone(),
+
+        let name = match self.tabs.get(index) {
+            Some(Tab::Sequence(document)) => document.data.sequence.name.clone(),
+
             _ => {
                 self.pending_close = None;
                 return;
@@ -109,140 +308,257 @@ impl GeneRs {
         };
 
         let mut choice = None;
+
         let modal = egui::Modal::new(egui::Id::NULL.with("unsaved_modal")).show(ctx, |ui| {
-            ui.set_width(320.0);
-            ui.heading("Unsaved changes");
+            ui.set_width(430.0);
+
+            ui.heading("Cambios pendientes");
+
             ui.add_space(4.0);
-            ui.label(format!("“{name}” has changes that haven't been saved."));
+
+            ui.label(format!("«{name}» contiene cambios sin guardar.",));
+
+            ui.weak(
+                "El guardado completo del documento todavía \
+                 no está implementado. Exportar FASTA o GenBank \
+                 no conserva los primers ni las condiciones de PCR.",
+            );
+
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
-                    choice = Some(Choice::Save);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Exportar secuencia…").clicked() {
+                    choice = Some(Choice::Export);
                 }
-                if ui.button("Don't save").clicked() {
+
+                if ui.button("Guardar sesión…").clicked() {
+                    choice = Some(Choice::SaveSession);
+                }
+
+                if ui.button("Descartar y cerrar").clicked() {
                     choice = Some(Choice::Discard);
                 }
-                if ui.button("Cancel").clicked() {
+
+                if ui.button("Cancelar").clicked() {
                     choice = Some(Choice::Cancel);
                 }
             });
         });
+
         if choice.is_none() && modal.should_close() {
             choice = Some(Choice::Cancel);
         }
 
         match choice {
-            Some(Choice::Save) => {
-                self.active = i;
-                self.save_active(false);
-                // Si se canceló el diálogo de guardado, la pestaña sigue con cambios y no se cierra.
-                let still_dirty =
-                    matches!(self.tabs.get(i), Some(Tab::Sequence(d)) if d.history.is_dirty());
-                if !still_dirty {
-                    self.close_tab(i);
-                }
+            Some(Choice::Export) => {
+                self.active = index;
+
+                self.export_active(false);
+
+                // Exportar no equivale a guardar el documento.
+                // La pestaña permanece abierta.
                 self.pending_close = None;
             }
+
             Some(Choice::Discard) => {
-                self.close_tab(i);
+                self.close_tab(index);
                 self.pending_close = None;
             }
-            Some(Choice::Cancel) => self.pending_close = None,
+
+            Some(Choice::Cancel) => {
+                self.pending_close = None;
+            }
+
+            Some(Choice::SaveSession) => {
+                self.active = index;
+
+                match self.save_session_active(true) {
+                    Ok(()) => {
+                        self.close_tab(index);
+                        self.pending_close = None;
+                    }
+
+                    Err(SessionSaveError::InvalidSession { .. }) => {
+                        self.pending_close = None;
+                    }
+
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+
+                        self.pending_close = None;
+                    }
+                }
+            }
+
             None => {}
         }
     }
 
     fn menu_state(&self) -> titlebar::MenuState {
-        let doc = match self.tabs.get(self.active) {
-            Some(Tab::Sequence(d)) => Some(d),
+        let document = match self.tabs.get(self.active) {
+            Some(Tab::Sequence(document)) => Some(document),
             _ => None,
         };
+
         titlebar::MenuState {
-            has_doc: doc.is_some(),
-            can_undo: doc.map_or(false, |d| d.history.can_undo()),
-            can_redo: doc.map_or(false, |d| d.history.can_redo()),
-            has_selection: doc.map_or(false, |d| d.view.selection().is_some()),
-            tab: doc.map(|d| d.view.tab),
-            tabs: self.tabs.iter().map(|t| t.title()).collect(),
+            has_doc: document.is_some(),
+
+            can_undo: document.is_some_and(|document| document.history.can_undo()),
+
+            can_redo: document.is_some_and(|document| document.history.can_redo()),
+
+            has_selection: document.is_some_and(|document| document.view.selection().is_some()),
+
+            tab: document.map(|document| document.view.tab),
+
+            tabs: self.tabs.iter().map(Tab::title).collect(),
+
             active: self.active,
         }
     }
 
     pub fn open_project(&mut self, path: PathBuf) {
-        self.recent_projects.retain(|p| p != &path);
+        self.recent_projects.retain(|candidate| candidate != &path);
+
         self.recent_projects.insert(0, path.clone());
+
         self.recent_projects.truncate(10);
+
         save_list("recent_projects.txt", &self.recent_projects);
+
         self.project_folder = Some(path);
     }
 
     fn open_new_tab(&mut self) {
-        if let Some(i) = self.tabs.iter().position(|t| matches!(t, Tab::NewSequence)) {
-            self.active = i;
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, Tab::NewSequence))
+        {
+            self.active = index;
         } else {
             self.tabs.push(Tab::NewSequence);
+
             self.active = self.tabs.len() - 1;
         }
     }
 
-    fn close_tab(&mut self, i: usize) {
-        if i == 0 || i >= self.tabs.len() {
+    fn close_tab(&mut self, index: usize) {
+        if index == 0 || index >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(i);
-        if i < self.active || self.active >= self.tabs.len() {
+
+        self.tabs.remove(index);
+
+        if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
     }
 
     fn create_sequence(&mut self, kind: SeqKind) {
-        self.tabs[self.active] = Tab::Sequence(Document::new(Sequence::new_empty(kind)));
+        let document = Document::new(Sequence::new_empty(kind));
+
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            *tab = Tab::Sequence(document);
+        }
     }
 
-    fn save_active(&mut self, save_as: bool) {
-        let result: Result<(), String> = {
-            let Some(Tab::Sequence(doc)) = self.tabs.get_mut(self.active) else {
-                return;
+    /// Operación disponible durante la migración:
+    /// exporta únicamente la secuencia original.
+    ///
+    /// No marca el documento completo como guardado.
+    fn export_active(&mut self, choose_new_path: bool) -> ExportOutcome {
+        let target = {
+            let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+                return ExportOutcome::Cancelled;
             };
-            let target = match (&doc.save_path, save_as) {
-                (Some(p), false) => Some(p.clone()),
-                _ => {
-                    let mut dlg = rfd::FileDialog::new()
-                        .set_file_name(format!("{}.gb", doc.seq.name))
-                        .add_filter("GenBank", &["gb", "gbk"])
-                        .add_filter("FASTA", &["fa", "fasta"]);
-                    if let Some(dir) = doc.source.as_ref().and_then(|p| p.parent()) {
-                        dlg = dlg.set_directory(dir);
-                    }
-                    dlg.save_file()
+
+            if !choose_new_path {
+                if let Some(path) = &document.storage.export_path {
+                    Some(path.clone())
+                } else {
+                    self.export_dialog(document)
                 }
-            };
-            let Some(mut path) = target else {
-                return;
-            };
-            if path.extension().is_none() {
-                path.set_extension("gb");
-            }
-            match export::write_path(&doc.seq, &path) {
-                Ok(()) => {
-                    doc.history.mark_saved();
-                    doc.save_path = Some(path);
-                    Ok(())
-                }
-                Err(e) => Err(format!("{}: {e}", home::file_name(&path))),
+            } else {
+                self.export_dialog(document)
             }
         };
-        self.error = result.err();
+
+        let Some(mut path) = target else {
+            return ExportOutcome::Cancelled;
+        };
+
+        if path.extension().is_none() {
+            path.set_extension("gb");
+        }
+
+        let result = {
+            let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) else {
+                return ExportOutcome::Cancelled;
+            };
+
+            export::write_path(&document.data.sequence, &path).map(|()| {
+                document.record_export(path.clone());
+            })
+        };
+
+        match result {
+            Ok(()) => {
+                self.error = None;
+
+                self.notice = Some(format!(
+                    "Secuencia exportada a {}. \
+                     Esta operación no guarda primers, \
+                     condiciones de PCR ni el estado de trabajo.",
+                    path.display(),
+                ));
+
+                ExportOutcome::Exported
+            }
+
+            Err(error) => {
+                self.error = Some(format!("{}: {error}", home::file_name(&path),));
+
+                ExportOutcome::Failed
+            }
+        }
     }
+
+    fn export_dialog(&self, document: &Document) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Exportar secuencia")
+            .set_file_name(format!("{}.gb", document.data.sequence.name,))
+            .add_filter("GenBank", &["gb", "gbk"])
+            .add_filter("FASTA", &["fa", "fasta"]);
+
+        let directory = document
+            .storage
+            .export_path
+            .as_ref()
+            .or(document.storage.source.as_ref())
+            .and_then(|path| path.parent());
+
+        if let Some(directory) = directory {
+            dialog = dialog.set_directory(directory);
+        }
+
+        dialog.save_file()
+    }
+
     fn has_unsaved(&self) -> bool {
-        self.tabs
-            .iter()
-            .any(|t| matches!(t, Tab::Sequence(d) if d.history.is_dirty()))
+        self.tabs.iter().any(|tab| {
+            matches!(
+                tab,
+                Tab::Sequence(document)
+                    if document.is_dirty()
+            )
+        })
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
         self.allow_close = true;
         self.quit_pending = false;
+
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -250,60 +566,128 @@ impl GeneRs {
         if !self.quit_pending {
             return;
         }
+
         let names: Vec<String> = self
             .tabs
             .iter()
-            .filter_map(|t| match t {
-                Tab::Sequence(d) if d.history.is_dirty() => Some(d.seq.name.clone()),
+            .filter_map(|tab| match tab {
+                Tab::Sequence(document) if document.is_dirty() => {
+                    Some(document.data.sequence.name.clone())
+                }
+
                 _ => None,
             })
             .collect();
+
         if names.is_empty() {
-            self.quit_pending = false;
+            self.quit(ctx);
             return;
         }
 
         let mut choice = None;
+
         let modal = egui::Modal::new(egui::Id::NULL.with("quit_modal")).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.heading("Unsaved changes");
+            ui.set_width(460.0);
+
+            ui.heading("Cambios pendientes");
+
             ui.add_space(4.0);
-            ui.label("These sequences have changes that haven't been saved:");
-            for n in &names {
-                ui.label(format!("• {n}"));
+
+            ui.label("Estos documentos contienen cambios sin guardar:");
+
+            for name in &names {
+                ui.label(format!("• {name}",));
             }
+
+            ui.add_space(6.0);
+
+            ui.weak(
+                "El guardado completo todavía no está implementado. \
+                 Puedes exportar las secuencias, pero eso no \
+                 conserva todos los datos de los documentos.",
+            );
+
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("Save all").clicked() {
-                    choice = Some(Choice::Save);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Exportar secuencias…").clicked() {
+                    choice = Some(Choice::Export);
                 }
-                if ui.button("Quit without saving").clicked() {
+
+                if ui.button("Guardar sesión…").clicked() {
+                    choice = Some(Choice::SaveSession);
+                }
+
+                if ui.button("Descartar y salir").clicked() {
                     choice = Some(Choice::Discard);
                 }
-                if ui.button("Cancel").clicked() {
+
+                if ui.button("Cancelar").clicked() {
                     choice = Some(Choice::Cancel);
                 }
             });
         });
+
         if choice.is_none() && modal.should_close() {
             choice = Some(Choice::Cancel);
         }
 
         match choice {
-            Some(Choice::Save) => {
-                for i in 0..self.tabs.len() {
-                    if matches!(self.tabs.get(i), Some(Tab::Sequence(d)) if d.history.is_dirty()) {
-                        self.active = i;
-                        self.save_active(false);
+            Some(Choice::Export) => {
+                let previous_active = self.active;
+
+                for index in 0..self.tabs.len() {
+                    let dirty = matches!(
+                        self.tabs.get(index),
+                        Some(Tab::Sequence(document))
+                            if document.is_dirty()
+                    );
+
+                    if !dirty {
+                        continue;
+                    }
+
+                    self.active = index;
+
+                    match self.export_active(false) {
+                        ExportOutcome::Exported => {}
+                        ExportOutcome::Cancelled | ExportOutcome::Failed => {
+                            break;
+                        }
                     }
                 }
-                // Si se canceló algún guardado, no se cierra.
-                if !self.has_unsaved() {
+
+                self.active = previous_active.min(self.tabs.len().saturating_sub(1));
+
+                // No cerrar tras una exportación incompleta
+                // del contenido de los documentos.
+                self.quit_pending = false;
+            }
+
+            Some(Choice::SaveSession) => match self.save_session_active(true) {
+                Ok(()) => {
                     self.quit(ctx);
                 }
+
+                Err(SessionSaveError::InvalidSession { .. }) => {
+                    self.quit_pending = false;
+                }
+
+                Err(error) => {
+                    self.error = Some(error.to_string());
+
+                    self.quit_pending = false;
+                }
+            },
+
+            Some(Choice::Discard) => {
+                self.quit(ctx);
             }
-            Some(Choice::Discard) => self.quit(ctx),
-            Some(Choice::Cancel) => self.quit_pending = false,
+
+            Some(Choice::Cancel) => {
+                self.quit_pending = false;
+            }
+
             None => {}
         }
     }
@@ -316,62 +700,102 @@ impl eframe::App for GeneRs {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut action = HomeAction::None;
+
         let mut dismiss_error = false;
+        let mut dismiss_notice = false;
 
         let window_frame = WindowFrame::begin(ui);
 
-        let st = self.menu_state();
-        let close_clicked = titlebar::show(ui, "gene-rs", &st, &mut action);
-        let os_close = ui.input(|i| i.viewport().close_requested());
+        if self.tabs.is_empty() {
+            self.tabs.push(Tab::Home);
+        }
+
+        self.active = self.active.min(self.tabs.len() - 1);
+
+        let menu_state = self.menu_state();
+
+        let close_clicked = titlebar::show(ui, "gene-rs", &menu_state, &mut action);
+
+        let os_close = ui.input(|input| input.viewport().close_requested());
+
         if (close_clicked || os_close) && !self.allow_close {
             if self.has_unsaved() {
                 if os_close {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 }
+
                 self.quit_pending = true;
             } else if close_clicked {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
 
-        let (save, save_as) = ui.input(|i| {
-            let s = i.modifiers.command && i.key_pressed(egui::Key::S);
-            (s && !i.modifiers.shift, s && i.modifiers.shift)
+        let (save, save_as, save_session, save_session_as) = ui.input(|input| {
+            let pressed = input.modifiers.command && input.key_pressed(egui::Key::S);
+
+            let session = input.modifiers.alt;
+
+            (
+                pressed && !input.modifiers.shift && !session,
+                pressed && input.modifiers.shift && !session,
+                pressed && session && !input.modifiers.shift,
+                pressed && session && input.modifiers.shift,
+            )
         });
+
         if save {
-            self.save_active(false);
+            self.export_active(false);
         } else if save_as {
-            self.save_active(true);
+            self.export_active(true);
+        } else if save_session {
+            let _ = self.save_session_active(false);
+        } else if save_session_as {
+            let _ = self.save_session_active(true);
         }
 
         egui::Panel::left("project_panel")
             .default_size(220.0)
             .frame(egui::Frame::side_top_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
-            .show(ui, |ui| home::project_panel(ui, self, &mut action));
+            .show(ui, |ui| {
+                home::project_panel(ui, self, &mut action);
+            });
 
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
             .show(ui, |ui| {
                 tabs::show(ui, self, &mut action);
+
                 home::toolbar(ui, &mut action);
 
-                if let Some(err) = &self.error {
+                if let Some(error) = &self.error {
                     ui.horizontal(|ui| {
-                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+
                         if ui.small_button("×").clicked() {
                             dismiss_error = true;
                         }
                     });
                 }
 
-                let idx = self.active;
-                if matches!(self.tabs[idx], Tab::Home) {
+                if let Some(notice) = &self.notice {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak(notice);
+
+                        if ui.small_button("×").clicked() {
+                            dismiss_notice = true;
+                        }
+                    });
+                }
+
+                let index = self.active;
+
+                if matches!(self.tabs[index], Tab::Home) {
                     home::content(ui, self, &mut action);
-                } else if matches!(self.tabs[idx], Tab::NewSequence) {
+                } else if matches!(self.tabs[index], Tab::NewSequence) {
                     newseq::show(ui, &mut action);
-                } else if let Tab::Sequence(doc) = &mut self.tabs[idx] {
-                    seqview::show(ui, doc);
+                } else if let Tab::Sequence(document) = &mut self.tabs[index] {
+                    seqview::show(ui, document);
                 }
             });
 
@@ -379,18 +803,24 @@ impl eframe::App for GeneRs {
             self.error = None;
         }
 
+        if dismiss_notice {
+            self.notice = None;
+        }
+
         let ctx = ui.ctx().clone();
+
         self.unsaved_dialog(&ctx);
         self.quit_dialog(&ctx);
 
         match action {
             HomeAction::OpenFolder => {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                    self.open_project(p);
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    self.open_project(path);
                 }
             }
+
             HomeAction::OpenFile => {
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
                         "Secuencias",
                         &[
@@ -399,75 +829,140 @@ impl eframe::App for GeneRs {
                     )
                     .pick_file()
                 {
-                    self.open_sequence(p);
+                    self.open_sequence(path);
                 }
             }
-            HomeAction::OpenRecentFile(p) => self.open_sequence(p),
-            HomeAction::OpenRecentProject(p) => self.open_project(p),
-            HomeAction::NewSequence => self.open_new_tab(),
-            HomeAction::CreateSequence(kind) => self.create_sequence(kind),
-            HomeAction::SelectTab(i) => self.active = i,
-            HomeAction::CloseTab(i) => self.request_close(i),
-            HomeAction::Import => { /* TODO */ }
+
+            HomeAction::OpenRecentFile(path) => {
+                self.open_sequence(path);
+            }
+
+            HomeAction::OpenRecentProject(path) => {
+                self.open_project(path);
+            }
+
+            HomeAction::NewSequence => {
+                self.open_new_tab();
+            }
+
+            HomeAction::CreateSequence(kind) => {
+                self.create_sequence(kind);
+            }
+
+            HomeAction::SelectTab(index) => {
+                if index < self.tabs.len() {
+                    self.active = index;
+                }
+            }
+
+            HomeAction::CloseTab(index) => {
+                self.request_close(index);
+            }
+
+            HomeAction::Import => {}
+
             HomeAction::None => {}
-            HomeAction::Save => self.save_active(false),
-            HomeAction::SaveAs => self.save_active(true),
+
+            // Compatibilidad con los comandos actuales.
+            // El guardado completo llegará en la siguiente fase.
+            HomeAction::Save => {
+                self.export_active(false);
+            }
+
+            HomeAction::SaveAs => {
+                self.export_active(true);
+            }
+
             HomeAction::Undo => {
-                if let Some(Tab::Sequence(d)) = self.tabs.get_mut(self.active) {
-                    d.undo();
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.undo();
                 }
             }
+
             HomeAction::Redo => {
-                if let Some(Tab::Sequence(d)) = self.tabs.get_mut(self.active) {
-                    d.redo();
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.redo();
                 }
             }
+
             HomeAction::Copy => {
-                if let Some(Tab::Sequence(d)) = self.tabs.get(self.active) {
-                    d.copy_selection(&ctx);
+                if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
+                    document.copy_selection(&ctx);
                 }
             }
+
             HomeAction::SelectAll => {
-                if let Some(Tab::Sequence(d)) = self.tabs.get_mut(self.active) {
-                    d.select_all();
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.select_all();
                 }
             }
+
             HomeAction::Find => {
-                if let Some(Tab::Sequence(d)) = self.tabs.get_mut(self.active) {
-                    d.open_search();
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.open_search();
                 }
             }
-            HomeAction::SetDocTab(t) => {
-                if let Some(Tab::Sequence(d)) = self.tabs.get_mut(self.active) {
-                    d.view.tab = t;
+
+            HomeAction::SetDocTab(tab) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.tab = tab;
                 }
             }
+
             HomeAction::ResetZoom => {
-                if let Some(Tab::Sequence(d)) = self.tabs.get_mut(self.active) {
-                    d.view.zoom = 1.0;
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.zoom = 1.0;
+                }
+            }
+
+            HomeAction::OpenSession => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("gene-rs session", &["grsx"])
+                    .pick_file()
+                {
+                    self.open_session(path);
+                }
+            }
+
+            HomeAction::SaveSession => {
+                if let Err(SessionSaveError::InvalidSession { .. }) =
+                    self.save_session_active(false)
+                {
+                    // El usuario canceló o no hay documentos.
+                }
+            }
+
+            HomeAction::SaveSessionAs => {
+                if let Err(SessionSaveError::InvalidSession { .. }) = self.save_session_active(true)
+                {
+                    // El usuario canceló o no hay documentos.
                 }
             }
         }
+
         window_frame.finish(ui);
     }
 }
 
 fn config_path(name: &str) -> Option<PathBuf> {
-    let dir = dirs::config_dir()?.join("gene-rs");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join(name))
+    let directory = dirs::config_dir()?.join("gene-rs");
+
+    std::fs::create_dir_all(&directory).ok()?;
+
+    Some(directory.join(name))
 }
 
 fn load_list(name: &str) -> Vec<PathBuf> {
     config_path(name)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|s| s.lines().map(PathBuf::from).collect())
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.lines().map(PathBuf::from).collect())
         .unwrap_or_default()
 }
 
 fn save_list(name: &str, list: &[PathBuf]) {
-    if let Some(p) = config_path(name) {
-        let text: Vec<String> = list.iter().map(|p| p.display().to_string()).collect();
-        let _ = std::fs::write(p, text.join("\n"));
+    if let Some(path) = config_path(name) {
+        let text: Vec<String> = list.iter().map(|path| path.display().to_string()).collect();
+
+        let _ = std::fs::write(path, text.join("\n"));
     }
 }

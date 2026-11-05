@@ -1,0 +1,425 @@
+//! Formato interno de una sesión `.grsx`.
+//!
+//! Define la representación serializada de cada documento,
+//! su validación y las conversiones entre `Document`
+//! y el contenido almacenado en el contenedor ZIP.
+
+use std::ops::Range;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::tm::TmParams;
+use crate::model::{DocumentData, Feature, Sequence, Topology};
+use crate::seqview::Document;
+
+use super::manifest::SessionManifest;
+
+/// Documento individual dentro de una sesión.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredDocument {
+    pub data: DocumentData,
+
+    pub storage: StoredStorage,
+}
+
+/// Metadatos de procedencia del documento.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredStorage {
+    #[serde(default)]
+    pub source: Option<PathBuf>,
+
+    #[serde(default)]
+    pub save_path: Option<PathBuf>,
+
+    #[serde(default)]
+    pub export_path: Option<PathBuf>,
+}
+
+impl StoredDocument {
+    pub fn from_document(document: &Document) -> Self {
+        let mut data = document.data.clone();
+
+        data.sequence.warnings.clear();
+
+        Self {
+            data,
+
+            storage: StoredStorage {
+                source: document.storage.source.clone(),
+
+                save_path: document.storage.save_path.clone(),
+
+                export_path: document.storage.export_path.clone(),
+            },
+        }
+    }
+
+    pub fn to_document(&self) -> Result<Document, String> {
+        let data = self.validated_data()?;
+
+        let mut document = Document::from_data(data);
+
+        document.storage.source = self.storage.source.clone();
+
+        document.storage.save_path = self.storage.save_path.clone();
+
+        document.storage.export_path = self.storage.export_path.clone();
+
+        // Una sesión cargada es una referencia guardada.
+        document.mark_saved();
+
+        Ok(document)
+    }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    fn validated_data(&self) -> Result<DocumentData, String> {
+        let mut data = self.data.clone();
+
+        validate_sequence(&data.sequence)?;
+
+        data.sequence.warnings.clear();
+
+        data.reaction = normalize_reaction(&data.reaction);
+
+        Ok(data)
+    }
+}
+
+fn validate_sequence(sequence: &Sequence) -> Result<(), String> {
+    if !sequence.residues.is_ascii() {
+        return Err(format!(
+            "La secuencia «{}» contiene caracteres no ASCII.",
+            sequence.name,
+        ));
+    }
+
+    let length = sequence.residues.len();
+
+    for (index, feature) in sequence.features.iter().enumerate() {
+        validate_feature(feature, index, length, sequence.topology)?;
+    }
+
+    Ok(())
+}
+
+fn validate_feature(
+    feature: &Feature,
+    index: usize,
+    length: usize,
+    topology: Topology,
+) -> Result<(), String> {
+    if feature.ranges.is_empty() {
+        return Err(format!(
+            "La anotación {} («{}») no tiene intervalos.",
+            index + 1,
+            feature.name,
+        ));
+    }
+
+    for range in &feature.ranges {
+        validate_range(range, index, length, topology)?;
+    }
+
+    Ok(())
+}
+
+fn validate_range(
+    range: &Range<usize>,
+    feature_index: usize,
+    length: usize,
+    topology: Topology,
+) -> Result<(), String> {
+    if range.start > range.end {
+        return Err(format!(
+            "La anotación {} tiene un intervalo invertido: \
+             {}..{}.",
+            feature_index + 1,
+            range.start,
+            range.end,
+        ));
+    }
+
+    if range.end > length {
+        return Err(format!(
+            "La anotación {} termina en {}, \
+             pero la secuencia tiene {} bases.",
+            feature_index + 1,
+            range.end,
+            length,
+        ));
+    }
+
+    if topology == Topology::Linear && !range.is_empty() && range.start >= length {
+        return Err(format!(
+            "La anotación {} empieza en {}, \
+             fuera de una secuencia lineal de {} bases.",
+            feature_index + 1,
+            range.start,
+            length,
+        ));
+    }
+
+    Ok(())
+}
+
+fn normalize_reaction(reaction: &TmParams) -> TmParams {
+    let default = TmParams::default();
+
+    let finite_or = |value: f64, fallback: f64| {
+        if value.is_finite() && value >= 0.0 {
+            value
+        } else {
+            fallback
+        }
+    };
+
+    TmParams {
+        oligo_nm: finite_or(reaction.oligo_nm, default.oligo_nm).max(f64::MIN_POSITIVE),
+
+        mono_mm: finite_or(reaction.mono_mm, default.mono_mm),
+
+        mg_mm: finite_or(reaction.mg_mm, default.mg_mm),
+
+        dntp_mm: finite_or(reaction.dntp_mm, default.dntp_mm),
+    }
+}
+
+pub fn document_entry(index: usize) -> String {
+    SessionManifest::document_entry(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::model::primer::Primer;
+    use crate::model::{SeqKind, Strand};
+    fn sequence() -> Sequence {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = "Session test".to_owned();
+
+        sequence.description = "Documento de prueba".to_owned();
+
+        sequence.topology = Topology::Circular;
+
+        sequence.residues = "ATGAAACCCTAA".to_owned();
+
+        sequence.features.push(Feature {
+            name: "CDS".to_owned(),
+            kind: "CDS".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![0..9],
+            qualifiers: vec![("label".to_owned(), "CDS".to_owned())],
+        });
+
+        sequence
+    }
+
+    fn primer() -> Primer {
+        Primer {
+            name: "F".to_owned(),
+            sequence: "GGGGAATTCATGAAA".to_owned(),
+            tail_len: 9,
+            color: Some([120, 190, 80]),
+        }
+    }
+
+    fn document() -> Document {
+        let mut data = DocumentData::new(sequence());
+
+        data.primers.push(primer());
+
+        data.reaction.oligo_nm = 250.0;
+
+        Document::from_data(data)
+    }
+
+    fn stored() -> StoredDocument {
+        StoredDocument::from_document(&document())
+    }
+
+    #[test]
+    fn document_round_trip() {
+        let original = document();
+
+        let stored = StoredDocument::from_document(&original);
+
+        let json = stored.to_json().unwrap();
+
+        let restored = StoredDocument::from_json(&json).unwrap();
+
+        let reopened = restored.to_document().unwrap();
+
+        assert_eq!(
+            reopened.data.sequence.residues,
+            original.data.sequence.residues,
+        );
+
+        assert_eq!(
+            reopened.data.sequence.features,
+            original.data.sequence.features,
+        );
+
+        assert_eq!(reopened.data.primers, original.data.primers,);
+
+        assert_eq!(reopened.data.reaction, original.data.reaction,);
+
+        assert!(!reopened.is_dirty(),);
+    }
+
+    #[test]
+    fn storage_paths_round_trip() {
+        let mut original = document();
+
+        original.storage.source = Some(PathBuf::from("/tmp/source.gb"));
+
+        original.storage.save_path = Some(PathBuf::from("/tmp/project.grsx"));
+
+        original.storage.export_path = Some(PathBuf::from("/tmp/export.gb"));
+
+        let stored = StoredDocument::from_document(&original);
+
+        let json = stored.to_json().unwrap();
+
+        let restored = StoredDocument::from_json(&json).unwrap();
+
+        let reopened = restored.to_document().unwrap();
+
+        assert_eq!(
+            reopened.storage.source,
+            Some(PathBuf::from("/tmp/source.gb")),
+        );
+
+        assert_eq!(
+            reopened.storage.save_path,
+            Some(PathBuf::from("/tmp/project.grsx",)),
+        );
+
+        assert_eq!(
+            reopened.storage.export_path,
+            Some(PathBuf::from("/tmp/export.gb")),
+        );
+    }
+
+    #[test]
+    fn warnings_are_not_persisted() {
+        let mut original = document();
+
+        original
+            .data
+            .sequence
+            .warnings
+            .push("Aviso temporal".to_owned());
+
+        let stored = StoredDocument::from_document(&original);
+
+        let json = stored.to_json().unwrap();
+
+        assert!(!json.contains("Aviso temporal"),);
+
+        let restored = StoredDocument::from_json(&json).unwrap();
+
+        let reopened = restored.to_document().unwrap();
+
+        assert!(reopened.data.sequence.warnings.is_empty(),);
+    }
+
+    #[test]
+    fn invalid_feature_range_is_rejected() {
+        let mut stored = stored();
+
+        stored.data.sequence.features[0].ranges = vec![5..3];
+
+        assert!(stored.to_document().is_err(),);
+    }
+
+    #[test]
+    fn out_of_bounds_feature_is_rejected() {
+        let mut stored = stored();
+
+        stored.data.sequence.features[0].ranges = vec![0..100];
+
+        assert!(stored.to_document().is_err(),);
+    }
+
+    #[test]
+    fn non_ascii_sequence_is_rejected() {
+        let mut stored = stored();
+
+        stored.data.sequence.residues = "ATG€".to_owned();
+
+        assert!(stored.to_document().is_err(),);
+    }
+
+    #[test]
+    fn invalid_reaction_values_are_normalized() {
+        let mut stored = stored();
+
+        stored.data.reaction = TmParams {
+            oligo_nm: -1.0,
+            mono_mm: f64::NAN,
+            mg_mm: f64::INFINITY,
+            dntp_mm: -2.0,
+        };
+
+        let reopened = stored.to_document().unwrap();
+
+        let reaction = reopened.data.reaction;
+
+        assert!(reaction.oligo_nm > 0.0,);
+
+        assert!(reaction.mono_mm >= 0.0,);
+
+        assert!(reaction.mg_mm >= 0.0,);
+
+        assert!(reaction.dntp_mm >= 0.0,);
+
+        assert!(reaction.oligo_nm.is_finite(),);
+
+        assert!(reaction.mono_mm.is_finite(),);
+
+        assert!(reaction.mg_mm.is_finite(),);
+
+        assert!(reaction.dntp_mm.is_finite(),);
+    }
+
+    #[test]
+    fn valid_reaction_is_preserved() {
+        let mut stored = stored();
+
+        stored.data.reaction = TmParams {
+            oligo_nm: 250.0,
+            mono_mm: 75.0,
+            mg_mm: 2.0,
+            dntp_mm: 0.8,
+        };
+
+        let reopened = stored.to_document().unwrap();
+
+        assert_eq!(reopened.data.reaction.oligo_nm, 250.0,);
+
+        assert_eq!(reopened.data.reaction.mono_mm, 75.0,);
+
+        assert_eq!(reopened.data.reaction.mg_mm, 2.0,);
+
+        assert_eq!(reopened.data.reaction.dntp_mm, 0.8,);
+    }
+
+    #[test]
+    fn loaded_session_is_not_dirty() {
+        let stored = stored();
+
+        let reopened = stored.to_document().unwrap();
+
+        assert!(!reopened.is_dirty(),);
+    }
+}

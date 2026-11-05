@@ -1,0 +1,36 @@
+//! Gestión de sesiones `.grsx`.
+//!
+//! Una sesión es un archivo ZIP autocontenido.
+//! Guarda los datos propiedad del usuario, no las
+//! cachés de análisis ni los resultados derivados.
+
+mod container;
+mod grsx;
+mod load;
+mod manifest;
+mod save;
+
+#[cfg(test)]
+mod tests;
+
+pub use load::{LoadedSession, load_session};
+
+pub use save::{SessionSaveError, save_session};
+
+/// Versión del formato de sesión.
+pub const SESSION_FORMAT_VERSION: u32 = 1;
+
+/// Extensión canónica de las sesiones.
+pub const SESSION_EXTENSION: &str = "grsx";
+
+/// Nombre del manifiesto dentro del contenedor.
+pub const MANIFEST_ENTRY: &str = "manifest.json";
+
+/// Directorio interno de documentos.
+pub const DOCUMENTS_DIR: &str = "documents";
+
+/// Prefijo de los documentos individuales.
+pub const DOCUMENT_PREFIX: &str = "document-";
+
+/// Extensión de los documentos JSON.
+pub const DOCUMENT_EXTENSION: &str = "json";
