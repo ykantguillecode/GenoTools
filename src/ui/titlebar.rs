@@ -17,6 +17,7 @@ pub struct MenuState {
     pub tab: Option<DocTab>,
     pub tabs: Vec<String>,
     pub active: usize,
+    pub has_session_path: bool,
 }
 
 /// Devuelve true si se ha pedido cerrar la aplicación (botón rojo o File → Quit).
@@ -107,6 +108,9 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         if item(ui, "Save As…", "Ctrl+Shift+S", st.has_doc) {
             *action = HomeAction::SaveAs;
         }
+        if item(ui, "Save All", "", st.has_doc) {
+            *action = HomeAction::SaveAll;
+        }
         ui.separator();
 
         if item(ui, "Save Session", "Ctrl+Alt+S", st.has_doc) {
@@ -151,6 +155,26 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         ui.separator();
         if item(ui, "Find…", "Ctrl+F", st.has_doc) {
             *action = HomeAction::Find;
+        }
+        ui.separator();
+        if item(ui, "Duplicate Document", "", st.has_doc) {
+            *action = HomeAction::DuplicateDocument;
+        }
+        if item(ui, "Open Selection in New Tab", "", st.has_selection) {
+            *action = HomeAction::OpenSelection;
+        }
+        if item(ui, "Create Document from Selection", "", st.has_selection) {
+            *action = HomeAction::CreateFromSelection;
+        }
+        ui.separator();
+        if item(ui, "Create Versioned Copy", "", st.has_doc) {
+            *action = HomeAction::CreateVersionedCopy;
+        }
+        if item(ui, "Generate Report…", "", st.has_doc) {
+            *action = HomeAction::GenerateReport;
+        }
+        if item(ui, "Save Versioned Copy…", "", st.has_session_path) {
+            *action = HomeAction::SaveVersionedCopy;
         }
     });
 

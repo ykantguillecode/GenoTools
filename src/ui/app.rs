@@ -1,9 +1,10 @@
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::home::{self, HomeAction};
 use crate::model::{SeqKind, Sequence};
+use crate::report;
 use crate::seqview::{self, Document};
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
@@ -30,6 +31,12 @@ enum ExportOutcome {
     Failed,
 }
 
+struct SaveAllFailure {
+    name: String,
+    path: PathBuf,
+    reason: String,
+}
+
 impl Tab {
     pub fn title(&self) -> String {
         match self {
@@ -54,6 +61,7 @@ pub struct GeneRs {
     pub project_folder: Option<PathBuf>,
     pub recent_files: Vec<PathBuf>,
     pub recent_projects: Vec<PathBuf>,
+    pub recent_sessions: Vec<PathBuf>,
 
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -69,6 +77,7 @@ pub struct GeneRs {
 
     /// Copia de recuperación disponible al arrancar.
     pub recovery_available: Option<PathBuf>,
+    pending_export: Option<(PathBuf, String)>,
 
     /// Último autoguardado realizado.
     last_autosave: Option<Instant>,
@@ -84,6 +93,7 @@ impl Default for GeneRs {
             recent_files: load_list("recent_files.txt"),
 
             recent_projects: load_list("recent_projects.txt"),
+            recent_sessions: load_recent_sessions(),
 
             tabs: vec![Tab::Home],
 
@@ -97,6 +107,7 @@ impl Default for GeneRs {
             allow_close: false,
 
             recovery_available: recovery_path().filter(|path| path.exists()),
+            pending_export: None,
 
             last_autosave: None,
         }
@@ -139,6 +150,16 @@ impl GeneRs {
                 self.error = Some(format!("{}: {error}", home::file_name(&path),));
             }
         }
+    }
+
+    fn remember_session(&mut self, path: &PathBuf) {
+        if !path.exists() {
+            return;
+        }
+        self.recent_sessions.retain(|candidate| candidate != path);
+        self.recent_sessions.insert(0, path.clone());
+        self.recent_sessions.truncate(10);
+        save_list("recent_sessions.txt", &self.recent_sessions);
     }
 
     fn autosave_if_needed(&mut self) {
@@ -297,6 +318,7 @@ impl GeneRs {
                     "Sesión abierta: {} documento(s).",
                     self.tabs.len() - 1,
                 ));
+                self.remember_session(&path);
             }
 
             Err(error) => {
@@ -363,6 +385,7 @@ impl GeneRs {
 
         if documents.is_empty() {
             return Err(SessionSaveError::InvalidSession {
+                path: None,
                 message: "No hay documentos que guardar.".to_owned(),
             });
         }
@@ -384,6 +407,7 @@ impl GeneRs {
 
         let Some(mut path) = target else {
             return Err(SessionSaveError::InvalidSession {
+                path: None,
                 message: "Guardado cancelado.".to_owned(),
             });
         };
@@ -400,6 +424,7 @@ impl GeneRs {
         let document_refs: Vec<&Document> = self.session_documents();
 
         session::save_session(&path, &document_refs, active_index)?;
+        self.remember_session(&path);
 
         for document in self.tabs.iter_mut().filter_map(|tab| match tab {
             Tab::Sequence(document) => Some(document),
@@ -416,6 +441,292 @@ impl GeneRs {
         self.notice = Some(format!("Sesión guardada en {}.", path.display(),));
 
         Ok(())
+    }
+
+    fn save_all(&mut self) {
+        let dirty_indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| match tab {
+                Tab::Sequence(document) if document.is_dirty() => Some(index),
+                _ => None,
+            })
+            .collect();
+
+        if dirty_indices.is_empty() {
+            self.error = None;
+            self.notice = Some("Todos los documentos ya están guardados.".to_owned());
+            return;
+        }
+
+        let mut groups: Vec<(PathBuf, Vec<usize>)> = Vec::new();
+        let mut failures = Vec::new();
+        let mut saved_count = 0;
+
+        for index in dirty_indices {
+            let path = match self.tabs.get(index) {
+                Some(Tab::Sequence(document)) => document.storage.save_path.clone(),
+                _ => None,
+            };
+
+            let path = match path {
+                Some(path) => Some(path),
+                None => {
+                    let document = match self.tabs.get(index) {
+                        Some(Tab::Sequence(document)) => document,
+                        _ => continue,
+                    };
+
+                    self.session_dialog(Some(document))
+                }
+            };
+
+            let Some(mut path) = path else {
+                if let Some(Tab::Sequence(document)) = self.tabs.get(index) {
+                    failures.push(SaveAllFailure {
+                        name: document.data.sequence.name.clone(),
+                        path: PathBuf::from("(sin destino)"),
+                        reason: "guardado cancelado por el usuario".to_owned(),
+                    });
+                }
+                continue;
+            };
+
+            if path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| extension.eq_ignore_ascii_case("grsx"))
+                != Some(true)
+            {
+                path.set_extension("grsx");
+            }
+
+            if let Some((_, indices)) = groups.iter_mut().find(|(candidate, _)| *candidate == path)
+            {
+                indices.push(index);
+            } else {
+                groups.push((path, vec![index]));
+            }
+        }
+
+        for (path, indices) in groups {
+            let dirty_indices = indices;
+            let session_indices: Vec<usize> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, tab)| match tab {
+                    Tab::Sequence(document)
+                        if document.storage.save_path.as_ref() == Some(&path) =>
+                    {
+                        Some(index)
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            let all_indices = if session_indices.is_empty() {
+                dirty_indices.clone()
+            } else {
+                session_indices
+            };
+
+            let documents: Vec<&Document> = all_indices
+                .iter()
+                .filter_map(|&index| match self.tabs.get(index) {
+                    Some(Tab::Sequence(document)) => Some(document),
+                    _ => None,
+                })
+                .collect();
+            let active_document = all_indices.iter().position(|&index| index == self.active);
+
+            match session::save_session(&path, &documents, active_document) {
+                Ok(()) => {
+                    for index in dirty_indices {
+                        if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
+                            saved_count += 1;
+                            document.storage.save_path = Some(path.clone());
+                            document.mark_saved();
+                        }
+                    }
+                }
+                Err(error) => {
+                    for index in dirty_indices {
+                        if let Some(Tab::Sequence(document)) = self.tabs.get(index) {
+                            failures.push(SaveAllFailure {
+                                name: document.data.sequence.name.clone(),
+                                path: path.clone(),
+                                reason: error.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        self.error = None;
+        if failures.is_empty() {
+            self.notice =
+                Some("Todos los documentos modificados se guardaron correctamente.".to_owned());
+        } else {
+            let details = failures
+                .iter()
+                .map(|failure| {
+                    format!(
+                        "«{}» en {}: {}",
+                        failure.name,
+                        failure.path.display(),
+                        failure.reason
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if saved_count > 0 {
+                self.notice = Some(format!(
+                    "Guardado parcial. Fallaron {} documento(s):\n{}",
+                    failures.len(),
+                    details
+                ));
+            } else {
+                self.error = Some(format!("No se pudo guardar ningún documento:\n{}", details));
+                self.notice = None;
+            }
+        }
+    }
+
+    fn unique_document_name(&self, base: &str) -> String {
+        let candidate = |suffix: &str| format!("{base} ({suffix})");
+        let mut name = candidate("copy");
+        let mut number = 2;
+        while self.tabs.iter().any(
+            |tab| matches!(tab, Tab::Sequence(document) if document.data.sequence.name == name),
+        ) {
+            name = candidate(&format!("copy {number}"));
+            number += 1;
+        }
+        name
+    }
+
+    fn duplicate_active_document(&mut self) {
+        let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+            return;
+        };
+        let name = self.unique_document_name(&document.data.sequence.name);
+        let mut duplicate = document.duplicate();
+        duplicate.data.sequence.name = name;
+        self.tabs.push(Tab::Sequence(duplicate));
+        self.active = self.tabs.len() - 1;
+    }
+
+    fn create_selection_document(&mut self) {
+        let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+            return;
+        };
+        let name = self.unique_document_name(&format!("{} selection", document.data.sequence.name));
+        let Some(selection) = document.from_selection(name) else {
+            return;
+        };
+        self.tabs.push(Tab::Sequence(selection));
+        self.active = self.tabs.len() - 1;
+    }
+
+    fn create_versioned_copy(&mut self) {
+        let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+            return;
+        };
+        let base = document.data.sequence.name.clone();
+        let name = self.unique_versioned_name(&base);
+        let mut copy = document.duplicate();
+        copy.data.sequence.name = name;
+        self.tabs.push(Tab::Sequence(copy));
+        self.active = self.tabs.len() - 1;
+    }
+
+    fn unique_versioned_name(&self, base: &str) -> String {
+        for version in 1.. {
+            let candidate = format!("{base} v{version}");
+            if !self.tabs.iter().any(
+                |tab| matches!(tab, Tab::Sequence(document) if document.data.sequence.name == candidate),
+            ) {
+                return candidate;
+            }
+        }
+        format!("{base} v{}", usize::MAX)
+    }
+
+    fn generate_report(&mut self) {
+        let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+            return;
+        };
+        let default_name = format!("{}.md", document.data.sequence.name);
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Generar informe")
+            .set_file_name(default_name)
+            .add_filter("Markdown", &["md", "markdown"])
+            .save_file()
+        else {
+            return;
+        };
+        match report::write_path(&document.data, &path) {
+            Ok(destination) => {
+                self.error = None;
+                self.notice = Some(format!("Informe generado en {}.", destination.display()));
+            }
+            Err(error) => {
+                self.error = Some(format!(
+                    "No se pudo escribir el informe «{}»: {error}.",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    fn save_versioned_session(&mut self) {
+        let Some(source) = self.tabs.get(self.active).and_then(|tab| match tab {
+            Tab::Sequence(document) => document.storage.save_path.clone(),
+            _ => None,
+        }) else {
+            self.error = Some("La sesión activa no tiene una ruta de guardado válida.".to_owned());
+            return;
+        };
+        let default_path = next_versioned_path(&source);
+        let Some(selected) = rfd::FileDialog::new()
+            .set_title("Guardar copia versionada")
+            .set_file_name(
+                default_path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("session-v2.grsx"),
+            )
+            .add_filter("gene-rs session", &["grsx"])
+            .save_file()
+        else {
+            return;
+        };
+        let destination = next_versioned_path(&selected);
+        let mut copies = Vec::new();
+        for document in self.session_documents() {
+            let mut copy = Document::from_data(document.data.clone());
+            copy.storage.source = document.storage.source.clone();
+            copy.storage.export_path = document.storage.export_path.clone();
+            copy.storage.save_path = Some(destination.clone());
+            copy.apply_workspace(&document.workspace());
+            copies.push(copy);
+        }
+        let references = copies.iter().collect::<Vec<_>>();
+        match session::save_session(&destination, &references, self.active_session_index()) {
+            Ok(()) => {
+                self.error = None;
+                self.notice = Some(format!(
+                    "Copia versionada guardada en {}.",
+                    destination.display()
+                ));
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+            }
+        }
     }
 
     fn request_close(&mut self, index: usize) {
@@ -557,6 +868,7 @@ impl GeneRs {
             tabs: self.tabs.iter().map(Tab::title).collect(),
 
             active: self.active,
+            has_session_path: document.is_some_and(|doc| doc.storage.save_path.is_some()),
         }
     }
 
@@ -635,6 +947,15 @@ impl GeneRs {
             path.set_extension("gb");
         }
 
+        if let Some(warning) = Self::export_warning(self.tabs.get(self.active), &path) {
+            self.pending_export = Some((path, warning));
+            return ExportOutcome::Cancelled;
+        }
+
+        self.perform_export(path)
+    }
+
+    fn perform_export(&mut self, path: PathBuf) -> ExportOutcome {
         let result = {
             let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) else {
                 return ExportOutcome::Cancelled;
@@ -665,6 +986,95 @@ impl GeneRs {
                 ExportOutcome::Failed
             }
         }
+    }
+
+    fn export_warning_dialog(&mut self, ctx: &egui::Context) {
+        let Some((path, warning)) = self.pending_export.clone() else {
+            return;
+        };
+        let mut choice = None;
+        egui::Modal::new(egui::Id::NULL.with("export_warning")).show(ctx, |ui| {
+            ui.heading("Información que no se exportará");
+            ui.label(warning);
+            ui.horizontal(|ui| {
+                if ui.button("Continuar").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Cancelar").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if let Some(continue_export) = choice {
+            self.pending_export = None;
+            if continue_export {
+                self.perform_export(path);
+            }
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        let Some(file) = dropped.first() else {
+            return;
+        };
+        let path = file.path().to_path_buf();
+        if path.as_os_str().is_empty() {
+            self.error = Some("El archivo arrastrado no tiene una ruta válida.".to_owned());
+            return;
+        }
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "grsx" => self.open_session(path),
+            "fa" | "fasta" | "fna" | "faa" | "fas" | "gb" | "gbk" | "genbank" | "gbff" => {
+                self.open_sequence(path)
+            }
+            _ => {
+                self.error = Some(format!(
+                    "Tipo de archivo no compatible: {}.",
+                    home::file_name(&path)
+                ));
+            }
+        }
+        if dropped.len() > 1 {
+            self.notice = Some("Solo se abrió el primer archivo arrastrado.".to_owned());
+        }
+    }
+
+    fn export_warning(tab: Option<&Tab>, path: &Path) -> Option<String> {
+        let Some(Tab::Sequence(_)) = tab else {
+            return None;
+        };
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let format = if matches!(extension.as_str(), "fa" | "fasta" | "fna" | "faa" | "fas") {
+            "FASTA"
+        } else {
+            "GenBank"
+        };
+        let mut lost = vec![
+            "primers, sus colores y colas 5′".to_owned(),
+            "condiciones de PCR".to_owned(),
+            "estado de trabajo".to_owned(),
+            "procedencia completa del documento".to_owned(),
+        ];
+        let preserved = if format == "FASTA" {
+            lost.push("anotaciones".to_owned());
+            "la secuencia"
+        } else {
+            "la secuencia y las anotaciones compatibles"
+        };
+        Some(format!(
+            "Exportar a {format} conservará {preserved}, pero no conservará {}.\n\n¿Continuar?",
+            lost.join(", ")
+        ))
     }
 
     fn export_dialog(&self, document: &Document) -> Option<PathBuf> {
@@ -956,6 +1366,8 @@ impl eframe::App for GeneRs {
 
         let ctx = ui.ctx().clone();
 
+        self.handle_dropped_files(&ctx);
+        self.export_warning_dialog(&ctx);
         self.autosave_if_needed();
 
         self.recovery_dialog(&ctx);
@@ -992,6 +1404,15 @@ impl eframe::App for GeneRs {
                 self.open_project(path);
             }
 
+            HomeAction::OpenRecentSession(path) => {
+                self.open_session(path);
+            }
+
+            HomeAction::RemoveRecentSession(path) => {
+                self.recent_sessions.retain(|candidate| candidate != &path);
+                save_list("recent_sessions.txt", &self.recent_sessions);
+            }
+
             HomeAction::NewSequence => {
                 self.open_new_tab();
             }
@@ -1022,6 +1443,10 @@ impl eframe::App for GeneRs {
 
             HomeAction::SaveAs => {
                 self.export_active(true);
+            }
+
+            HomeAction::SaveAll => {
+                self.save_all();
             }
 
             HomeAction::Undo => {
@@ -1089,6 +1514,26 @@ impl eframe::App for GeneRs {
                     // El usuario canceló o no hay documentos.
                 }
             }
+
+            HomeAction::DuplicateDocument => {
+                self.duplicate_active_document();
+            }
+
+            HomeAction::CreateVersionedCopy => {
+                self.create_versioned_copy();
+            }
+
+            HomeAction::GenerateReport => {
+                self.generate_report();
+            }
+
+            HomeAction::SaveVersionedCopy => {
+                self.save_versioned_session();
+            }
+
+            HomeAction::OpenSelection | HomeAction::CreateFromSelection => {
+                self.create_selection_document();
+            }
         }
 
         window_frame.finish(ui);
@@ -1110,6 +1555,35 @@ fn load_list(name: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+fn load_recent_sessions() -> Vec<PathBuf> {
+    let mut sessions = load_list("recent_sessions.txt");
+    sessions.retain(|path| path.exists());
+    sessions.truncate(10);
+    sessions
+}
+
+fn next_versioned_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_owned();
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("session");
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("grsx");
+    for version in 2.. {
+        let candidate = parent.join(format!("{stem}-v{version}.{extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem}-v{}.{}", usize::MAX, extension))
+}
+
 fn save_list(name: &str, list: &[PathBuf]) {
     if let Some(path) = config_path(name) {
         let text: Vec<String> = list.iter().map(|path| path.display().to_string()).collect();
@@ -1129,5 +1603,32 @@ fn recovery_path() -> Option<PathBuf> {
 fn discard_recovery() {
     if let Some(path) = recovery_path() {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_versioned_path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn versioned_path_skips_existing_destinations() {
+        let directory = std::env::temp_dir().join(format!(
+            "gene-rs-version-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&directory).expect("temporary test directory");
+        let source = directory.join("session.grsx");
+        let version_two = directory.join("session-v2.grsx");
+        std::fs::write(&source, "source").expect("source session");
+        std::fs::write(&version_two, "version two").expect("versioned session");
+
+        let version_three = next_versioned_path(&source);
+
+        assert_eq!(version_three, directory.join("session-v3.grsx"));
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
     }
 }

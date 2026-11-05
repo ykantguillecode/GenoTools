@@ -300,6 +300,53 @@ impl Document {
         self.storage.export_path = Some(path);
     }
 
+    pub fn duplicate(&self) -> Self {
+        let mut duplicate = Self::from_data(self.data.clone());
+        duplicate.apply_workspace(&self.workspace());
+        duplicate
+    }
+
+    pub fn from_selection(&self, name: String) -> Option<Self> {
+        let (lo, hi) = self.view.selection()?;
+        let end = hi.checked_add(1)?;
+        let residues = self.data.sequence.residues.get(lo..end)?.to_owned();
+
+        let features = self
+            .data
+            .sequence
+            .features
+            .iter()
+            .filter_map(|feature| {
+                let ranges = feature
+                    .ranges
+                    .iter()
+                    .filter_map(|range| {
+                        let start = range.start.max(lo);
+                        let end = range.end.min(end);
+                        (start < end).then(|| (start - lo)..(end - lo))
+                    })
+                    .collect::<Vec<_>>();
+
+                (!ranges.is_empty()).then(|| Feature {
+                    ranges,
+                    ..feature.clone()
+                })
+            })
+            .collect();
+
+        let sequence = Sequence {
+            name,
+            description: self.data.sequence.description.clone(),
+            kind: self.data.sequence.kind,
+            topology: Topology::Linear,
+            residues,
+            features,
+            warnings: Vec::new(),
+        };
+
+        Some(Self::new(sequence))
+    }
+
     fn rebuild(&mut self) {
         self.derived.digest = analyse_digest(&self.data.sequence);
 
@@ -999,6 +1046,74 @@ mod tests {
         assert!(document.is_dirty());
 
         assert!(document.storage.save_path.is_none());
+    }
+
+    #[test]
+    fn duplicate_copies_data_without_storage_or_saved_state() {
+        let mut document = Document::new(sequence());
+        document.data.primers.push(Primer {
+            name: "P1".to_owned(),
+            sequence: "GGATGAAA".to_owned(),
+            tail_len: 2,
+            color: Some([10, 20, 30]),
+        });
+        document.mark_saved();
+        document.storage.save_path = Some(PathBuf::from("source.grsx"));
+        document.storage.export_path = Some(PathBuf::from("source.gb"));
+
+        let mut duplicate = document.duplicate();
+        assert!(duplicate.data.same_content(&document.data));
+        assert!(duplicate.storage.save_path.is_none());
+        assert!(duplicate.storage.export_path.is_none());
+        assert!(duplicate.is_dirty());
+
+        duplicate.data.sequence.residues.push('C');
+        assert_ne!(
+            duplicate.data.sequence.residues,
+            document.data.sequence.residues
+        );
+    }
+
+    #[test]
+    fn selection_document_clips_features_and_is_independent() {
+        let mut source = Document::new(sequence());
+        source.data.sequence.features = vec![
+            Feature {
+                name: "inside".into(),
+                kind: "misc".into(),
+                strand: Strand::Forward,
+                ranges: vec![2..6],
+                qualifiers: Vec::new(),
+            },
+            Feature {
+                name: "overlap".into(),
+                kind: "misc".into(),
+                strand: Strand::Forward,
+                ranges: vec![0..3],
+                qualifiers: Vec::new(),
+            },
+        ];
+        source.view.anchor = Some(1);
+        source.view.head = 5;
+
+        let mut selected = source
+            .from_selection("Selection".into())
+            .expect("valid selection");
+        assert_eq!(selected.data.sequence.residues, "TGAAA");
+        assert_eq!(selected.data.sequence.topology, Topology::Linear);
+        assert_eq!(selected.data.sequence.features[0].ranges, vec![1..5]);
+        assert_eq!(selected.data.sequence.features[1].ranges, vec![0..2]);
+        assert!(selected.data.primers.is_empty());
+        assert!(selected.is_dirty());
+
+        selected.data.sequence.residues.replace_range(0..1, "C");
+        assert_eq!(source.data.sequence.residues, "ATGAAACCCTAA");
+    }
+
+    #[test]
+    fn selection_without_selection_creates_nothing() {
+        let document = Document::new(sequence());
+        assert!(document.from_selection("Selection".into()).is_none());
     }
 
     #[test]

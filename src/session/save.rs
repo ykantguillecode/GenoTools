@@ -27,6 +27,7 @@ pub enum SessionSaveError {
     },
 
     InvalidSession {
+        path: Option<PathBuf>,
         message: String,
     },
 }
@@ -50,8 +51,16 @@ impl std::fmt::Display for SessionSaveError {
                 )
             }
 
-            Self::InvalidSession { message } => {
-                write!(formatter, "{message}",)
+            Self::InvalidSession { path, message } => {
+                if let Some(path) = path {
+                    write!(
+                        formatter,
+                        "No se pudo guardar «{}»: {message}.",
+                        path.display(),
+                    )
+                } else {
+                    write!(formatter, "{message}.")
+                }
             }
         }
     }
@@ -78,6 +87,7 @@ pub fn save_session(
 
     if documents.is_empty() {
         return Err(SessionSaveError::InvalidSession {
+            path: Some(path),
             message: "No hay documentos que guardar.".to_owned(),
         });
     }
@@ -85,6 +95,7 @@ pub fn save_session(
     if let Some(active) = active_document {
         if active >= documents.len() {
             return Err(SessionSaveError::InvalidSession {
+                path: Some(path),
                 message: format!("El documento activo {active} no existe.",),
             });
         }
@@ -108,7 +119,23 @@ pub fn save_session(
         Err(error) => {
             let _ = std::fs::remove_file(&temporary);
 
-            Err(error)
+            Err(error.with_destination(path))
+        }
+    }
+}
+
+impl SessionSaveError {
+    fn with_destination(self, destination: PathBuf) -> Self {
+        match self {
+            Self::Io { source, .. } => Self::Io {
+                path: destination,
+                source,
+            },
+            Self::Serialization { source, .. } => Self::Serialization {
+                path: destination,
+                source,
+            },
+            error => error,
         }
     }
 }
@@ -153,7 +180,10 @@ fn write_session(
 
     manifest
         .validate()
-        .map_err(|message| SessionSaveError::InvalidSession { message })?;
+        .map_err(|message| SessionSaveError::InvalidSession {
+            path: Some(temporary.to_path_buf()),
+            message,
+        })?;
 
     let manifest_json = manifest
         .to_json()
@@ -224,10 +254,6 @@ fn temporary_path(destination: &Path) -> Result<PathBuf, SessionSaveError> {
 }
 
 fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
-    if destination.exists() {
-        std::fs::remove_file(destination)?;
-    }
-
     std::fs::rename(temporary, destination)
 }
 
@@ -384,6 +410,34 @@ mod tests {
 
         assert!(!path.exists(),);
 
+        let _ = std::fs::remove_dir(directory);
+    }
+
+    #[test]
+    fn failed_replacement_preserves_destination_and_cleans_temporary() {
+        let directory =
+            std::env::temp_dir().join(format!("gene-rs-atomic-save-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("existing.grsx");
+        std::fs::create_dir(&path).unwrap();
+
+        let error = save_session(&path, &[&document("Invalid")], Some(0)).unwrap_err();
+        let message = error.to_string();
+
+        assert!(message.contains(&path.display().to_string()));
+        assert!(message.contains("directorio") || message.contains("directory"));
+        assert!(path.is_dir());
+
+        let temporary_prefix = format!(".{}.", path.file_name().unwrap().to_string_lossy());
+        let leftovers: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with(&temporary_prefix))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        let _ = std::fs::remove_dir(&path);
         let _ = std::fs::remove_dir(directory);
     }
 

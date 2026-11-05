@@ -3,7 +3,7 @@
 //! No guarda DocumentData ni sesiones.
 //! La entrada debe ser la secuencia original,
 //! no la representación visual con predicciones.
-//! 
+//!
 //! //! Exportación de secuencias a FASTA y GenBank.
 //!
 //! Una exportación no es un guardado de sesión:
@@ -42,7 +42,30 @@ pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
         }
     };
 
-    std::fs::write(path, text)
+    write_atomically(path, text.as_bytes())
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let directory = parent.unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("export");
+    let temporary = directory.join(format!(".{name}.gene-rs-export.tmp"));
+
+    let result = (|| {
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(&temporary, path)
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+
+    result
 }
 
 pub fn to_fasta(sequence: &Sequence) -> String {
