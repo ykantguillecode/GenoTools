@@ -7,11 +7,10 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-
 use crate::analysis::tm::TmParams;
 use crate::model::{DocumentData, Feature, Sequence, Topology};
-use crate::seqview::Document;
+use crate::seqview::{Document, WorkspaceState};
+use serde::{Deserialize, Serialize};
 
 use super::manifest::SessionManifest;
 
@@ -21,6 +20,9 @@ pub struct StoredDocument {
     pub data: DocumentData,
 
     pub storage: StoredStorage,
+
+    #[serde(default)]
+    pub workspace: Option<WorkspaceState>,
 }
 
 /// Metadatos de procedencia del documento.
@@ -52,6 +54,8 @@ impl StoredDocument {
 
                 export_path: document.storage.export_path.clone(),
             },
+
+            workspace: Some(document.workspace()),
         }
     }
 
@@ -59,6 +63,10 @@ impl StoredDocument {
         let data = self.validated_data()?;
 
         let mut document = Document::from_data(data);
+
+        if let Some(workspace) = &self.workspace {
+            document.apply_workspace(workspace);
+        }
 
         document.storage.source = self.storage.source.clone();
 
@@ -421,5 +429,46 @@ mod tests {
         let reopened = stored.to_document().unwrap();
 
         assert!(!reopened.is_dirty(),);
+    }
+
+    #[test]
+    fn workspace_round_trip() {
+        let mut original = document();
+
+        original.view.zoom = 2.5;
+
+        original.view.view_start = 12.0;
+
+        original.view.selected = vec![0, 2];
+
+        original.view.enzyme_query = "ECO".to_owned();
+
+        original.view.show_all_enzymes = true;
+
+        original.view.layers.orfs = true;
+
+        original.view.orf_min_aa = 50;
+
+        let stored = StoredDocument::from_document(&original);
+
+        let json = stored.to_json().unwrap();
+
+        let restored = StoredDocument::from_json(&json).unwrap();
+
+        let reopened = restored.to_document().unwrap();
+
+        assert_eq!(reopened.view.zoom, 2.5,);
+
+        assert_eq!(reopened.view.view_start, 12.0,);
+
+        assert_eq!(reopened.view.selected, vec![0, 2],);
+
+        assert_eq!(reopened.view.enzyme_query, "ECO",);
+
+        assert!(reopened.view.show_all_enzymes,);
+
+        assert!(reopened.view.layers.orfs,);
+
+        assert_eq!(reopened.view.orf_min_aa, 50,);
     }
 }

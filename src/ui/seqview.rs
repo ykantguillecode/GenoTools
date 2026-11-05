@@ -1,9 +1,9 @@
+use eframe::egui::{self, Align2, FontId, Sense, Stroke, vec2};
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use eframe::egui::{self, Align2, FontId, Sense, Stroke, vec2};
 
 pub use crate::analysis::codons::{protein_kda, translation_of};
 pub use crate::analysis::iupac::complement;
@@ -361,6 +361,81 @@ impl Document {
         }
     }
 
+    /// Captura el estado de trabajo restaurable.
+    pub fn workspace(&self) -> WorkspaceState {
+        WorkspaceState {
+            zoom: self.view.zoom,
+
+            view_start: self.view.view_start,
+
+            selected: self.view.selected.clone(),
+
+            enzyme_query: self.view.enzyme_query.clone(),
+
+            show_all_enzymes: self.view.show_all_enzymes,
+
+            show_uncut: self.view.show_uncut,
+
+            annotations: self.view.layers.annotations,
+
+            orfs: self.view.layers.orfs,
+
+            restriction: self.view.layers.restriction,
+
+            hide_unlikely: self.view.layers.hide_unlikely,
+
+            orf_min_aa: self.view.orf_min_aa,
+
+            code_idx: self.view.code_idx,
+
+            alt_starts: self.view.alt_starts,
+
+            show_truncated: self.view.show_truncated,
+        }
+    }
+
+    /// Restaura el estado de trabajo.
+    ///
+    /// Los valores se acotan para que una sesión
+    /// manipulada no pueda dejar la vista en un
+    /// estado inválido.
+    pub fn apply_workspace(&mut self, workspace: &WorkspaceState) {
+        self.view.zoom = workspace.zoom.max(1.0);
+
+        self.view.view_start = workspace.view_start.max(0.0);
+
+        self.view.selected = workspace
+            .selected
+            .iter()
+            .copied()
+            .filter(|&index| index < ENZYMES.len())
+            .collect();
+
+        self.view.enzyme_query = workspace.enzyme_query.clone();
+
+        self.view.show_all_enzymes = workspace.show_all_enzymes;
+
+        self.view.show_uncut = workspace.show_uncut;
+
+        self.view.layers.annotations = workspace.annotations;
+
+        self.view.layers.orfs = workspace.orfs;
+
+        self.view.layers.restriction = workspace.restriction;
+
+        self.view.layers.hide_unlikely = workspace.hide_unlikely;
+
+        self.view.orf_min_aa = workspace.orf_min_aa.max(1);
+
+        self.view.code_idx = workspace.code_idx.min(CODES.len() - 1);
+
+        self.view.alt_starts = workspace.alt_starts;
+
+        self.view.show_truncated = workspace.show_truncated;
+
+        self.rebuild();
+    }
+
     fn select_after(&mut self, range: Range<usize>) {
         self.view.scroll_to = Some(range.start);
 
@@ -569,6 +644,56 @@ impl SeqViewState {
         self.layers.restriction
             && (self.filter.accepts(count, specific_len) || self.selected.contains(&enzyme))
     }
+}
+
+/// Estado de trabajo restaurable de un documento.
+///
+/// No forma parte de los datos científicos del documento:
+/// solo conserva preferencias y vista para reabrir la sesión
+/// aproximadamente donde se dejó.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WorkspaceState {
+    #[serde(default)]
+    pub zoom: f32,
+
+    #[serde(default)]
+    pub view_start: f32,
+
+    #[serde(default)]
+    pub selected: Vec<usize>,
+
+    #[serde(default)]
+    pub enzyme_query: String,
+
+    #[serde(default)]
+    pub show_all_enzymes: bool,
+
+    #[serde(default)]
+    pub show_uncut: bool,
+
+    #[serde(default)]
+    pub annotations: bool,
+
+    #[serde(default)]
+    pub orfs: bool,
+
+    #[serde(default)]
+    pub restriction: bool,
+
+    #[serde(default)]
+    pub hide_unlikely: bool,
+
+    #[serde(default)]
+    pub orf_min_aa: usize,
+
+    #[serde(default)]
+    pub code_idx: usize,
+
+    #[serde(default)]
+    pub alt_starts: bool,
+
+    #[serde(default)]
+    pub show_truncated: bool,
 }
 
 // ---------- Reconstrucción de análisis ----------

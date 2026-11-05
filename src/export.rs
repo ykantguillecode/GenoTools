@@ -3,6 +3,14 @@
 //! No guarda DocumentData ni sesiones.
 //! La entrada debe ser la secuencia original,
 //! no la representación visual con predicciones.
+//! 
+//! //! Exportación de secuencias a FASTA y GenBank.
+//!
+//! Una exportación no es un guardado de sesión:
+//! - No debe marcar el documento como guardado.
+//! - No debe establecer `DocumentStorage::save_path`.
+//! - Debe actualizar `DocumentStorage::export_path`.
+//! - Debe avisar cuando no pueda conservar primers, PCR o estado de trabajo.
 
 use std::io;
 use std::path::Path;

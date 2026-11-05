@@ -1,6 +1,6 @@
-use std::path::PathBuf;
-
 use eframe::egui;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::home::{self, HomeAction};
 use crate::model::{SeqKind, Sequence};
@@ -19,6 +19,7 @@ pub enum Tab {
 enum Choice {
     Export,
     SaveSession,
+    Recover,
     Discard,
     Cancel,
 }
@@ -65,7 +66,15 @@ pub struct GeneRs {
     pub pending_close: Option<usize>,
     pub quit_pending: bool,
     pub allow_close: bool,
+
+    /// Copia de recuperación disponible al arrancar.
+    pub recovery_available: Option<PathBuf>,
+
+    /// Último autoguardado realizado.
+    last_autosave: Option<Instant>,
 }
+
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(120);
 
 impl Default for GeneRs {
     fn default() -> Self {
@@ -86,6 +95,10 @@ impl Default for GeneRs {
             pending_close: None,
             quit_pending: false,
             allow_close: false,
+
+            recovery_available: recovery_path().filter(|path| path.exists()),
+
+            last_autosave: None,
         }
     }
 }
@@ -125,6 +138,132 @@ impl GeneRs {
             Err(error) => {
                 self.error = Some(format!("{}: {error}", home::file_name(&path),));
             }
+        }
+    }
+
+    fn autosave_if_needed(&mut self) {
+        if !self.has_unsaved() {
+            self.last_autosave = None;
+
+            return;
+        }
+
+        let due = self
+            .last_autosave
+            .map_or(true, |started| started.elapsed() >= AUTOSAVE_INTERVAL);
+
+        if !due {
+            return;
+        }
+
+        let Some(path) = recovery_path() else {
+            return;
+        };
+
+        let documents: Vec<&Document> = self.session_documents();
+
+        if documents.is_empty() {
+            return;
+        }
+
+        let active_index = self.active_session_index();
+
+        match session::save_session(&path, &documents, active_index) {
+            Ok(()) => {
+                self.last_autosave = Some(Instant::now());
+            }
+
+            Err(_) => {
+                // No interrumpimos el trabajo por un
+                // fallo transitorio de autoguardado.
+            }
+        }
+    }
+
+    fn recovery_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.recovery_available.clone() else {
+            return;
+        };
+
+        let mut choice = None;
+
+        let modal = egui::Modal::new(egui::Id::NULL.with("recovery_modal")).show(ctx, |ui| {
+            ui.set_width(440.0);
+
+            ui.heading("Recuperación disponible");
+
+            ui.add_space(4.0);
+
+            ui.label(
+                "Se ha encontrado una copia de recuperación \
+             con cambios recientes.",
+            );
+
+            ui.add_space(10.0);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Recuperar copia").clicked() {
+                    choice = Some(Choice::Recover);
+                }
+
+                if ui.button("Descartar copia").clicked() {
+                    choice = Some(Choice::Discard);
+                }
+
+                if ui.button("Decidir más tarde").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+
+        match choice {
+            Some(Choice::Recover) => {
+                match session::load_session(&path) {
+                    Ok(LoadedSession {
+                        documents,
+                        active_document,
+                        ..
+                    }) => {
+                        self.tabs.retain(|tab| matches!(tab, Tab::Home));
+
+                        for document in documents {
+                            self.tabs.push(Tab::Sequence(document));
+                        }
+
+                        self.active = active_document.map(|index| index + 1).unwrap_or(1);
+
+                        self.notice = Some("Copia de recuperación restaurada.".to_owned());
+                    }
+
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+                    }
+                }
+
+                self.recovery_available = None;
+            }
+
+            Some(Choice::Discard) => {
+                discard_recovery();
+
+                self.recovery_available = None;
+            }
+
+            Some(Choice::Cancel) => {
+                self.recovery_available = None;
+            }
+
+            Some(Choice::Export) | Some(Choice::SaveSession) => {
+                // Estas opciones no se ofrecen en el diálogo
+                // de recuperación; se mantienen para que el
+                // patrón sea exhaustivo.
+            }
+
+            None => {}
         }
     }
 
@@ -388,6 +527,10 @@ impl GeneRs {
                         self.pending_close = None;
                     }
                 }
+            }
+
+            Some(Choice::Recover) => {
+                // La recuperación solo se ofrece al arrancar.
             }
 
             None => {}
@@ -688,6 +831,10 @@ impl GeneRs {
                 self.quit_pending = false;
             }
 
+            Some(Choice::Recover) => {
+                // La recuperación solo se ofrece al arrancar.
+            }
+
             None => {}
         }
     }
@@ -808,6 +955,10 @@ impl eframe::App for GeneRs {
         }
 
         let ctx = ui.ctx().clone();
+
+        self.autosave_if_needed();
+
+        self.recovery_dialog(&ctx);
 
         self.unsaved_dialog(&ctx);
         self.quit_dialog(&ctx);
@@ -964,5 +1115,19 @@ fn save_list(name: &str, list: &[PathBuf]) {
         let text: Vec<String> = list.iter().map(|path| path.display().to_string()).collect();
 
         let _ = std::fs::write(path, text.join("\n"));
+    }
+}
+
+fn recovery_path() -> Option<PathBuf> {
+    let directory = dirs::config_dir()?.join("gene-rs");
+
+    std::fs::create_dir_all(&directory).ok()?;
+
+    Some(directory.join("recovery.grsx"))
+}
+
+fn discard_recovery() {
+    if let Some(path) = recovery_path() {
+        let _ = std::fs::remove_file(path);
     }
 }
