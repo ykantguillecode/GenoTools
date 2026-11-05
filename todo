@@ -231,6 +231,19 @@ Al extraer una selección, habrá que decidir explícitamente qué hacer con las
 
 Crear un documento con anotaciones y primers personalizados, guardarlo, cerrar Gene.rs y recuperarlo sin perder información.
 
+
+### Extra:
+
+Proyectos y sesiones recientes: abrir .grsx desde el panel lateral y mantener una lista de sesiones recientes.
+
+Importación masiva: arrastrar archivos FASTA/GenBank a la ventana para crear documentos.
+
+Exportación de informes: generar un resumen de primers, condiciones de PCR y restricción.
+
+Copias de seguridad versionadas: conservar varias recuperaciones en lugar de una única recovery.grsx.
+
+Pruebas de integración de interfaz: automatizar el recorrido abrir → editar → guardar → reabrir.
+
 ***
 
 ## Fase 2. Parser de archivos `.dna`
