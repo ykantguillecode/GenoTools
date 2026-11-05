@@ -43,11 +43,7 @@ impl PrimersState {
 
     fn begin_edit(&mut self, index: usize, code_idx: usize) {
         if let Some(primer) = self.items.get(index) {
-            self.editor = Some(PrimerEditor::new(
-                primer.clone(),
-                Some(index),
-                code_idx,
-            ));
+            self.editor = Some(PrimerEditor::new(primer.clone(), Some(index), code_idx));
         }
     }
 
@@ -71,13 +67,13 @@ impl PrimersState {
 }
 
 /// Se llama una vez por fotograma desde seqview, no desde la página Primers.
-pub fn show_editor(ctx: &egui::Context, view: &mut SeqViewState) {
+pub fn show_editor(ctx: &egui::Context, seq: &Sequence, view: &mut SeqViewState) {
     let state = &mut view.primers;
     let Some(mut editor) = state.editor.take() else {
         return;
     };
 
-    match editor.show(ctx, &state.items, &view.reaction) {
+    match editor.show(ctx, &state.items, seq, &view.reaction) {
         Some(EditorResult::Cancel) => {}
         Some(EditorResult::Save { index, primer }) => {
             match index {
@@ -176,12 +172,7 @@ fn reaction_conditions(ui: &mut egui::Ui, r: &mut TmParams) {
     });
 }
 
-fn primer_list(
-    ui: &mut egui::Ui,
-    seq: &Sequence,
-    view: &mut SeqViewState,
-    reaction: &TmParams,
-) {
+fn primer_list(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, reaction: &TmParams) {
     ui.label(format!("Primers ({})", view.primers.items.len()));
 
     if view.primers.items.is_empty() {
@@ -236,10 +227,7 @@ fn primer_list(
                         ui.monospace(binding);
                         ui.label(format!("{} nt", binding.len()));
 
-                        let gc = binding
-                            .bytes()
-                            .filter(|b| matches!(b, b'G' | b'C'))
-                            .count();
+                        let gc = binding.bytes().filter(|b| matches!(b, b'G' | b'C')).count();
 
                         let percent = if binding.is_empty() {
                             0.0
@@ -263,19 +251,17 @@ fn primer_list(
                         let response = ui
                             .add_enabled(
                                 !sites.is_empty(),
-                                egui::Button::new(sites.len().to_string())
-                                    .frame(false),
+                                egui::Button::new(sites.len().to_string()).frame(false),
                             )
                             .on_hover_ui(|ui| {
                                 ui.label("Clic para ir al primer sitio.");
 
                                 for site in &sites {
-                                    let arrow =
-                                        if site.direction == Strand::Forward {
-                                            "→"
-                                        } else {
-                                            "←"
-                                        };
+                                    let arrow = if site.direction == Strand::Forward {
+                                        "→"
+                                    } else {
+                                        "←"
+                                    };
 
                                     let wrap = if site.wraps_origin(seq.len()) {
                                         " · cruza el origen"
@@ -295,10 +281,7 @@ fn primer_list(
 
                         if response.clicked() {
                             if let Some(site) = sites.first() {
-                                jump = Some((
-                                    site.start,
-                                    site.last_base(seq.len()),
-                                ));
+                                jump = Some((site.start, site.last_base(seq.len())));
                             }
                         }
 

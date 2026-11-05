@@ -280,7 +280,11 @@ fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), String> {
     if ranges.is_empty() {
         return Err("localización vacía".into());
     }
-    let strand = if reverse { Strand::Reverse } else { Strand::Forward };
+    let strand = if reverse {
+        Strand::Reverse
+    } else {
+        Strand::Forward
+    };
     Ok((ranges, strand))
 }
 

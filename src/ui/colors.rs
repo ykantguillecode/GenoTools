@@ -42,7 +42,11 @@ fn orf_color(f: &Feature) -> Color32 {
         .and_then(|v| v.trim().parse::<i32>().ok())
         .unwrap_or(1);
     let k = (frame.unsigned_abs() as usize).clamp(1, 3) - 1;
-    let (r, g, b) = if f.strand == Strand::Reverse { REV[k] } else { FWD[k] };
+    let (r, g, b) = if f.strand == Strand::Reverse {
+        REV[k]
+    } else {
+        FWD[k]
+    };
     let c = Color32::from_rgb(r, g, b);
     if f.qualifier("orf_verdict") == Some("unlikely") {
         c.gamma_multiply(0.55)
@@ -53,5 +57,9 @@ fn orf_color(f: &Feature) -> Color32 {
 
 /// Color de un feature en cualquier vista: los ORFs usan hebra, marco y veredicto.
 pub fn display_color(f: &Feature) -> Color32 {
-    if is_orf_kind(&f.kind) { orf_color(f) } else { feature_color(&f.kind) }
+    if is_orf_kind(&f.kind) {
+        orf_color(f)
+    } else {
+        feature_color(&f.kind)
+    }
 }

@@ -47,7 +47,10 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, origin: Pos2) {
                         (Mode::Enzyme, "Enzyme"),
                         (Mode::Feature, "Feature"),
                     ] {
-                        if ui.selectable_value(&mut doc.search.mode, m, label).changed() {
+                        if ui
+                            .selectable_value(&mut doc.search.mode, m, label)
+                            .changed()
+                        {
                             changed = true;
                         }
                     }

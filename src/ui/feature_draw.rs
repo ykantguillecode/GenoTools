@@ -18,7 +18,9 @@ pub fn draw_codon_letters(
     font: &FontId,
     cw: f32,
 ) {
-    let Some(prot) = translation_of(f) else { return };
+    let Some(prot) = translation_of(f) else {
+        return;
+    };
     let ink = Color32::from_black_alpha(230);
     for (pos, k) in codon_marks(f, lo, hi, codon_skip(f)) {
         let cx = cx_of(pos);
@@ -33,12 +35,20 @@ pub fn draw_codon_letters(
                 );
             }
             None if k == prot.len() => {
-                let r = Rect::from_center_size(
-                    Pos2::new(cx, ym),
-                    vec2(cw * 0.9, half_h * 2.0 - 2.0),
+                let r =
+                    Rect::from_center_size(Pos2::new(cx, ym), vec2(cw * 0.9, half_h * 2.0 - 2.0));
+                p.rect_filled(
+                    r,
+                    egui::CornerRadius::same(2),
+                    Color32::from_rgb(214, 56, 50),
                 );
-                p.rect_filled(r, egui::CornerRadius::same(2), Color32::from_rgb(214, 56, 50));
-                p.text(r.center(), Align2::CENTER_CENTER, "*", font.clone(), Color32::WHITE);
+                p.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    "*",
+                    font.clone(),
+                    Color32::WHITE,
+                );
             }
             None => {}
         }
@@ -58,9 +68,17 @@ pub fn feature_tip(f: &Feature) -> String {
         s.push_str(&format!(" · frame {fr}"));
     }
     if let Some(p) = translation_of(f) {
-        s.push_str(&format!("\n{} amino acids = {:.1} kDa", p.len(), protein_kda(p)));
+        s.push_str(&format!(
+            "\n{} amino acids = {:.1} kDa",
+            p.len(),
+            protein_kda(p)
+        ));
     }
-    for (key, label) in [("start_signal", "Start"), ("chance_e", "Chance E"), ("orf_verdict", "Verdict")] {
+    for (key, label) in [
+        ("start_signal", "Start"),
+        ("chance_e", "Chance E"),
+        ("orf_verdict", "Verdict"),
+    ] {
         if let Some(v) = f.qualifier(key) {
             s.push_str(&format!("\n{label}: {v}"));
         }

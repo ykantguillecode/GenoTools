@@ -6,7 +6,11 @@ use crate::model::Sequence;
 use crate::ui::seqview::SeqViewState;
 
 pub enum EditCmd {
-    Replace { start: usize, end: usize, text: String },
+    Replace {
+        start: usize,
+        end: usize,
+        text: String,
+    },
     Undo,
     Redo,
 }
@@ -76,27 +80,47 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
         if let Some((a, b)) = target {
             if a < b {
                 ui.ctx().copy_text(seq.residues[a..b].to_owned());
-                return Some(EditCmd::Replace { start: a, end: b, text: String::new() });
+                return Some(EditCmd::Replace {
+                    start: a,
+                    end: b,
+                    text: String::new(),
+                });
             }
         }
     }
     if !k.text.is_empty() {
         if let Some((a, b)) = target {
-            return Some(EditCmd::Replace { start: a, end: b, text: k.text });
+            return Some(EditCmd::Replace {
+                start: a,
+                end: b,
+                text: k.text,
+            });
         }
     }
     if k.back || k.del {
         if sel.is_some() {
             if let Some((a, b)) = target {
-                return Some(EditCmd::Replace { start: a, end: b, text: String::new() });
+                return Some(EditCmd::Replace {
+                    start: a,
+                    end: b,
+                    text: String::new(),
+                });
             }
         } else if let Some(c) = view.caret {
             let c = c.min(len);
             if k.back && c > 0 {
-                return Some(EditCmd::Replace { start: c - 1, end: c, text: String::new() });
+                return Some(EditCmd::Replace {
+                    start: c - 1,
+                    end: c,
+                    text: String::new(),
+                });
             }
             if k.del && c < len {
-                return Some(EditCmd::Replace { start: c, end: c + 1, text: String::new() });
+                return Some(EditCmd::Replace {
+                    start: c,
+                    end: c + 1,
+                    text: String::new(),
+                });
             }
         }
     }

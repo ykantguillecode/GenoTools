@@ -1,34 +1,33 @@
 use eframe::egui::{self, Align2, FontId, Sense, Stroke, vec2};
-use std::time::{Duration, Instant};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-
+pub use crate::analysis::codons::{is_orf_kind, protein_kda, translation_of};
 pub use crate::analysis::iupac::complement;
-pub use crate::analysis::codons::{is_orf_kind, protein_kda, translation_of,};
-pub use crate::ui::doc_tabs::DocTab;
 pub use crate::analysis::layout::HIDDEN;
 pub use crate::ui::colors::display_color;
+pub use crate::ui::doc_tabs::DocTab;
 pub use crate::ui::feature_draw::{draw_codon_letters, feature_tip};
 
-use crate::ui::primers_page;
-use crate::ui::status_bar;
-use crate::analysis::tm::{TmParams};
-use crate::ui::sequence_page;
-use crate::ui::edit_input::{EditCmd};
-use crate::ui::{display_panel, doc_tabs, search_bar};
-use crate::analysis::layout::{compute_lanes, LaneFilter};
-use crate::model::{Feature, SeqKind, Sequence, Topology};
-use crate::orf::{self, OrfOptions};
-use crate::restriction::{Digest, ENZYMES};
-use crate::model::edit::{self, History};
-use crate::search::{Marks, SearchState};
+use crate::analysis::gel::{Agarose, Ladder};
+use crate::analysis::layout::{LaneFilter, compute_lanes};
+use crate::analysis::tm::TmParams;
+use crate::feature_menu::{self, FeatureUi};
 use crate::genetic_code::CODES;
 use crate::mapview;
-use crate::feature_menu::{self, FeatureUi};
-use crate::analysis::gel::{Agarose, Ladder};
+use crate::model::edit::{self, History};
+use crate::model::{Feature, SeqKind, Sequence, Topology};
+use crate::orf::{self, OrfOptions};
+use crate::orf_score::{self, Organism};
+use crate::restriction::{Digest, ENZYMES};
+use crate::search::{Marks, SearchState};
 use crate::ui::digest_ui;
-use crate::orf_score::{Organism, self};
+use crate::ui::edit_input::EditCmd;
+use crate::ui::primers_page;
+use crate::ui::sequence_page;
+use crate::ui::status_bar;
+use crate::ui::{display_panel, doc_tabs, search_bar};
 
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
 pub(crate) const AUTO_DIGEST_LIMIT: usize = 1_000_000;
@@ -98,7 +97,12 @@ pub(crate) struct Layers {
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { annotations: true, orfs: false, restriction: true, hide_unlikely: false }
+        Self {
+            annotations: true,
+            orfs: false,
+            restriction: true,
+            hide_unlikely: false,
+        }
     }
 }
 
@@ -168,7 +172,9 @@ impl Document {
 
     /// Tras un cambio: lo barato ahora; lo caro cuando se deje de teclear.
     fn schedule_analysis(&mut self) {
-        let Document { seq, view, pending, .. } = self;
+        let Document {
+            seq, view, pending, ..
+        } = self;
         view.digest = empty_digest();
         relayout(seq, view);
         *pending = Some(Instant::now());
@@ -355,14 +361,19 @@ impl SeqViewState {
     /// ¿Se dibuja este sitio de restricción? Respeta la capa, el filtro y los enzimas elegidos.
     pub(crate) fn site_visible(&self, enzyme: usize, specific_len: usize) -> bool {
         self.layers.restriction
-            && (self.filter.accepts(self.digest.counts[enzyme], specific_len)
+            && (self
+                .filter
+                .accepts(self.digest.counts[enzyme], specific_len)
                 || self.selected.contains(&enzyme))
     }
 }
 
 /// Digestión vacía pero válida (con el contador por enzima a cero).
 fn empty_digest() -> Digest {
-    Digest { sites: Vec::new(), counts: vec![0; ENZYMES.len()] }
+    Digest {
+        sites: Vec::new(),
+        counts: vec![0; ENZYMES.len()],
+    }
 }
 
 pub(crate) fn relayout(seq: &Sequence, view: &mut SeqViewState) {
@@ -418,8 +429,18 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
     let mut cmd = None;
     let origin;
     {
-        let Document { seq, view, search, pending, .. } = doc;
-        let marks = if pending.is_some() { Marks::empty() } else { search.marks() };
+        let Document {
+            seq,
+            view,
+            search,
+            pending,
+            ..
+        } = doc;
+        let marks = if pending.is_some() {
+            Marks::empty()
+        } else {
+            search.marks()
+        };
         display_panel::header(ui, seq, view);
         status_bar::show(ui, seq, view);
         // El selector flotante se ancla aquí, donde empieza el visor.
@@ -433,7 +454,7 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
                     mapview::show(ui, seq, view, &marks);
                 }
             }
-            DocTab::Sequence => cmd = sequence_page::show(ui, seq, view, &marks),            
+            DocTab::Sequence => cmd = sequence_page::show(ui, seq, view, &marks),
             DocTab::Enzymes => digest_ui::enzymes_page(ui, seq, view),
             DocTab::Digest => digest_ui::digest_page(ui, seq, view),
             DocTab::Primers => primers_page::show(ui, seq, view),
@@ -448,7 +469,7 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document) {
         doc_tabs::selector(ui, origin, &mut view.tab);
 
         // Ventana compartida: puede abrirse desde cualquier pestaña.
-        primers_page::show_editor(ui.ctx(), view);
+        primers_page::show_editor(ui.ctx(), seq, view);
     }
 
     search_bar::show(ui, doc, origin);

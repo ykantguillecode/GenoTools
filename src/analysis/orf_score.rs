@@ -55,8 +55,10 @@ impl OrfScore {
             _ => format!("{} n/a", self.signal),
         };
         f.qualifiers.push(("start_signal".to_owned(), start));
-        f.qualifiers.push(("chance_e".to_owned(), format!("{:.1e}", self.chance_e)));
-        f.qualifiers.push(("orf_verdict".to_owned(), self.verdict.label().to_owned()));
+        f.qualifiers
+            .push(("chance_e".to_owned(), format!("{:.1e}", self.chance_e)));
+        f.qualifiers
+            .push(("orf_verdict".to_owned(), self.verdict.label().to_owned()));
     }
 }
 
@@ -79,7 +81,10 @@ impl Composition {
             }
         }
         let t = c.iter().sum::<usize>().max(1) as f64;
-        Self { freq: c.map(|x| x as f64 / t), n: seq.len() }
+        Self {
+            freq: c.map(|x| x as f64 / t),
+            n: seq.len(),
+        }
     }
 }
 
@@ -129,12 +134,17 @@ fn oriented_context(seq: &Sequence, orf: &Orf) -> (Vec<u8>, Vec<u8>) {
     let circular = seq.topology == Topology::Circular;
     let (a, step): (isize, isize) = match orf.strand {
         Strand::Forward => (orf.ranges[0].start as isize, 1),
-        Strand::Reverse => (((orf.ranges.last().map_or(0, |r| r.end) + n - 1) % n) as isize, -1),
+        Strand::Reverse => (
+            ((orf.ranges.last().map_or(0, |r| r.end) + n - 1) % n) as isize,
+            -1,
+        ),
     };
-    let base = |i: isize| {
-        base_at(res, i, circular).map(|b| if step == 1 { b } else { comp_base(b) })
-    };
-    let up: Vec<u8> = (1..=UP as isize).rev().filter_map(|k| base(a - step * k)).collect();
+    let base =
+        |i: isize| base_at(res, i, circular).map(|b| if step == 1 { b } else { comp_base(b) });
+    let up: Vec<u8> = (1..=UP as isize)
+        .rev()
+        .filter_map(|k| base(a - step * k))
+        .collect();
     let mut down = Vec::new();
     for k in 0..6 {
         match base(a + step * k) {
@@ -165,7 +175,10 @@ fn sd_score(up: &[u8]) -> f32 {
             3 | 11 | 12 => 0.5,
             _ => continue,
         };
-        let matched: f32 = (0..6).filter(|&k| up[w + k] == SD[k]).map(|k| SD_W[k]).sum();
+        let matched: f32 = (0..6)
+            .filter(|&k| up[w + k] == SD[k])
+            .map(|k| SD_W[k])
+            .sum();
         best = best.max(matched / max * factor);
     }
     best
@@ -242,7 +255,13 @@ pub fn score(
     };
 
     let e = chance_e(comp, orf.aa, code);
-    let len_pts = if e < 1e-3 { 2 } else if e < 0.05 { 1 } else { 0 };
+    let len_pts = if e < 1e-3 {
+        2
+    } else if e < 0.05 {
+        1
+    } else {
+        0
+    };
     let start_pts = match strength {
         Some("strong") => 2,
         Some("moderate") | Some("adequate") => 1,
@@ -254,7 +273,13 @@ pub fn score(
         2 => Verdict::Possible,
         _ => Verdict::Unlikely,
     };
-    OrfScore { signal, strength, start_score, chance_e: e, verdict }
+    OrfScore {
+        signal,
+        strength,
+        start_score,
+        chance_e: e,
+        verdict,
+    }
 }
 
 #[cfg(test)]
@@ -278,7 +303,10 @@ mod tests {
 
     #[test]
     fn longer_orfs_are_less_likely_by_chance() {
-        let comp = Composition { freq: [0.25; 4], n: 6000 };
+        let comp = Composition {
+            freq: [0.25; 4],
+            n: 6000,
+        };
         let code = &crate::genetic_code::CODES[0];
         assert!(chance_e(&comp, 300, code) < chance_e(&comp, 100, code));
         assert!(chance_e(&comp, 300, code) < 1e-3);

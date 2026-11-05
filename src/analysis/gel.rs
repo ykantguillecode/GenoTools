@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::analysis::digest::{fragments, Fragment};
-use crate::analysis::restriction::{Site, ENZYMES};
+use crate::analysis::digest::{Fragment, fragments};
+use crate::analysis::restriction::{ENZYMES, Site};
 use crate::model::{Sequence, Topology};
 
 // ---------- Ladders ----------
@@ -44,9 +44,9 @@ impl Ladder {
     pub fn bands(self) -> &'static [usize] {
         match self {
             Ladder::OneKb => &[10000, 8000, 6000, 5000, 4000, 3000, 2000, 1500, 1000, 500],
-            Ladder::HundredBp => {
-                &[1517, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100]
-            }
+            Ladder::HundredBp => &[
+                1517, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100,
+            ],
             Ladder::LambdaHindIII => &[23130, 9416, 6557, 4361, 2322, 2027, 564, 125],
             Ladder::GeneRuler1kb => &[
                 10000, 8000, 6000, 5000, 4000, 3500, 3000, 2500, 2000, 1500, 1000, 750, 500, 250,
@@ -134,7 +134,11 @@ pub fn make_lane(label: String, n: usize, circular: bool, mut cuts: Vec<usize>) 
     }
     let mut frags = fragments(n, circular, &cuts);
     frags.sort_by(|a, b| b.len.cmp(&a.len).then(a.start.cmp(&b.start)));
-    Lane { label, cuts: cuts.len(), frags }
+    Lane {
+        label,
+        cuts: cuts.len(),
+        frags,
+    }
 }
 
 /// Un carril por enzima elegido (digestión simple) y, con 2 o más, uno combinado.

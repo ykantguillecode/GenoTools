@@ -35,7 +35,11 @@ pub fn codon_marks(f: &Feature, bs: usize, be: usize, skip: usize) -> Vec<(usize
     for r in &f.ranges {
         for pos in r.start.max(bs)..r.end.min(be) {
             let j = off + pos - r.start;
-            let i = if f.strand == Strand::Reverse { total - 1 - j } else { j };
+            let i = if f.strand == Strand::Reverse {
+                total - 1 - j
+            } else {
+                j
+            };
             if i >= skip && (i - skip) % 3 == 1 {
                 out.push((pos, (i - skip) / 3));
             }
@@ -50,11 +54,25 @@ pub fn protein_kda(p: &str) -> f32 {
     let da: f32 = p
         .chars()
         .map(|c| match c {
-            'A' => 71.079, 'R' => 156.188, 'N' => 114.104, 'D' => 115.089,
-            'C' => 103.139, 'E' => 129.116, 'Q' => 128.131, 'G' => 57.052,
-            'H' => 137.141, 'I' | 'L' => 113.159, 'K' => 128.174, 'M' => 131.193,
-            'F' => 147.177, 'P' => 97.117, 'S' => 87.078, 'T' => 101.105,
-            'W' => 186.213, 'Y' => 163.176, 'V' => 99.133,
+            'A' => 71.079,
+            'R' => 156.188,
+            'N' => 114.104,
+            'D' => 115.089,
+            'C' => 103.139,
+            'E' => 129.116,
+            'Q' => 128.131,
+            'G' => 57.052,
+            'H' => 137.141,
+            'I' | 'L' => 113.159,
+            'K' => 128.174,
+            'M' => 131.193,
+            'F' => 147.177,
+            'P' => 97.117,
+            'S' => 87.078,
+            'T' => 101.105,
+            'W' => 186.213,
+            'Y' => 163.176,
+            'V' => 99.133,
             _ => 0.0,
         })
         .sum::<f32>()

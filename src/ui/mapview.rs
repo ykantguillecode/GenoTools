@@ -1,16 +1,18 @@
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, vec2};
-use std::f32::consts::{FRAC_PI_2, TAU};
-use crate::model::{SeqKind, Sequence, Strand, Topology};
-use crate::search::Marks;
-use crate::restriction::ENZYMES;
-use crate::seqview::{display_color, draw_codon_letters, feature_tip, SeqViewState, HIDDEN};
 use crate::feature_menu::selection_feature;
+use crate::model::{SeqKind, Sequence, Strand, Topology};
+use crate::restriction::ENZYMES;
+use crate::search::Marks;
+use crate::seqview::{HIDDEN, SeqViewState, display_color, draw_codon_letters, feature_tip};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, vec2,
+};
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 const BAND_W: f32 = 14.0;
 const BAND_GAP: f32 = 3.0;
 const MAX_LABELS: usize = 120;
 const MIN_SPAN_BP: f32 = 30.0; // máximo zoom: unas 30 bases en pantalla
-const SEQ_ROW: f32 = 18.0;      // alto de cada hebra
+const SEQ_ROW: f32 = 18.0; // alto de cada hebra
 const MIN_PX_PER_BASE: f32 = 9.0; // zoom mínimo para mostrar letras
 
 /// Punto de entrada: elige el mapa circular o el lineal según la topología.
@@ -46,7 +48,13 @@ fn base_color(b: u8) -> Color32 {
 
 fn comp_byte(b: u8, rna: bool) -> u8 {
     match b {
-        b'A' => if rna { b'U' } else { b'T' },
+        b'A' => {
+            if rna {
+                b'U'
+            } else {
+                b'T'
+            }
+        }
         b'T' | b'U' => b'A',
         b'C' => b'G',
         b'G' => b'C',
@@ -122,7 +130,11 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
         }
     };
     let shifts_all = [-n_f, 0.0, n_f];
-    let shifts: &[f32] = if circular { &shifts_all } else { &shifts_all[1..2] };
+    let shifts: &[f32] = if circular {
+        &shifts_all
+    } else {
+        &shifts_all[1..2]
+    };
 
     let y_bar = rect.center().y - 20.0;
     let show_bases = seq.kind != SeqKind::Protein && w / span >= MIN_PX_PER_BASE;
@@ -180,7 +192,10 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
     // Columna vertebral: con tapas en lineales, continua en circulares.
     if circular {
         p.line_segment(
-            [Pos2::new(rect.left(), y_bar), Pos2::new(rect.right(), y_bar)],
+            [
+                Pos2::new(rect.left(), y_bar),
+                Pos2::new(rect.right(), y_bar),
+            ],
             Stroke::new(3.0, text_color),
         );
     } else {
@@ -202,8 +217,17 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
     while (t as f32) <= vs + span && (circular || t <= n) {
         let x = xr(t as f32);
         let shown = if circular { t % n } else { t };
-        p.line_segment([Pos2::new(x, y_bar), Pos2::new(x, y_bar + 6.0)], Stroke::new(1.0, text_color));
-        p.text(Pos2::new(x, y_bar + 8.0), Align2::CENTER_TOP, shown.to_string(), small.clone(), weak);
+        p.line_segment(
+            [Pos2::new(x, y_bar), Pos2::new(x, y_bar + 6.0)],
+            Stroke::new(1.0, text_color),
+        );
+        p.text(
+            Pos2::new(x, y_bar + 8.0),
+            Align2::CENTER_TOP,
+            shown.to_string(),
+            small.clone(),
+            weak,
+        );
         t += step;
     }
 
@@ -264,7 +288,11 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
             let raw = res[idx];
             let b = raw.to_ascii_uppercase();
             let c = comp_byte(b, rna);
-            let c_shown = if raw.is_ascii_lowercase() { c.to_ascii_lowercase() } else { c };
+            let c_shown = if raw.is_ascii_lowercase() {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            };
             let cx = (xr(u as f32) + xr((u + 1) as f32)) / 2.0;
             p.text(
                 Pos2::new(cx, seq_top + SEQ_ROW / 2.0),
@@ -284,10 +312,34 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
 
         let tiny = FontId::proportional(10.0);
         let (rx, ly) = (left + w + 6.0, left - 6.0);
-        p.text(Pos2::new(ly, seq_top + SEQ_ROW / 2.0), Align2::RIGHT_CENTER, "5'", tiny.clone(), weak);
-        p.text(Pos2::new(rx, seq_top + SEQ_ROW / 2.0), Align2::LEFT_CENTER, "3'", tiny.clone(), weak);
-        p.text(Pos2::new(ly, bot_y + SEQ_ROW / 2.0), Align2::RIGHT_CENTER, "3'", tiny.clone(), weak);
-        p.text(Pos2::new(rx, bot_y + SEQ_ROW / 2.0), Align2::LEFT_CENTER, "5'", tiny, weak);
+        p.text(
+            Pos2::new(ly, seq_top + SEQ_ROW / 2.0),
+            Align2::RIGHT_CENTER,
+            "5'",
+            tiny.clone(),
+            weak,
+        );
+        p.text(
+            Pos2::new(rx, seq_top + SEQ_ROW / 2.0),
+            Align2::LEFT_CENTER,
+            "3'",
+            tiny.clone(),
+            weak,
+        );
+        p.text(
+            Pos2::new(ly, bot_y + SEQ_ROW / 2.0),
+            Align2::RIGHT_CENTER,
+            "3'",
+            tiny.clone(),
+            weak,
+        );
+        p.text(
+            Pos2::new(rx, bot_y + SEQ_ROW / 2.0),
+            Align2::LEFT_CENTER,
+            "5'",
+            tiny,
+            weak,
+        );
 
         let cut = Stroke::new(1.5, Color32::from_rgb(235, 80, 80));
         for s in &view.digest.sites {
@@ -332,10 +384,18 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
 
                 let pts = match f.strand {
                     Strand::Forward if g.end == f.end() => vec![
-                        q(x0, y0), q(x1 - tip, y0), q(x1, ym), q(x1 - tip, y1), q(x0, y1),
+                        q(x0, y0),
+                        q(x1 - tip, y0),
+                        q(x1, ym),
+                        q(x1 - tip, y1),
+                        q(x0, y1),
                     ],
                     Strand::Reverse if g.start == f.start() => vec![
-                        q(x0 + tip, y0), q(x1, y0), q(x1, y1), q(x0 + tip, y1), q(x0, ym),
+                        q(x0 + tip, y0),
+                        q(x1, y0),
+                        q(x1, y1),
+                        q(x0 + tip, y1),
+                        q(x0, ym),
                     ],
                     _ => vec![q(x0, y0), q(x1, y0), q(x1, y1), q(x0, y1)],
                 };
@@ -343,7 +403,10 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
 
                 let vx0 = x0.max(rect.left());
                 let vx1 = x1.min(rect.right());
-                let label_w = p.layout_no_wrap(f.name.clone(), small.clone(), Color32::BLACK).size().x;
+                let label_w = p
+                    .layout_no_wrap(f.name.clone(), small.clone(), Color32::BLACK)
+                    .size()
+                    .x;
                 if label_w + 6.0 < (vx1 - vx0) - tip {
                     p.text(
                         Pos2::new(vx0 + 3.0, ym),
@@ -355,7 +418,7 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
                 }
             }
         }
-                // Aminoácidos sobre la barra cuando cada codón es lo bastante ancho.
+        // Aminoácidos sobre la barra cuando cada codón es lo bastante ancho.
         if 3.0 * w / span >= 14.0 {
             for &sh in shifts {
                 let hi_f = vs + span - sh;
@@ -365,7 +428,17 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
                 let lo = (vs - sh).max(0.0) as usize;
                 let hi = (hi_f.ceil() as usize + 1).min(n);
                 let cx_of = |pos: usize| xr(pos as f32 + sh + 0.5);
-                draw_codon_letters(&p, f, lo, hi, &cx_of, (y0 + y1) / 2.0, BAND_W / 2.0, &small, w / span);
+                draw_codon_letters(
+                    &p,
+                    f,
+                    lo,
+                    hi,
+                    &cx_of,
+                    (y0 + y1) / 2.0,
+                    BAND_W / 2.0,
+                    &small,
+                    w / span,
+                );
             }
         }
     }
@@ -399,7 +472,11 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
             if x < rect.left() || x > rect.right() {
                 continue;
             }
-            items.push(Item { x, text: format!("{} ({})", e.name, pos), site: si });
+            items.push(Item {
+                x,
+                text: format!("{} ({})", e.name, pos),
+                site: si,
+            });
             if items.len() >= MAX_LABELS {
                 break 'sites;
             }
@@ -408,7 +485,8 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
     items.sort_by(|a, b| b.x.total_cmp(&a.x));
 
     let row_h = 18.0;
-    let max_rows = (((y_bar - 30.0 - rect.top() - 10.0) / row_h).floor() as isize).clamp(1, 14) as usize;
+    let max_rows =
+        (((y_bar - 30.0 - rect.top() - 10.0) / row_h).floor() as isize).clamp(1, 14) as usize;
     let mut placed: Vec<Placed> = Vec::new();
 
     for it in &items {
@@ -417,7 +495,9 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
             Stroke::new(1.5, accent),
         );
 
-        let size = p.layout_no_wrap(it.text.clone(), font.clone(), text_color).size();
+        let size = p
+            .layout_no_wrap(it.text.clone(), font.clone(), text_color)
+            .size();
         let wl = size.x + 6.0;
         let (a, b) = if it.x + 2.0 + wl <= rect.right() - 4.0 {
             (it.x + 2.0, it.x + 2.0 + wl)
@@ -440,7 +520,15 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
             })
         };
         if let Some(row) = (0..max_rows).find(|&r| fits(r)) {
-            placed.push(Placed { x: it.x, a, b, row, text: it.text.clone(), site: it.site, size });
+            placed.push(Placed {
+                x: it.x,
+                a,
+                b,
+                row,
+                text: it.text.clone(),
+                site: it.site,
+                size,
+            });
         }
     }
 
@@ -459,13 +547,27 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
         let selected = sel == Some((site.start, (site.start + site.len - 1).min(n - 1)));
 
         let color = if selected {
-            p.rect_filled(r_text.expand2(vec2(4.0, 1.0)), egui::CornerRadius::same(4), accent);
+            p.rect_filled(
+                r_text.expand2(vec2(4.0, 1.0)),
+                egui::CornerRadius::same(4),
+                accent,
+            );
             Color32::WHITE
         } else {
-            p.rect_filled(r_text.expand2(vec2(3.0, 1.0)), egui::CornerRadius::same(3), panel_bg);
+            p.rect_filled(
+                r_text.expand2(vec2(3.0, 1.0)),
+                egui::CornerRadius::same(3),
+                panel_bg,
+            );
             accent
         };
-        p.text(Pos2::new(q.a + 3.0, y), Align2::LEFT_CENTER, &q.text, font.clone(), color);
+        p.text(
+            Pos2::new(q.a + 3.0, y),
+            Align2::LEFT_CENTER,
+            &q.text,
+            font.clone(),
+            color,
+        );
         label_rects.push((r_text, q.site));
     }
 
@@ -490,7 +592,11 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
         p.rect_filled(track, 3.0, weak.gamma_multiply(0.25));
         let tw = (w * span / n_f).max(14.0);
         let tx = (left + w * vs / n_f).min(left + w - tw);
-        p.rect_filled(Rect::from_min_size(Pos2::new(tx, track.top()), vec2(tw, 6.0)), 3.0, weak);
+        p.rect_filled(
+            Rect::from_min_size(Pos2::new(tx, track.top()), vec2(tw, 6.0)),
+            3.0,
+            weak,
+        );
 
         let tr = ui.interact(
             track.expand2(vec2(0.0, 5.0)),
@@ -515,10 +621,13 @@ fn show_linear(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, marks
         } else if resp.dragged_by(egui::PointerButton::Primary) {
             view.head = base;
         } else if resp.clicked() {
-            let from_label = label_rects.iter().find(|(r, _)| r.contains(pp)).map(|(_, si)| {
-                let s = &view.digest.sites[*si];
-                (s.start, (s.start + s.len - 1).min(n - 1))
-            });
+            let from_label = label_rects
+                .iter()
+                .find(|(r, _)| r.contains(pp))
+                .map(|(_, si)| {
+                    let s = &view.digest.sites[*si];
+                    (s.start, (s.start + s.len - 1).min(n - 1))
+                });
             let from_feature = seq
                 .features
                 .iter()
@@ -602,7 +711,11 @@ fn pos_of(c: Pos2, p: Pos2, len: usize) -> usize {
 
 /// Ángulo del texto para que siga la tangente sin quedar boca abajo.
 fn tangent(theta: f32) -> f32 {
-    if theta.sin() <= 0.0 { theta + FRAC_PI_2 } else { theta - FRAC_PI_2 }
+    if theta.sin() <= 0.0 {
+        theta + FRAC_PI_2
+    } else {
+        theta - FRAC_PI_2
+    }
 }
 
 fn rotated_text(p: &Painter, center: Pos2, text: &str, font: FontId, color: Color32, angle: f32) {
@@ -636,7 +749,7 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
     let p = ui.painter_at(rect);
 
     let center = rect.center();
-        if resp.hovered() {
+    if resp.hovered() {
         let f = ui.input(|i| (i.smooth_scroll_delta.y * 0.004).exp() * i.zoom_delta());
         if f > 1.001 {
             let base = ui
@@ -666,7 +779,10 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
     }
     let hit_bg = Color32::from_rgba_unmultiplied(255, 200, 0, 90);
     for (s, e) in marks.overlapping(0, n).take(3000) {
-        p.add(Shape::line(arc(center, r, ang(s, n), ang(e, n)), Stroke::new(10.0, hit_bg)));
+        p.add(Shape::line(
+            arc(center, r, ang(s, n), ang(e, n)),
+            Stroke::new(10.0, hit_bg),
+        ));
     }
 
     p.circle_stroke(center, r, Stroke::new(2.5, text_color));
@@ -675,9 +791,19 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
     while t < n {
         let th = ang(t, n);
         let len = if t == 0 { 10.0 } else { 5.0 };
-        p.line_segment([pt(center, r, th), pt(center, r + len, th)], Stroke::new(1.5, text_color));
+        p.line_segment(
+            [pt(center, r, th), pt(center, r + len, th)],
+            Stroke::new(1.5, text_color),
+        );
         if t > 0 {
-            rotated_text(&p, pt(center, r + 17.0, th), &t.to_string(), small.clone(), weak, tangent(th));
+            rotated_text(
+                &p,
+                pt(center, r + 17.0, th),
+                &t.to_string(),
+                small.clone(),
+                weak,
+                tangent(th),
+            );
         }
         t += step;
     }
@@ -705,7 +831,10 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
                 (a0, a1)
             };
 
-            p.add(Shape::line(arc(center, rm, b0, b1), Stroke::new(BAND_W, color)));
+            p.add(Shape::line(
+                arc(center, rm, b0, b1),
+                Stroke::new(BAND_W, color),
+            ));
 
             let head = |base: f32, tip_a: f32| {
                 Shape::convex_polygon(
@@ -783,7 +912,9 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
 
     let font = FontId::proportional(13.0);
     for side in [true, false] {
-        let mut idx: Vec<usize> = (0..labels.len()).filter(|&i| labels[i].right == side).collect();
+        let mut idx: Vec<usize> = (0..labels.len())
+            .filter(|&i| labels[i].right == side)
+            .collect();
         idx.sort_by(|&a, &b| labels[a].y.total_cmp(&labels[b].y));
         let mut ys: Vec<f32> = idx.iter().map(|&i| labels[i].y).collect();
         spread(&mut ys, 17.0, rect.top() + 12.0, rect.bottom() - 12.0);
@@ -795,7 +926,9 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
             let site = &view.digest.sites[l.site];
             let selected = sel == Some((site.start, (site.start + site.len - 1).min(n - 1)));
 
-            let size = p.layout_no_wrap(l.text.clone(), font.clone(), text_color).size();
+            let size = p
+                .layout_no_wrap(l.text.clone(), font.clone(), text_color)
+                .size();
             let origin = Pos2::new(
                 if side { x_label } else { x_label - size.x },
                 l.y - size.y / 2.0,
@@ -809,14 +942,22 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
             ));
 
             let color = if selected {
-                p.rect_filled(r_text.expand2(vec2(4.0, 1.0)), egui::CornerRadius::same(4), accent);
+                p.rect_filled(
+                    r_text.expand2(vec2(4.0, 1.0)),
+                    egui::CornerRadius::same(4),
+                    accent,
+                );
                 Color32::WHITE
             } else {
                 accent
             };
             p.text(
                 Pos2::new(x_label, l.y),
-                if side { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER },
+                if side {
+                    Align2::LEFT_CENTER
+                } else {
+                    Align2::RIGHT_CENTER
+                },
                 &l.text,
                 font.clone(),
                 color,
@@ -860,7 +1001,7 @@ fn show_circular(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState, mar
             }
         }
     }
-        if let Some(pp) = resp.hover_pos() {
+    if let Some(pp) = resp.hover_pos() {
         let base = pos_of(center, pp, n);
         let d = (pp - center).length();
         let hovered = seq.features.iter().enumerate().find(|(i, f)| {

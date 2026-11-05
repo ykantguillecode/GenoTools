@@ -21,15 +21,27 @@ pub fn fragments(seq_len: usize, circular: bool, cuts: &[usize]) -> Vec<Fragment
         c.sort_unstable();
         c.dedup();
         if c.is_empty() {
-            return vec![Fragment { start: 0, end: seq_len, len: seq_len }];
+            return vec![Fragment {
+                start: 0,
+                end: seq_len,
+                len: seq_len,
+            }];
         }
         let n = c.len();
         (0..n)
             .map(|i| {
                 let cur = c[i];
                 let next = c[(i + 1) % n];
-                let len = if next > cur { next - cur } else { next + seq_len - cur };
-                Fragment { start: cur, end: next, len }
+                let len = if next > cur {
+                    next - cur
+                } else {
+                    next + seq_len - cur
+                };
+                Fragment {
+                    start: cur,
+                    end: next,
+                    len,
+                }
             })
             .collect()
     } else {
@@ -47,7 +59,11 @@ pub fn fragments(seq_len: usize, circular: bool, cuts: &[usize]) -> Vec<Fragment
         bounds.push(seq_len);
         bounds
             .windows(2)
-            .map(|w| Fragment { start: w[0], end: w[1], len: w[1] - w[0] })
+            .map(|w| Fragment {
+                start: w[0],
+                end: w[1],
+                len: w[1] - w[0],
+            })
             .collect()
     }
 }
@@ -65,7 +81,10 @@ mod tests {
         assert_eq!(lens(&fragments(100, false, &[30, 70])), vec![30, 40, 30]);
         assert_eq!(lens(&fragments(100, false, &[])), vec![100]);
         assert_eq!(lens(&fragments(100, false, &[0, 100])), vec![100]);
-        assert_eq!(lens(&fragments(100, false, &[70, 30, 30])), vec![30, 40, 30]);
+        assert_eq!(
+            lens(&fragments(100, false, &[70, 30, 30])),
+            vec![30, 40, 30]
+        );
     }
 
     #[test]

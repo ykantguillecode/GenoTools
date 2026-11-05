@@ -1,6 +1,6 @@
 //! Envío de búsquedas al NCBI BLAST (Common URL API) y apertura de los resultados.
 
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 const URL: &str = "https://blast.ncbi.nlm.nih.gov/Blast.cgi";
@@ -54,7 +54,9 @@ pub fn submit(kind: BlastKind, label: &str, query: &str) -> BlastJob {
 }
 
 fn put(kind: BlastKind, fasta: &str) -> Result<Submitted, String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(30))
+        .build();
     let mut form: Vec<(&str, &str)> = vec![
         ("CMD", "Put"),
         ("PROGRAM", kind.program()),
@@ -75,7 +77,9 @@ fn put(kind: BlastKind, fasta: &str) -> Result<Submitted, String> {
         .map_err(|e| format!("respuesta ilegible: {e}"))?;
 
     let rid = field(&body, "RID").ok_or("el NCBI no devolvió un RID")?;
-    let rtoe = field(&body, "RTOE").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let rtoe = field(&body, "RTOE")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     Ok(Submitted { rid, rtoe })
 }
 

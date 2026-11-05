@@ -12,6 +12,7 @@ rfd = "0.17.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 ureq = "2"
 open = "5.4.5"
+serde = { version = "1.0.229", features = ["derive"] }
 
 [profile.dev.package."*"]
 opt-level = 2

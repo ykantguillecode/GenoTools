@@ -10,43 +10,111 @@ const MAX_SITE: usize = 32;
 /// Notación NEB: "G^AATTC" (palindrómica, corte en hebra superior)
 /// o "GGATG(9/13)" (Tipo IIS: cortes a 9 y 13 nt tras el sitio).
 const TABLE: &[(&str, &str)] = &[
-    ("EcoRI", "G^AATTC"), ("BamHI", "G^GATCC"), ("HindIII", "A^AGCTT"),
-    ("XbaI", "T^CTAGA"), ("SalI", "G^TCGAC"), ("PstI", "CTGCA^G"),
-    ("SphI", "GCATG^C"), ("KpnI", "GGTAC^C"), ("SacI", "GAGCT^C"),
-    ("SmaI", "CCC^GGG"), ("XmaI", "C^CCGGG"), ("NotI", "GC^GGCCGC"),
-    ("XhoI", "C^TCGAG"), ("NcoI", "C^CATGG"), ("NdeI", "CA^TATG"),
-    ("NheI", "G^CTAGC"), ("SpeI", "A^CTAGT"), ("EcoRV", "GAT^ATC"),
-    ("ClaI", "AT^CGAT"), ("BglII", "A^GATCT"), ("ApaI", "GGGCC^C"),
-    ("AscI", "GG^CGCGCC"), ("PacI", "TTAAT^TAA"), ("SwaI", "ATTT^AAAT"),
-    ("PmeI", "GTTT^AAAC"), ("SbfI", "CCTGCA^GG"), ("AvrII", "C^CTAGG"),
-    ("MluI", "A^CGCGT"), ("BsrGI", "T^GTACA"), ("BspEI", "T^CCGGA"),
-    ("AgeI", "A^CCGGT"), ("NaeI", "GCC^GGC"), ("NarI", "GG^CGCC"),
-    ("KasI", "G^GCGCC"), ("BstBI", "TT^CGAA"), ("HpaI", "GTT^AAC"),
-    ("StuI", "AGG^CCT"), ("ScaI", "AGT^ACT"), ("PvuI", "CGAT^CG"),
-    ("PvuII", "CAG^CTG"), ("SnaBI", "TAC^GTA"), ("NruI", "TCG^CGA"),
-    ("EagI", "C^GGCCG"), ("BsiWI", "C^GTACG"), ("AflII", "C^TTAAG"),
-    ("DraI", "TTT^AAA"), ("BspHI", "T^CATGA"), ("AatII", "GACGT^C"),
-    ("ApaLI", "G^TGCAC"), ("BclI", "T^GATCA"), ("PspOMI", "G^GGCCC"),
-    ("SacII", "CCGC^GG"), ("RsrII", "CG^GWCCG"), ("SgrAI", "CR^CCGGYG"),
-    ("BsrFI", "R^CCGGY"), ("BsaAI", "YAC^GTR"), ("HincII", "GTY^RAC"),
-    ("AccI", "GT^MKAC"), ("AvaI", "C^YCGRG"), ("BanI", "G^GYRCC"),
-    ("BanII", "GRGCY^C"), ("HaeII", "RGCGC^Y"), ("BsaHI", "GR^CGYC"),
-    ("XmnI", "GAANN^NNTTC"), ("SfiI", "GGCCNNNN^NGGCC"),
-    ("BglI", "GCCNNNN^NGGC"), ("AlwNI", "CAGNNN^CTG"),
-    ("EcoNI", "CCTNN^NNNAGG"), ("BstXI", "CCANNNNN^NTGG"),
-    ("AluI", "AG^CT"), ("HaeIII", "GG^CC"), ("HhaI", "GCG^C"),
-    ("HpaII", "C^CGG"), ("MspI", "C^CGG"), ("MboI", "^GATC"),
-    ("Sau3AI", "^GATC"), ("TaqI", "T^CGA"), ("RsaI", "GT^AC"),
-    ("NlaIII", "CATG^"), ("BfaI", "C^TAG"), ("MseI", "T^TAA"),
-    ("HinfI", "G^ANTC"), ("DdeI", "C^TNAG"), ("Sau96I", "G^GNCC"),
-    ("ScrFI", "CC^NGG"), ("BstNI", "CC^WGG"), ("NciI", "CC^SGG"),
+    ("EcoRI", "G^AATTC"),
+    ("BamHI", "G^GATCC"),
+    ("HindIII", "A^AGCTT"),
+    ("XbaI", "T^CTAGA"),
+    ("SalI", "G^TCGAC"),
+    ("PstI", "CTGCA^G"),
+    ("SphI", "GCATG^C"),
+    ("KpnI", "GGTAC^C"),
+    ("SacI", "GAGCT^C"),
+    ("SmaI", "CCC^GGG"),
+    ("XmaI", "C^CCGGG"),
+    ("NotI", "GC^GGCCGC"),
+    ("XhoI", "C^TCGAG"),
+    ("NcoI", "C^CATGG"),
+    ("NdeI", "CA^TATG"),
+    ("NheI", "G^CTAGC"),
+    ("SpeI", "A^CTAGT"),
+    ("EcoRV", "GAT^ATC"),
+    ("ClaI", "AT^CGAT"),
+    ("BglII", "A^GATCT"),
+    ("ApaI", "GGGCC^C"),
+    ("AscI", "GG^CGCGCC"),
+    ("PacI", "TTAAT^TAA"),
+    ("SwaI", "ATTT^AAAT"),
+    ("PmeI", "GTTT^AAAC"),
+    ("SbfI", "CCTGCA^GG"),
+    ("AvrII", "C^CTAGG"),
+    ("MluI", "A^CGCGT"),
+    ("BsrGI", "T^GTACA"),
+    ("BspEI", "T^CCGGA"),
+    ("AgeI", "A^CCGGT"),
+    ("NaeI", "GCC^GGC"),
+    ("NarI", "GG^CGCC"),
+    ("KasI", "G^GCGCC"),
+    ("BstBI", "TT^CGAA"),
+    ("HpaI", "GTT^AAC"),
+    ("StuI", "AGG^CCT"),
+    ("ScaI", "AGT^ACT"),
+    ("PvuI", "CGAT^CG"),
+    ("PvuII", "CAG^CTG"),
+    ("SnaBI", "TAC^GTA"),
+    ("NruI", "TCG^CGA"),
+    ("EagI", "C^GGCCG"),
+    ("BsiWI", "C^GTACG"),
+    ("AflII", "C^TTAAG"),
+    ("DraI", "TTT^AAA"),
+    ("BspHI", "T^CATGA"),
+    ("AatII", "GACGT^C"),
+    ("ApaLI", "G^TGCAC"),
+    ("BclI", "T^GATCA"),
+    ("PspOMI", "G^GGCCC"),
+    ("SacII", "CCGC^GG"),
+    ("RsrII", "CG^GWCCG"),
+    ("SgrAI", "CR^CCGGYG"),
+    ("BsrFI", "R^CCGGY"),
+    ("BsaAI", "YAC^GTR"),
+    ("HincII", "GTY^RAC"),
+    ("AccI", "GT^MKAC"),
+    ("AvaI", "C^YCGRG"),
+    ("BanI", "G^GYRCC"),
+    ("BanII", "GRGCY^C"),
+    ("HaeII", "RGCGC^Y"),
+    ("BsaHI", "GR^CGYC"),
+    ("XmnI", "GAANN^NNTTC"),
+    ("SfiI", "GGCCNNNN^NGGCC"),
+    ("BglI", "GCCNNNN^NGGC"),
+    ("AlwNI", "CAGNNN^CTG"),
+    ("EcoNI", "CCTNN^NNNAGG"),
+    ("BstXI", "CCANNNNN^NTGG"),
+    ("AluI", "AG^CT"),
+    ("HaeIII", "GG^CC"),
+    ("HhaI", "GCG^C"),
+    ("HpaII", "C^CGG"),
+    ("MspI", "C^CGG"),
+    ("MboI", "^GATC"),
+    ("Sau3AI", "^GATC"),
+    ("TaqI", "T^CGA"),
+    ("RsaI", "GT^AC"),
+    ("NlaIII", "CATG^"),
+    ("BfaI", "C^TAG"),
+    ("MseI", "T^TAA"),
+    ("HinfI", "G^ANTC"),
+    ("DdeI", "C^TNAG"),
+    ("Sau96I", "G^GNCC"),
+    ("ScrFI", "CC^NGG"),
+    ("BstNI", "CC^WGG"),
+    ("NciI", "CC^SGG"),
     // Tipo IIS
-    ("FokI", "GGATG(9/13)"), ("BsaI", "GGTCTC(1/5)"), ("BbsI", "GAAGAC(2/6)"),
-    ("BsmBI", "CGTCTC(1/5)"), ("SapI", "GCTCTTC(1/4)"), ("EarI", "CTCTTC(1/4)"),
-    ("BsmAI", "GTCTC(1/5)"), ("PleI", "GAGTC(4/5)"), ("MboII", "GAAGA(8/7)"),
-    ("BbvI", "GCAGC(8/12)"), ("BfuAI", "ACCTGC(4/8)"), ("PaqCI", "CACCTGC(4/8)"),
-    ("BpmI", "CTGGAG(16/14)"), ("MmeI", "TCCRAC(20/18)"), ("HgaI", "GACGC(5/10)"),
-    ("BtsI", "GCAGTG(2/0)"), ("BsrDI", "GCAATG(2/0)"),
+    ("FokI", "GGATG(9/13)"),
+    ("BsaI", "GGTCTC(1/5)"),
+    ("BbsI", "GAAGAC(2/6)"),
+    ("BsmBI", "CGTCTC(1/5)"),
+    ("SapI", "GCTCTTC(1/4)"),
+    ("EarI", "CTCTTC(1/4)"),
+    ("BsmAI", "GTCTC(1/5)"),
+    ("PleI", "GAGTC(4/5)"),
+    ("MboII", "GAAGA(8/7)"),
+    ("BbvI", "GCAGC(8/12)"),
+    ("BfuAI", "ACCTGC(4/8)"),
+    ("PaqCI", "CACCTGC(4/8)"),
+    ("BpmI", "CTGGAG(16/14)"),
+    ("MmeI", "TCCRAC(20/18)"),
+    ("HgaI", "GACGC(5/10)"),
+    ("BtsI", "GCAGTG(2/0)"),
+    ("BsrDI", "GCAATG(2/0)"),
 ];
 
 pub struct Enzyme {
@@ -76,7 +144,13 @@ impl Enzyme {
             )
         };
         let rc = revcomp(&site);
-        Some(Self { name, site, top, bottom, rc })
+        Some(Self {
+            name,
+            site,
+            top,
+            bottom,
+            rc,
+        })
     }
 
     pub fn palindromic(&self) -> bool {
@@ -98,9 +172,12 @@ impl Enzyme {
     }
 }
 
-pub static ENZYMES: LazyLock<Vec<Enzyme>> =
-    LazyLock::new(|| TABLE.iter().filter_map(|&(n, s)| Enzyme::parse(n, s)).collect());
-
+pub static ENZYMES: LazyLock<Vec<Enzyme>> = LazyLock::new(|| {
+    TABLE
+        .iter()
+        .filter_map(|&(n, s)| Enzyme::parse(n, s))
+        .collect()
+});
 
 /// Posiciones de corte como límites entre bases: c = corte entre la base c-1 y la c (base 0).
 /// En 1-based equivale a "corta tras la base c".
@@ -214,13 +291,20 @@ mod tests {
     fn seq(residues: &str, circular: bool) -> Sequence {
         let mut s = Sequence::new_empty(SeqKind::Dna);
         s.residues = residues.to_owned();
-        s.topology = if circular { Topology::Circular } else { Topology::Linear };
+        s.topology = if circular {
+            Topology::Circular
+        } else {
+            Topology::Linear
+        };
         s
     }
 
     fn find<'a>(d: &'a Digest, name: &str) -> Vec<&'a Site> {
         let en = &*ENZYMES;
-        d.sites.iter().filter(|s| en[s.enzyme].name == name).collect()
+        d.sites
+            .iter()
+            .filter(|s| en[s.enzyme].name == name)
+            .collect()
     }
 
     #[test]

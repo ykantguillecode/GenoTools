@@ -1,0 +1,719 @@
+//! Preview compacto del primer.
+//!
+//! Información a la izquierda y visor compartido a la derecha.
+//! No modifica la selección ni la navegación del documento.
+
+use eframe::egui;
+use std::ops::Range;
+
+use crate::analysis::anneal::{self, BindingSite};
+use crate::analysis::layout::{HIDDEN, LaneFilter, compute_lanes};
+use crate::analysis::tm::{self, TmParams};
+use crate::model::{SeqKind, Sequence, Strand, Topology};
+use crate::ui::sequence_viewer::{
+    PrimerMark, SequenceBlock, base_x, draw_features, draw_primers, draw_ruler, draw_strands,
+    primer_lane_counts, primer_tooltip,
+};
+
+const INFO_WIDTH: f32 = 210.0;
+const CONTEXT_FLANK: usize = 12;
+const MAX_PREVIEW_LANES: usize = 3;
+
+pub struct PrimerPreview<'a> {
+    tail: &'a str,
+    binding: &'a str,
+}
+
+impl<'a> PrimerPreview<'a> {
+    pub fn new(tail: &'a str, binding: &'a str) -> Self {
+        Self { tail, binding }
+    }
+
+    pub fn show(&self, ui: &mut egui::Ui, seq: &Sequence, reaction: &TmParams) {
+        ui.horizontal_top(|ui| {
+            let mut selected_site = None;
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(INFO_WIDTH, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(INFO_WIDTH);
+
+                    self.metrics(ui, reaction);
+
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(3.0);
+
+                    selected_site = self.site_picker(ui, seq);
+                },
+            );
+
+            ui.add_space(12.0);
+
+            let viewer_width = ui.available_width().max(1.0);
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(viewer_width, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(viewer_width);
+
+                    if let Some(site) = selected_site {
+                        self.sequence_context(ui, seq, &site);
+                    } else {
+                        ui.weak("Vista previa");
+                        ui.add_space(8.0);
+                        ui.weak(
+                            "El contexto aparecerá al encontrar \
+                             un sitio de unión.",
+                        );
+                    }
+                },
+            );
+        });
+    }
+
+    fn metrics(&self, ui: &mut egui::Ui, reaction: &TmParams) {
+        let tail_len = self.tail.chars().count();
+        let binding_len = self.binding.chars().count();
+
+        let gc = if binding_len > 0 && valid_dna(self.binding) {
+            let count = self
+                .binding
+                .bytes()
+                .filter(|b| matches!(b, b'G' | b'C'))
+                .count();
+
+            Some(count as f64 * 100.0 / binding_len as f64)
+        } else {
+            None
+        };
+
+        let temperature = if valid_dna(self.binding) {
+            tm::tm(self.binding, reaction).filter(|t| t.is_finite())
+        } else {
+            None
+        };
+
+        ui.label("Información del primer");
+
+        egui::Grid::new("primer_preview_metrics")
+            .num_columns(2)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                ui.weak("Unión");
+                ui.label(format!("{binding_len} nt"));
+                ui.end_row();
+
+                if tail_len > 0 {
+                    ui.weak("Cola 5′");
+                    ui.label(format!("{tail_len} nt"));
+                    ui.end_row();
+                }
+
+                ui.weak("GC");
+                ui.label(match gc {
+                    Some(value) => {
+                        format!("{value:.1}%")
+                    }
+                    None => "—".to_owned(),
+                });
+                ui.end_row();
+
+                ui.weak("Tm");
+                ui.label(match temperature {
+                    Some(value) => {
+                        format!("{value:.1} °C")
+                    }
+                    None => "—".to_owned(),
+                })
+                .on_hover_text(
+                    "Tm de la región de unión con las \
+                     condiciones de reacción del documento.",
+                );
+                ui.end_row();
+            });
+    }
+
+    fn site_picker(&self, ui: &mut egui::Ui, seq: &Sequence) -> Option<BindingSite> {
+        if seq.kind != SeqKind::Dna {
+            ui.weak("El apareamiento está disponible para ADN.");
+            return None;
+        }
+
+        if seq.is_empty() {
+            ui.weak("La secuencia de referencia está vacía.");
+            return None;
+        }
+
+        if self.binding.len() < 2 || !valid_dna(self.binding) {
+            ui.weak(
+                "Introduce al menos 2 bases A, C, G o T \
+                 en la región de unión.",
+            );
+            return None;
+        }
+
+        if self.binding.len() > seq.len() {
+            ui.weak(
+                "La región de unión es más larga \
+                 que la plantilla.",
+            );
+            return None;
+        }
+
+        let sites = anneal::find_exact(seq, self.binding);
+
+        if sites.is_empty() {
+            ui.weak("Sin coincidencias exactas.").on_hover_text(
+                "La cola 5′ no participa \
+                     en la búsqueda.",
+            );
+
+            return None;
+        }
+
+        let selection_id = ui.make_persistent_id(("primer_preview_selected_site", self.binding));
+
+        let mut selected = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<usize>(selection_id).unwrap_or(0));
+
+        selected = selected.min(sites.len() - 1);
+
+        ui.horizontal(|ui| {
+            ui.weak("Sitio");
+
+            if sites.len() > 1 {
+                egui::ComboBox::from_id_salt("primer_preview_site_selector")
+                    .width(90.0)
+                    .selected_text(format!("{} de {}", selected + 1, sites.len(),))
+                    .show_ui(ui, |ui| {
+                        for (index, site) in sites.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut selected,
+                                index,
+                                format!("{} · {}", index + 1, site_label(site, seq.len(),),),
+                            );
+                        }
+                    });
+            } else {
+                ui.label("1 de 1");
+            }
+        });
+
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(selection_id, selected);
+        });
+
+        let site = &sites[selected];
+
+        let direction = match site.direction {
+            Strand::Forward => "→",
+            Strand::Reverse => "←",
+        };
+
+        ui.label(format!(
+            "{}–{} pb {}",
+            site.start + 1,
+            site.last_base(seq.len()) + 1,
+            direction,
+        ))
+        .on_hover_text(
+            "Coordenadas base 1 sobre la referencia. \
+             La flecha indica la dirección de extensión.",
+        );
+
+        if site.wraps_origin(seq.len()) {
+            ui.weak("Cruza el origen circular");
+        }
+
+        Some(site.clone())
+    }
+
+    fn sequence_context(&self, ui: &mut egui::Ui, seq: &Sequence, site: &BindingSite) {
+        let all_ranges = preview_ranges(seq, site, CONTEXT_FLANK);
+
+        if all_ranges.is_empty() {
+            return;
+        }
+
+        let segment_id = ui.make_persistent_id((
+            "primer_preview_context_segment",
+            self.binding,
+            site.start,
+            site.direction == Strand::Forward,
+        ));
+
+        let mut segment = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<usize>(segment_id).unwrap_or(0));
+
+        segment = segment.min(all_ranges.len() - 1);
+
+        if all_ranges.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.weak("Contexto circular");
+
+                ui.selectable_value(&mut segment, 0, "Antes del origen");
+
+                ui.selectable_value(&mut segment, 1, "Después del origen");
+            });
+        }
+
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(segment_id, segment);
+        });
+
+        let range = all_ranges[segment].clone();
+
+        let (lanes, feature_lane_count, omitted_lanes) = preview_feature_lanes(seq, &range);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!(
+                "Vista: {}–{} / {} pb",
+                range.start + 1,
+                range.end,
+                seq.len(),
+            ));
+
+            if omitted_lanes > 0 {
+                ui.weak(format!("· +{omitted_lanes} carriles en Sequence",))
+                    .on_hover_text(
+                        "El preview muestra hasta tres \
+                     carriles de anotaciones.",
+                    );
+            }
+        });
+
+        let font = egui::FontId::monospace(14.0);
+
+        let small = egui::FontId::monospace(11.0);
+
+        let probe = ui.painter().layout_no_wrap(
+            "0000000000".to_owned(),
+            font.clone(),
+            egui::Color32::WHITE,
+        );
+
+        let small_probe =
+            ui.painter()
+                .layout_no_wrap("Ag".to_owned(), small.clone(), egui::Color32::WHITE);
+
+        let cw = probe.size().x / 10.0;
+        let row_h = probe.size().y;
+        let small_h = small_probe.size().y.ceil();
+
+        let ruler_h = small_h + 12.0;
+
+        let feature_lane_h = (row_h * 0.95).ceil();
+
+        let primer_lane_h = small_h * 2.0 + row_h.ceil() + 14.0;
+
+        let site_end = site.start + site.len;
+
+        let site_ranges = if site_end > seq.len() {
+            vec![(site.start, seq.len()), (0, site_end - seq.len())]
+        } else {
+            vec![(site.start, site_end)]
+        };
+
+        let marks = vec![PrimerMark {
+            name: "Primer".to_owned(),
+            tail: self.tail.to_owned(),
+            binding: self.binding.to_owned(),
+            site: site.clone(),
+            ranges: site_ranges,
+            lane: 0,
+        }];
+
+        let (forward_lanes, reverse_lanes) = primer_lane_counts(&marks);
+
+        let forward_offset = ruler_h;
+
+        let sequence_offset = forward_offset + forward_lanes as f32 * primer_lane_h;
+
+        let reverse_offset = sequence_offset + row_h * 2.0 + 4.0;
+
+        let features_offset = reverse_offset + reverse_lanes as f32 * primer_lane_h + 6.0;
+
+        let content_height = features_offset + feature_lane_count as f32 * feature_lane_h + 16.0;
+
+        let gutter = 32.0;
+
+        let content_width = gutter + base_x(0.0, range.end - range.start, cw) + 24.0;
+
+        let text_color = ui.visuals().text_color();
+
+        let weak = ui.visuals().weak_text_color();
+
+        egui::ScrollArea::horizontal()
+            .id_salt("primer_preview_shared_sequence")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let width = content_width.max(ui.available_width());
+
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, content_height), egui::Sense::hover());
+
+                let painter = ui.painter();
+                let top = rect.top() + 4.0;
+
+                let block = SequenceBlock {
+                    start: range.start,
+                    end: range.end,
+                    left: rect.left() + gutter,
+                    top: top + sequence_offset,
+                    cell_width: cw,
+                    row_height: row_h,
+                };
+
+                draw_ruler(painter, &block, top, ruler_h, &small, weak);
+
+                draw_strands(painter, seq, &block, &font, text_color, weak);
+
+                let right = block.x_end(block.end) + 8.0;
+
+                for (x, align, reference, complementary) in [
+                    (block.left - 8.0, egui::Align2::RIGHT_TOP, "5′", "3′"),
+                    (right, egui::Align2::LEFT_TOP, "3′", "5′"),
+                ] {
+                    painter.text(
+                        egui::pos2(x, block.top),
+                        align,
+                        reference,
+                        small.clone(),
+                        text_color,
+                    );
+
+                    painter.text(
+                        egui::pos2(x, block.top + row_h),
+                        align,
+                        complementary,
+                        small.clone(),
+                        weak,
+                    );
+                }
+
+                draw_features(
+                    painter,
+                    seq,
+                    &block,
+                    &lanes,
+                    top + features_offset,
+                    feature_lane_h,
+                    &small,
+                );
+
+                let fragments = draw_primers(
+                    painter,
+                    &marks,
+                    &block,
+                    seq.len(),
+                    top + forward_offset,
+                    top + reverse_offset,
+                    primer_lane_h,
+                    &font,
+                    &small,
+                );
+
+                for fragment in fragments {
+                    let response = ui.interact(
+                        fragment.rect,
+                        ui.make_persistent_id((
+                            "preview_primer_fragment",
+                            segment,
+                            fragment.mark_index,
+                            fragment.part_index,
+                        )),
+                        egui::Sense::hover(),
+                    );
+
+                    let _ = response
+                        .on_hover_text(primer_tooltip(&marks[fragment.mark_index], seq.len()));
+                }
+            });
+    }
+}
+
+/// Calcula carriles solo para anotaciones del contexto.
+///
+/// No modifica las features ni el estado del documento.
+fn preview_feature_lanes(seq: &Sequence, visible: &Range<usize>) -> (Vec<usize>, usize, usize) {
+    let indices: Vec<usize> = seq
+        .features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature
+                .ranges
+                .iter()
+                .any(|range| range.start < visible.end && range.end > visible.start)
+        })
+        .map(|(index, _)| index)
+        .collect();
+
+    let mut local = Sequence::new_empty(seq.kind);
+
+    local.features = indices
+        .iter()
+        .map(|&index| seq.features[index].clone())
+        .collect();
+
+    let (local_lanes, _) = compute_lanes(
+        &local,
+        LaneFilter {
+            annotations: true,
+            orfs: false,
+            hide_unlikely: true,
+        },
+    );
+
+    let mut used: Vec<usize> = local_lanes
+        .iter()
+        .copied()
+        .filter(|&lane| lane != HIDDEN)
+        .collect();
+
+    used.sort_unstable();
+    used.dedup();
+
+    let omitted = used.len().saturating_sub(MAX_PREVIEW_LANES);
+
+    used.truncate(MAX_PREVIEW_LANES);
+
+    let mut lanes = vec![HIDDEN; seq.features.len()];
+
+    for (&index, &local_lane) in indices.iter().zip(local_lanes.iter()) {
+        lanes[index] = used
+            .iter()
+            .position(|&lane| lane == local_lane)
+            .unwrap_or(HIDDEN);
+    }
+
+    (lanes, used.len(), omitted)
+}
+
+/// Contexto sin repetir bases de una secuencia circular.
+fn preview_ranges(seq: &Sequence, site: &BindingSite, flank: usize) -> Vec<Range<usize>> {
+    let n = seq.len();
+
+    if n == 0 {
+        return Vec::new();
+    }
+
+    if seq.topology == Topology::Linear {
+        let start = site.start.saturating_sub(flank);
+
+        let end = site
+            .start
+            .saturating_add(site.len)
+            .saturating_add(flank)
+            .min(n);
+
+        return vec![start..end];
+    }
+
+    let site_len = site.len.min(n);
+    let remaining = n - site_len;
+
+    let before = flank.min(remaining / 2);
+
+    let after = flank.min(remaining - before);
+
+    let start = if site.start >= before {
+        site.start - before
+    } else {
+        n - (before - site.start)
+    };
+
+    let width = before + site_len + after;
+
+    let until_end = n - start;
+
+    if width <= until_end {
+        vec![start..start + width]
+    } else {
+        vec![start..n, 0..width - until_end]
+    }
+}
+
+fn valid_dna(sequence: &str) -> bool {
+    sequence
+        .bytes()
+        .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T'))
+}
+
+fn site_label(site: &BindingSite, template_len: usize) -> String {
+    let direction = match site.direction {
+        Strand::Forward => "→",
+        Strand::Reverse => "←",
+    };
+
+    let wrap = if site.wraps_origin(template_len) {
+        " · cruza el origen"
+    } else {
+        ""
+    };
+
+    format!(
+        "{}–{} pb {}{}",
+        site.start + 1,
+        site.last_base(template_len) + 1,
+        direction,
+        wrap,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template(residues: &str, circular: bool) -> Sequence {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+
+        seq.residues = residues.to_owned();
+
+        seq.topology = if circular {
+            Topology::Circular
+        } else {
+            Topology::Linear
+        };
+
+        seq
+    }
+
+    #[test]
+    fn linear_context_is_clamped_to_template() {
+        let seq = template("AAAACGAATTCGTT", false);
+
+        let site = BindingSite {
+            start: 2,
+            len: 4,
+            direction: Strand::Forward,
+        };
+
+        assert_eq!(preview_ranges(&seq, &site, 20), vec![0..14],);
+    }
+
+    #[test]
+    fn circular_context_preserves_origin_crossing() {
+        let seq = template("GAAAC", true);
+
+        let site = BindingSite {
+            start: 3,
+            len: 4,
+            direction: Strand::Forward,
+        };
+
+        assert_eq!(preview_ranges(&seq, &site, 0), vec![3..5, 0..2],);
+    }
+
+    #[test]
+    fn circular_context_never_exceeds_one_turn() {
+        let seq = template("GAAAC", true);
+
+        let site = BindingSite {
+            start: 3,
+            len: 4,
+            direction: Strand::Reverse,
+        };
+
+        let positions: Vec<_> = preview_ranges(&seq, &site, 20)
+            .into_iter()
+            .flatten()
+            .collect();
+
+        assert_eq!(positions.len(), seq.len(),);
+
+        let mut unique = positions.clone();
+
+        unique.sort_unstable();
+        unique.dedup();
+
+        assert_eq!(unique.len(), positions.len(),);
+    }
+
+    #[test]
+    fn circular_context_adds_flanks() {
+        let seq = template("AAAAAAAAAAAAAAAAAAAA", true);
+
+        let site = BindingSite {
+            start: 8,
+            len: 4,
+            direction: Strand::Forward,
+        };
+
+        assert_eq!(preview_ranges(&seq, &site, 3), vec![5..15],);
+    }
+
+    #[test]
+    fn full_length_circular_site_has_no_duplicates() {
+        let seq = template("GAAAC", true);
+
+        let site = BindingSite {
+            start: 3,
+            len: 5,
+            direction: Strand::Forward,
+        };
+
+        assert_eq!(preview_ranges(&seq, &site, 20), vec![3..5, 0..3],);
+    }
+
+    #[test]
+    fn preview_ignores_features_outside_context() {
+        use crate::model::Feature;
+
+        let mut seq = template(&"A".repeat(100), false);
+
+        seq.features = vec![
+            Feature {
+                name: "outside".into(),
+                kind: "gene".into(),
+                strand: Strand::Forward,
+                ranges: vec![0..10],
+                qualifiers: vec![],
+            },
+            Feature {
+                name: "inside".into(),
+                kind: "gene".into(),
+                strand: Strand::Forward,
+                ranges: vec![40..60],
+                qualifiers: vec![],
+            },
+        ];
+
+        let (lanes, count, omitted) = preview_feature_lanes(&seq, &(35..65));
+
+        assert_eq!(lanes, vec![HIDDEN, 0],);
+        assert_eq!(count, 1);
+        assert_eq!(omitted, 0);
+    }
+
+    #[test]
+    fn preview_limits_annotation_lanes() {
+        use crate::model::Feature;
+
+        let mut seq = template(&"A".repeat(100), false);
+
+        seq.features = (0..4)
+            .map(|index| Feature {
+                name: format!("gene{index}"),
+                kind: "gene".into(),
+                strand: Strand::Forward,
+                ranges: vec![40..60],
+                qualifiers: vec![],
+            })
+            .collect();
+
+        let (lanes, count, omitted) = preview_feature_lanes(&seq, &(35..65));
+
+        assert_eq!(count, 3);
+        assert_eq!(omitted, 1);
+
+        assert_eq!(lanes.iter().filter(|&&lane| lane != HIDDEN).count(), 3,);
+
+        assert_eq!(seq.features.len(), 4);
+    }
+}

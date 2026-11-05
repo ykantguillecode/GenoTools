@@ -17,13 +17,34 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
     ui.horizontal(|ui| {
         ui.add_space(pad);
         ui.spacing_mut().item_spacing.x = GAP;
-        if card(ui, icons::dna(), "+ DNA file", Color32::from_rgb(220, 70, 60)).clicked() {
+        if card(
+            ui,
+            icons::dna(),
+            "+ DNA file",
+            Color32::from_rgb(220, 70, 60),
+        )
+        .clicked()
+        {
             *action = HomeAction::CreateSequence(SeqKind::Dna);
         }
-        if card(ui, icons::rna(), "+ RNA file", Color32::from_rgb(60, 180, 90)).clicked() {
+        if card(
+            ui,
+            icons::rna(),
+            "+ RNA file",
+            Color32::from_rgb(60, 180, 90),
+        )
+        .clicked()
+        {
             *action = HomeAction::CreateSequence(SeqKind::Rna);
         }
-        if card(ui, icons::protein(), "+ protein file", Color32::from_rgb(70, 170, 210)).clicked() {
+        if card(
+            ui,
+            icons::protein(),
+            "+ protein file",
+            Color32::from_rgb(70, 170, 210),
+        )
+        .clicked()
+        {
             *action = HomeAction::CreateSequence(SeqKind::Protein);
         }
     });
@@ -53,7 +74,8 @@ fn card(
     if ui.is_rect_visible(rect) {
         let radius = egui::CornerRadius::same(4);
         if resp.hovered() {
-            ui.painter().rect_filled(rect, radius, color.gamma_multiply(0.10));
+            ui.painter()
+                .rect_filled(rect, radius, color.gamma_multiply(0.10));
         }
         ui.painter()
             .rect_stroke(rect, radius, Stroke::new(1.0, color), StrokeKind::Inside);
