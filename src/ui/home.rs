@@ -15,12 +15,21 @@ pub enum HomeAction {
     Import,
     OpenRecentFile(PathBuf),
     OpenRecentProject(PathBuf),
+    OpenRecentSession(PathBuf),
+    RemoveRecentSession(PathBuf),
     SelectTab(usize),
     CloseTab(usize),
     Save,
     SaveAs,
+    SaveAll,
     SaveSession,
     SaveSessionAs,
+    DuplicateDocument,
+    CreateVersionedCopy,
+    GenerateReport,
+    SaveVersionedCopy,
+    OpenSelection,
+    CreateFromSelection,
     Undo,
     Redo,
     Copy,
@@ -260,6 +269,35 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
                 }
             }
         });
+
+        ui.add_space(18.0);
+        ui.label(RichText::new("Recent Sessions").size(18.0).strong());
+        if app.recent_sessions.is_empty() {
+            ui.weak("—");
+        }
+        for path in &app.recent_sessions {
+            ui.horizontal(|ui| {
+                let available = path.exists();
+                let label = if available {
+                    file_name(path)
+                } else {
+                    format!("{} (unavailable)", file_name(path))
+                };
+                if ui
+                    .add_enabled(available, egui::Button::new(label))
+                    .clicked()
+                {
+                    *action = HomeAction::OpenRecentSession(path.clone());
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Remove from Recent Sessions")
+                    .clicked()
+                {
+                    *action = HomeAction::RemoveRecentSession(path.clone());
+                }
+            });
+        }
 
         ui.add_space(24.0);
         egui::CollapsingHeader::new("What's New").show(ui, |ui| {

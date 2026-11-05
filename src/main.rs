@@ -4,6 +4,7 @@ mod analysis;
 mod export;
 mod formats;
 mod model;
+mod report;
 mod services;
 mod session;
 mod ui;
