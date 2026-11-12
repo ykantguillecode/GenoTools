@@ -6,7 +6,7 @@ use crate::home::{self, HomeAction};
 use crate::model::{SeqKind, Sequence};
 use crate::report;
 use crate::seqview::{self, Document};
-use crate::ui::assembly_page::{self, AssemblyState};
+use crate::ui::assembly_page::{self, AssemblyAction, AssemblyPrimerAddition, AssemblyState};
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
 
@@ -882,6 +882,8 @@ impl GeneRs {
                         tab,
                         sequence: &document.data.sequence,
                         source: document.storage.source.clone(),
+                        primers: &document.data.primers,
+                        reaction: document.data.reaction,
                     }),
 
                     _ => None,
@@ -891,20 +893,48 @@ impl GeneRs {
             assembly_page::show(ctx, &candidates, &mut self.assembly)
         };
 
-        if let Some(output) = output {
-            let name = self.available_document_name(&output.name);
+        match output {
+            Some(AssemblyAction::Create(output)) => {
+                let name = self.available_document_name(&output.name);
 
-            let mut document = Document::from_data(output.data);
+                let mut document = Document::from_data(output.data);
 
-            document.data.sequence.name = name;
+                document.data.sequence.name = name;
 
-            self.tabs.push(Tab::Sequence(document));
+                self.tabs.push(Tab::Sequence(document));
 
-            self.active = self.tabs.len() - 1;
+                self.active = self.tabs.len() - 1;
 
-            self.error = None;
-            self.notice = Some("Producto de ensamblaje abierto en una pestaña nueva.".to_owned());
+                self.error = None;
+                self.notice =
+                    Some("Producto de ensamblaje abierto en una pestaña nueva.".to_owned());
+            }
+
+            Some(AssemblyAction::AddPrimer(addition)) => self.add_assembly_primer(addition),
+
+            None => {}
         }
+    }
+
+    fn add_assembly_primer(&mut self, addition: AssemblyPrimerAddition) {
+        let Some(Tab::Sequence(document)) = self.tabs.get_mut(addition.tab) else {
+            return;
+        };
+
+        let mut primer = addition.primer;
+
+        let name = assembly_page::unique_primer_name(&document.data.primers, &primer.name);
+
+        primer.name = name.clone();
+
+        document.data.primers.push(primer);
+
+        let document_name = document.data.sequence.name.clone();
+
+        self.error = None;
+        self.notice = Some(format!(
+            "Primer «{name}» añadido al documento «{document_name}»."
+        ));
     }
 
     fn menu_state(&self) -> titlebar::MenuState {
@@ -1693,8 +1723,38 @@ fn discard_recovery() {
 
 #[cfg(test)]
 mod tests {
-    use super::next_versioned_path;
+    use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn assembly_product_name_is_preserved_until_a_collision() {
+        let mut app = GeneRs::default();
+
+        app.tabs.clear();
+
+        assert_eq!(app.available_document_name("Product"), "Product");
+
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = "Product".to_owned();
+
+        app.tabs.push(Tab::Sequence(Document::from_data(
+            crate::model::DocumentData::new(sequence),
+        )));
+
+        assert_eq!(app.available_document_name("Product"), "Product (copy)");
+
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = "Other".to_owned();
+
+        app.tabs.push(Tab::Sequence(Document::from_data(
+            crate::model::DocumentData::new(sequence),
+        )));
+
+        assert_eq!(app.available_document_name("Free"), "Free");
+        assert_eq!(app.available_document_name("Product"), "Product (copy)");
+    }
 
     #[test]
     fn versioned_path_skips_existing_destinations() {

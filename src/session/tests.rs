@@ -2,12 +2,15 @@
 
 use std::path::PathBuf;
 
+use crate::analysis::assembly_primers;
 use crate::analysis::overlap::{self, AssemblyFragment, AssemblyOptions};
 use crate::analysis::pcr::{self, PcrOptions};
+use crate::analysis::primer_design::DesignOptions;
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
 use crate::model::provenance::{
-    OverlapProvenance, PcrParameters, PcrProvenance, PrimerRef, TemplateRef,
+    OverlapExternalPrimerRef, OverlapExternalPrimers, OverlapProvenance, PcrParameters,
+    PcrProvenance, PrimerRef, TemplateRef,
 };
 use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology};
 use crate::seqview::Document;
@@ -508,16 +511,61 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
 
     let sources = [Some(PathBuf::from("/tmp/left.gb")), None];
 
-    let provenance = OverlapProvenance::from_assembly(&fragments, &sources, &assembly, &options)
-        .expect("overlap provenance");
+    let forward = Primer {
+        name: "extF".to_owned(),
+        sequence: "GGAAAACCCC".to_owned(),
+        tail_len: 2,
+        color: None,
+    };
 
-    let data = assembly_product::product_document(&assembly, provenance.clone(), "Assembly".into());
+    let reverse = Primer {
+        name: "extR".to_owned(),
+        sequence: "AATTTTAAAA".to_owned(),
+        tail_len: 2,
+        color: None,
+    };
+
+    let external_sites =
+        assembly_primers::validate_external_primers(&assembly.residues, &forward, &reverse)
+            .expect("external primers");
+
+    let mut provenance =
+        OverlapProvenance::from_assembly(&fragments, &sources, &assembly, &options)
+            .expect("overlap provenance");
+
+    provenance.external_primers = Some(OverlapExternalPrimers {
+        forward: OverlapExternalPrimerRef::new(
+            &forward,
+            "Left".to_owned(),
+            Some(PathBuf::from("/tmp/left.gb")),
+            external_sites.forward.start,
+            external_sites.forward.direction,
+        ),
+        reverse: OverlapExternalPrimerRef::new(
+            &reverse,
+            "Right".to_owned(),
+            None,
+            external_sites.reverse.start,
+            external_sites.reverse.direction,
+        ),
+    });
+
+    let data = assembly_product::product_document(
+        &assembly,
+        provenance.clone(),
+        vec![forward.clone(), reverse.clone()],
+        "Assembly".into(),
+    );
 
     let document = Document::from_data(data);
 
     assert!(document.is_dirty());
     assert_eq!(document.data.sequence.residues, "AAAACCCCGGGGTTTTAAAA");
     assert_eq!(document.data.sequence.features, assembly.features);
+    assert_eq!(
+        document.data.primers,
+        vec![forward.clone(), reverse.clone()]
+    );
     assert_eq!(
         document.data.provenance,
         Some(Provenance::Overlap(provenance.clone())),
@@ -535,6 +583,10 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
     );
     assert_eq!(restored.data.sequence.residues, "AAAACCCCGGGGTTTTAAAA");
     assert_eq!(restored.data.sequence.features, assembly.features);
+    assert_eq!(
+        restored.data.primers,
+        vec![forward.clone(), reverse.clone()]
+    );
     assert!(!restored.is_dirty());
 
     let report = crate::report::markdown(&restored.data);
@@ -546,9 +598,90 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
     assert!(report.contains(&provenance.fragments[0].fingerprint));
     assert!(report.contains("/tmp/left.gb"));
     assert!(report.contains("- Product length: 20 bp"));
+    assert!(report.contains("- External primers:"));
+    assert!(report.contains("**extF** `GGAAAACCCC`"));
+    assert!(report.contains("**extR** `AATTTTAAAA`"));
+    assert!(report.contains("site 1 +"));
+    assert!(report.contains("site 13 −"));
 
     let _ = std::fs::remove_file(&path);
 
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
+fn internal_assembly_primers_can_be_added_to_a_source_document_and_saved() {
+    let directory = temporary_directory();
+
+    let path = directory.join("internal-primer.grsx");
+
+    let mut left = Sequence::new_empty(SeqKind::Dna);
+
+    left.name = "Left".to_owned();
+    left.residues = "AAAACCCCGGGG".to_owned();
+
+    let mut right = Sequence::new_empty(SeqKind::Dna);
+
+    right.name = "Right".to_owned();
+    right.residues = "GGGGTTTTAAAA".to_owned();
+
+    let fragments = [
+        AssemblyFragment::forward(&left),
+        AssemblyFragment::forward(&right),
+    ];
+
+    let options = AssemblyOptions {
+        min_overlap: 4,
+        max_overlap: 4,
+    };
+
+    let assembly = overlap::assemble(&fragments, &options).expect("overlap assembly");
+
+    let design_options = DesignOptions {
+        min_len: 4,
+        max_len: 4,
+        preferred_len: 4,
+        min_tm: -200.0,
+        max_tm: 200.0,
+        preferred_tm: 0.0,
+        max_tm_difference: 200.0,
+        min_gc: 0.0,
+        max_gc: 100.0,
+        min_product: 1,
+        max_product: 10_000,
+        flank: 10,
+        max_results: 10,
+    };
+
+    let designed = assembly_primers::design_internal_primers(
+        &fragments,
+        &assembly,
+        &TmParams::default(),
+        &design_options,
+    )
+    .expect("internal primers");
+
+    assert_eq!(designed.len(), 2);
+    assert_eq!(designed[0].primer.name, "Left_R_j1");
+    assert_eq!(designed[1].primer.name, "Right_F_j1");
+
+    let mut source = Document::from_data(DocumentData::new(left));
+
+    source.data.primers.push(designed[0].primer.clone());
+
+    assert!(source.is_dirty());
+
+    save_session(&path, &[&source], Some(0)).expect("session save");
+
+    let loaded = load_session(&path).expect("session load");
+    let restored = &loaded.documents[0];
+
+    assert_eq!(restored.data.primers, vec![designed[0].primer.clone()]);
+    assert_eq!(restored.data.primers[0].tail_len, 4);
+    assert_eq!(restored.data.primers[0].tail(), "CCCC");
+    assert!(!restored.is_dirty());
+
+    let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(directory);
 }
 
