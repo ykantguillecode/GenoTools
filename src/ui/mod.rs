@@ -1,5 +1,6 @@
 // src/ui/mod.rs
 pub mod app;
+pub mod assembly_product;
 pub mod colors;
 pub mod digest_ui;
 pub mod display_panel;

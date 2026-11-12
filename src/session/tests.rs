@@ -2,13 +2,16 @@
 
 use std::path::PathBuf;
 
+use crate::analysis::overlap::{self, AssemblyFragment, AssemblyOptions};
 use crate::analysis::pcr::{self, PcrOptions};
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
-use crate::model::provenance::{PcrParameters, PcrProvenance, PrimerRef, TemplateRef};
+use crate::model::provenance::{
+    OverlapProvenance, PcrParameters, PcrProvenance, PrimerRef, TemplateRef,
+};
 use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology};
 use crate::seqview::Document;
-use crate::ui::pcr_page;
+use crate::ui::{assembly_product, pcr_page};
 
 use super::{load_session, save_session};
 
@@ -453,6 +456,96 @@ fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
     assert!(report.contains(&provenance.template.fingerprint));
     assert!(report.contains("/tmp/pcr-template.gb"));
     assert!(report.contains("- Product length: 8 bp"));
+
+    let _ = std::fs::remove_file(&path);
+
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
+fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report() {
+    let directory = temporary_directory();
+
+    let path = directory.join("overlap-product.grsx");
+
+    let mut left = Sequence::new_empty(SeqKind::Dna);
+
+    left.name = "Left".to_owned();
+    left.residues = "AAAACCCCGGGG".to_owned();
+
+    left.features.push(Feature {
+        name: "Left feature".to_owned(),
+        kind: "misc_feature".to_owned(),
+        strand: Strand::Forward,
+        ranges: vec![0..4],
+        qualifiers: Vec::new(),
+    });
+
+    let mut right = Sequence::new_empty(SeqKind::Dna);
+
+    right.name = "Right".to_owned();
+    right.residues = "GGGGTTTTAAAA".to_owned();
+
+    right.features.push(Feature {
+        name: "Right feature".to_owned(),
+        kind: "misc_feature".to_owned(),
+        strand: Strand::Forward,
+        ranges: vec![8..12],
+        qualifiers: Vec::new(),
+    });
+
+    let fragments = [
+        AssemblyFragment::forward(&left),
+        AssemblyFragment::forward(&right),
+    ];
+
+    let options = AssemblyOptions {
+        min_overlap: 4,
+        max_overlap: 12,
+    };
+
+    let assembly = overlap::assemble(&fragments, &options).expect("overlap assembly");
+
+    let sources = [Some(PathBuf::from("/tmp/left.gb")), None];
+
+    let provenance = OverlapProvenance::from_assembly(&fragments, &sources, &assembly, &options)
+        .expect("overlap provenance");
+
+    let data = assembly_product::product_document(&assembly, provenance.clone(), "Assembly".into());
+
+    let document = Document::from_data(data);
+
+    assert!(document.is_dirty());
+    assert_eq!(document.data.sequence.residues, "AAAACCCCGGGGTTTTAAAA");
+    assert_eq!(document.data.sequence.features, assembly.features);
+    assert_eq!(
+        document.data.provenance,
+        Some(Provenance::Overlap(provenance.clone())),
+    );
+
+    save_session(&path, &[&document], Some(0)).expect("session save");
+
+    let loaded = load_session(&path).expect("session load");
+
+    let restored = &loaded.documents[0];
+
+    assert_eq!(
+        restored.data.provenance,
+        Some(Provenance::Overlap(provenance.clone())),
+    );
+    assert_eq!(restored.data.sequence.residues, "AAAACCCCGGGGTTTTAAAA");
+    assert_eq!(restored.data.sequence.features, assembly.features);
+    assert!(!restored.is_dirty());
+
+    let report = crate::report::markdown(&restored.data);
+
+    assert!(report.contains("## Provenance"));
+    assert!(report.contains("- Method: Overlap extension PCR"));
+    assert!(report.contains("**Left**"));
+    assert!(report.contains("**Right**"));
+    assert!(report.contains(&provenance.fragments[0].fingerprint));
+    assert!(report.contains("/tmp/left.gb"));
+    assert!(report.contains("- Product length: 20 bp"));
 
     let _ = std::fs::remove_file(&path);
 
