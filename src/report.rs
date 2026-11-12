@@ -1,7 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::model::{DocumentData, SeqKind};
+use crate::model::provenance::PrimerRef;
+use crate::model::{DocumentData, Provenance, SeqKind};
 
 pub fn markdown(data: &DocumentData) -> String {
     let sequence = &data.sequence;
@@ -77,6 +78,10 @@ pub fn markdown(data: &DocumentData) -> String {
     output.push_str(&format!("- Magnesium: {} mM\n", data.reaction.mg_mm));
     output.push_str(&format!("- dNTP: {} mM\n\n", data.reaction.dntp_mm));
 
+    if let Some(provenance) = &data.provenance {
+        output.push_str(&provenance_markdown(provenance));
+    }
+
     if sequence.warnings.is_empty() {
         output.push_str("## Warnings\n\nNone.\n");
     } else {
@@ -86,6 +91,85 @@ pub fn markdown(data: &DocumentData) -> String {
         }
     }
     output
+}
+
+fn provenance_markdown(provenance: &Provenance) -> String {
+    let mut output = String::from("## Provenance\n\n");
+
+    match provenance {
+        Provenance::Pcr(pcr) => {
+            output.push_str("- Method: PCR\n");
+
+            output.push_str(&format!(
+                "- Created: {} (gene-rs {})\n",
+                pcr.created_at, pcr.application,
+            ));
+
+            output.push_str(&format!(
+                "- Template: **{}** ({}, {} bp); fingerprint `{}`\n",
+                pcr.template.name,
+                pcr.template.topology.label(),
+                pcr.template.length,
+                pcr.template.fingerprint,
+            ));
+
+            if let Some(source) = &pcr.template.source {
+                output.push_str(&format!("- Template source: `{}`\n", source.display()));
+            }
+
+            output.push_str(&primer_ref_line("Forward primer", &pcr.forward));
+
+            output.push_str(&primer_ref_line("Reverse primer", &pcr.reverse));
+
+            output.push_str(&format!("- Product length: {} bp\n", pcr.product_len));
+
+            output.push_str(&format!(
+                "- Parameters: max mismatches {}; 3′ window {}; \
+                 max 3′ mismatches {}; exact 3′ end {}; product {}–{} bp; \
+                 circular products {}\n\n",
+                pcr.parameters.max_mismatches,
+                pcr.parameters.three_prime_window,
+                pcr.parameters
+                    .max_three_prime_mismatches
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "none".to_owned()),
+                if pcr.parameters.require_exact_three_prime_end {
+                    "yes"
+                } else {
+                    "no"
+                },
+                pcr.parameters.min_product,
+                pcr.parameters.max_product,
+                if pcr.parameters.circular_products {
+                    "yes"
+                } else {
+                    "no"
+                },
+            ));
+        }
+
+        Provenance::Unknown => output.push_str("- Method: unknown\n\n"),
+    }
+
+    output
+}
+
+fn primer_ref_line(label: &str, primer: &PrimerRef) -> String {
+    let site = match (primer.site_start, primer.site_direction) {
+        (Some(start), Some(direction)) => format!(", site {start} ({})", direction.symbol()),
+        (Some(start), None) => format!(", site {start}"),
+        _ => String::new(),
+    };
+
+    format!(
+        "- {}: **{}** `{}` (tail {} nt{}, {} mismatch(es))\n",
+        label,
+        primer.name,
+        primer.sequence,
+        primer.tail_len,
+        site,
+        primer.mismatches.len(),
+    )
 }
 
 pub fn gc_content(residues: &str) -> f64 {
@@ -146,7 +230,9 @@ pub fn write_path(data: &DocumentData, path: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::model::primer::Primer;
+    use crate::model::provenance::{PcrParameters, PcrProvenance, TemplateRef};
     use crate::model::{Feature, Sequence, Strand, Topology};
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -200,5 +286,77 @@ mod tests {
         );
         assert!(written.exists());
         std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    fn provenance_document() -> DocumentData {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = "Amplicon".into();
+        sequence.residues = "AAAACCCCGGGG".into();
+
+        let mut data = DocumentData::new(sequence);
+
+        data.provenance = Some(Provenance::Pcr(PcrProvenance {
+            created_at: "2026-01-01T00:00:00Z".into(),
+            application: "0.1.0".into(),
+            template: TemplateRef {
+                name: "Template".into(),
+                topology: Topology::Linear,
+                length: 12,
+                source: Some(PathBuf::from("/tmp/template.gb")),
+                fingerprint: "0123456789abcdef".into(),
+            },
+            forward: PrimerRef {
+                name: "F".into(),
+                sequence: "CCCC".into(),
+                tail_len: 0,
+                site_start: Some(4),
+                site_direction: Some(Strand::Forward),
+                mismatches: Vec::new(),
+            },
+            reverse: PrimerRef {
+                name: "R".into(),
+                sequence: "CCCC".into(),
+                tail_len: 0,
+                site_start: Some(8),
+                site_direction: Some(Strand::Reverse),
+                mismatches: Vec::new(),
+            },
+            product_len: 8,
+            parameters: PcrParameters {
+                max_mismatches: 0,
+                three_prime_window: 5,
+                max_three_prime_mismatches: Some(0),
+                require_exact_three_prime_end: true,
+                min_product: 1,
+                max_product: 5_000,
+                circular_products: false,
+            },
+        }));
+
+        data
+    }
+
+    #[test]
+    fn report_includes_pcr_provenance() {
+        let report = markdown(&provenance_document());
+
+        assert!(report.contains("## Provenance"));
+        assert!(report.contains("- Method: PCR"));
+        assert!(report.contains("Created: 2026-01-01T00:00:00Z"));
+        assert!(report.contains("**Template**"));
+        assert!(report.contains("/tmp/template.gb"));
+        assert!(report.contains("**F**"));
+        assert!(report.contains("site 4 (+)"));
+        assert!(report.contains("site 8 (−)"));
+        assert!(report.contains("- Product length: 8 bp"));
+        assert!(report.contains("max mismatches 0"));
+    }
+
+    #[test]
+    fn report_without_provenance_omits_the_section() {
+        let data = DocumentData::new(Sequence::new_empty(SeqKind::Dna));
+
+        assert!(!markdown(&data).contains("## Provenance"));
     }
 }

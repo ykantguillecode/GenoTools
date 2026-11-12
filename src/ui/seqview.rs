@@ -25,6 +25,7 @@ use crate::restriction::{Digest, ENZYMES};
 use crate::search::{Marks, SearchState};
 use crate::ui::digest_ui;
 use crate::ui::edit_input::EditCmd;
+use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
 use crate::ui::status_bar;
@@ -155,6 +156,8 @@ pub(crate) struct DocumentDerived {
     pub annotation_count: usize,
 
     pub primer_sites: PrimerDerived,
+
+    pub pcr: PcrDerived,
 }
 
 impl DocumentDerived {
@@ -171,6 +174,8 @@ impl DocumentDerived {
             annotation_count: sequence.features.len(),
 
             primer_sites: PrimerDerived::default(),
+
+            pcr: PcrDerived::default(),
         }
     }
 
@@ -618,6 +623,9 @@ pub struct SeqViewState {
     /// La lista de oligos pertenece a DocumentData.
     pub(crate) primers: PrimersState,
 
+    /// Controles y simulación de PCR.
+    pub(crate) pcr: PcrState,
+
     pub request_tab: Option<DocTab>,
 }
 
@@ -668,6 +676,8 @@ impl SeqViewState {
             feature_ui: FeatureUi::default(),
 
             primers: PrimersState::default(),
+
+            pcr: PcrState::default(),
 
             request_tab: None,
         }
@@ -827,7 +837,7 @@ pub(crate) fn refresh_orfs(
 
 // ---------- Punto de entrada ----------
 
-pub fn show(ui: &mut egui::Ui, document: &mut Document) {
+pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     document.flush_analysis(ui.ctx());
 
     let changes = display_panel::header(
@@ -853,7 +863,10 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) {
 
     let origin = ui.next_widget_position();
 
+    let template_source = document.storage.source.clone();
+
     let mut command = None;
+    let mut new_document = None;
 
     {
         let Document {
@@ -901,6 +914,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) {
             DocTab::Primers => {
                 primers_page::show(ui, data, view, &mut derived.primer_sites);
             }
+
+            DocTab::Pcr => {
+                new_document =
+                    pcr_page::show(ui, data, view, &mut derived.pcr, template_source.clone());
+            }
         }
 
         feature_menu::show(ui.ctx(), data, &display, view);
@@ -934,6 +952,8 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) {
 
         ui.ctx().request_repaint();
     }
+
+    new_document
 }
 
 fn map_placeholder(ui: &mut egui::Ui, sequence: &Sequence) {

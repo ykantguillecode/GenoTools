@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
-use crate::model::{DocumentData, Feature, SeqKind, Strand, Topology};
+use crate::model::provenance::{PcrParameters, PcrProvenance, PrimerRef, TemplateRef};
+use crate::model::{DocumentData, Feature, Provenance, SeqKind, Strand, Topology};
 use crate::seqview::Document;
 
 use super::{load_session, save_session};
@@ -81,6 +82,31 @@ fn document(name: &str) -> Document {
     };
 
     Document::from_data(data)
+}
+
+fn pcr_provenance(document: &Document) -> Provenance {
+    let sequence = &document.data.sequence;
+
+    let forward = &document.data.primers[0];
+    let reverse = &document.data.primers[1];
+
+    Provenance::Pcr(PcrProvenance {
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        application: "gene-rs-test".to_owned(),
+        template: TemplateRef::new(sequence, None),
+        forward: PrimerRef::new(forward, Some((0, Strand::Forward)), &[]),
+        reverse: PrimerRef::new(reverse, Some((12, Strand::Reverse)), &[]),
+        product_len: 20,
+        parameters: PcrParameters {
+            max_mismatches: 0,
+            three_prime_window: 5,
+            max_three_prime_mismatches: Some(0),
+            require_exact_three_prime_end: true,
+            min_product: 50,
+            max_product: 5_000,
+            circular_products: false,
+        },
+    })
 }
 
 #[test]
@@ -305,4 +331,65 @@ fn invalid_session_does_not_return_documents() {
     let _ = std::fs::remove_file(&path);
 
     let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
+fn session_round_trip_preserves_provenance() {
+    let directory = temporary_directory();
+
+    let path = directory.join("provenance.grsx");
+
+    let mut original = document("Amplicon");
+
+    original.data.provenance = Some(pcr_provenance(&original));
+
+    save_session(&path, &[&original], Some(0)).unwrap();
+
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(
+        loaded.documents[0].data.provenance,
+        original.data.provenance,
+    );
+
+    assert!(!loaded.documents[0].is_dirty(),);
+
+    let _ = std::fs::remove_file(&path);
+
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
+fn documents_without_provenance_are_still_valid() {
+    let json = r#"{
+        "data": {
+            "sequence": {
+                "name": "Old",
+                "description": "",
+                "kind": "Dna",
+                "topology": "Linear",
+                "residues": "ACGT",
+                "features": []
+            },
+            "primers": [],
+            "reaction": {
+                "oligo_nm": 50.0,
+                "mono_mm": 50.0,
+                "mg_mm": 1.5,
+                "dntp_mm": 0.6
+            }
+        },
+        "storage": {
+            "source": null,
+            "save_path": null,
+            "export_path": null
+        }
+    }"#;
+
+    let stored = StoredDocument::from_json(json).unwrap();
+
+    let document = stored.to_document().unwrap();
+
+    assert!(document.data.provenance.is_none(),);
+    assert_eq!(document.data.sequence.name, "Old",);
 }

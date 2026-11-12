@@ -14,7 +14,7 @@
 use crate::analysis::iupac::revcomp;
 use crate::model::{SeqKind, Sequence, Strand, Topology};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingSite {
     /// Inicio del sitio sobre la referencia, base 0.
     pub start: usize,

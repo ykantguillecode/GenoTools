@@ -184,6 +184,8 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
             (DocTab::Sequence, "Sequence"),
             (DocTab::Enzymes, "Enzymes"),
             (DocTab::Digest, "Digest"),
+            (DocTab::Primers, "Primers"),
+            (DocTab::Pcr, "PCR"),
         ] {
             if check_item(ui, name, st.tab == Some(tab), st.has_doc) {
                 *action = HomeAction::SetDocTab(tab);

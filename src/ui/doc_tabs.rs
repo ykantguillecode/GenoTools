@@ -9,15 +9,17 @@ pub enum DocTab {
     Enzymes,
     Digest,
     Primers,
+    Pcr,
 }
 
 impl DocTab {
-    const ALL: [DocTab; 5] = [
+    const ALL: [DocTab; 6] = [
         DocTab::Map,
         DocTab::Sequence,
         DocTab::Enzymes,
         DocTab::Digest,
         DocTab::Primers,
+        DocTab::Pcr,
     ];
 
     fn label(self) -> &'static str {
@@ -27,6 +29,7 @@ impl DocTab {
             DocTab::Enzymes => "Enzymes",
             DocTab::Digest => "Digest",
             DocTab::Primers => "Primers",
+            DocTab::Pcr => "PCR",
         }
     }
 }
