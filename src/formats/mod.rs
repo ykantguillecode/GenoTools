@@ -1,15 +1,30 @@
+pub mod dna;
 pub mod fasta;
 pub mod genbank;
 
 use crate::model::Sequence;
+use crate::model::primer::Primer;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub enum ParseError {
     Io(std::io::Error),
-    Format { line: usize, msg: String },
+    Format {
+        line: usize,
+        msg: String,
+    },
     Unsupported(String),
+    Path {
+        path: PathBuf,
+        source: Box<ParseError>,
+    },
+}
+
+#[derive(Debug)]
+pub struct ImportedSequence {
+    pub sequence: Sequence,
+    pub primers: Vec<Primer>,
 }
 
 impl fmt::Display for ParseError {
@@ -18,11 +33,22 @@ impl fmt::Display for ParseError {
             ParseError::Io(e) => write!(f, "error de lectura: {e}"),
             ParseError::Format { line, msg } => write!(f, "línea {line}: {msg}"),
             ParseError::Unsupported(ext) => write!(f, "formato no soportado todavía ({ext})"),
+            ParseError::Path { path, source } => {
+                write!(f, "archivo «{}»: {source}", path.display())
+            }
         }
     }
 }
 
-impl std::error::Error for ParseError {}
+impl std::error::Error for ParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ParseError::Io(error) => Some(error),
+            ParseError::Path { source, .. } => Some(source.as_ref()),
+            ParseError::Format { .. } | ParseError::Unsupported(_) => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for ParseError {
     fn from(e: std::io::Error) -> Self {
@@ -31,20 +57,51 @@ impl From<std::io::Error> for ParseError {
 }
 
 pub fn read_path(path: &Path) -> Result<Vec<Sequence>, ParseError> {
+    Ok(read_imported_path(path)?
+        .into_iter()
+        .map(|imported| imported.sequence)
+        .collect())
+}
+
+pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseError> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
 
-    match ext.as_str() {
+    let result = match ext.as_str() {
         "fa" | "fasta" | "fna" | "faa" | "fas" => {
-            let text = std::fs::read_to_string(path)?;
-            fasta::parse(&text)
+            let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
+            fasta::parse(&text).map(|sequences| {
+                sequences
+                    .into_iter()
+                    .map(|sequence| ImportedSequence {
+                        sequence,
+                        primers: Vec::new(),
+                    })
+                    .collect()
+            })
         }
         "gb" | "gbk" | "genbank" | "gbff" => {
-            let text = std::fs::read_to_string(path)?;
-            genbank::parse(&text)
+            let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
+            genbank::parse(&text).map(|sequences| {
+                sequences
+                    .into_iter()
+                    .map(|sequence| ImportedSequence {
+                        sequence,
+                        primers: Vec::new(),
+                    })
+                    .collect()
+            })
+        }
+        "dna" => {
+            let bytes = std::fs::read(path).map_err(ParseError::Io)?;
+            dna::parse(&bytes).map(|imported| vec![imported])
         }
         other => Err(ParseError::Unsupported(format!(".{other}"))),
-    }
+    };
+    result.map_err(|source| ParseError::Path {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })
 }
