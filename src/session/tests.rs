@@ -466,6 +466,121 @@ fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
 }
 
 #[test]
+fn designed_junction_session_round_trip_preserves_product_and_internal_primer() {
+    let directory = temporary_directory();
+
+    let path = directory.join("designed-junction.grsx");
+
+    let mut left = Sequence::new_empty(SeqKind::Dna);
+
+    left.name = "Left".to_owned();
+    left.residues = "AAAACCCCGGGG".to_owned();
+
+    let mut right = Sequence::new_empty(SeqKind::Dna);
+
+    right.name = "Right".to_owned();
+    right.residues = "TTTTAAAA".to_owned();
+
+    let fragments = [
+        AssemblyFragment::forward(&left),
+        AssemblyFragment::forward(&right),
+    ];
+
+    let assembly = overlap::assemble_designed(&fragments, 4).expect("designed assembly");
+
+    let options = AssemblyOptions {
+        min_overlap: 4,
+        max_overlap: 4,
+    };
+
+    let sources = [Some(PathBuf::from("/tmp/left.gb")), None];
+
+    let provenance = OverlapProvenance::from_assembly(&fragments, &sources, &assembly, &options)
+        .expect("designed provenance");
+
+    assert_eq!(provenance.designed_junctions.len(), 1);
+    assert_eq!(provenance.designed_junctions[0].left, 0);
+    assert_eq!(provenance.designed_junctions[0].right, 1);
+    assert_eq!(provenance.designed_junctions[0].overlap_len, 4);
+    assert_eq!(provenance.designed_junctions[0].sequence, "GGGG");
+
+    let data = assembly_product::product_document(
+        &assembly,
+        provenance.clone(),
+        Vec::new(),
+        "Designed assembly".into(),
+    );
+
+    let product = Document::from_data(data);
+
+    let design_options = DesignOptions {
+        min_len: 4,
+        max_len: 4,
+        preferred_len: 4,
+        min_tm: -200.0,
+        max_tm: 200.0,
+        preferred_tm: 0.0,
+        max_tm_difference: 200.0,
+        min_gc: 0.0,
+        max_gc: 100.0,
+        min_product: 1,
+        max_product: 10_000,
+        flank: 10,
+        max_results: 10,
+    };
+
+    let internal = assembly_primers::design_internal_primers(
+        &fragments,
+        &assembly,
+        &TmParams::default(),
+        &design_options,
+    )
+    .expect("designed internal primers");
+
+    assert_eq!(internal.len(), 1);
+    assert_eq!(internal[0].primer.name, "Right_F_j1");
+    assert_eq!(internal[0].primer.tail(), "GGGG");
+
+    let mut right_document = Document::from_data(DocumentData::new(right));
+
+    right_document.data.primers.push(internal[0].primer.clone());
+
+    assert!(right_document.is_dirty());
+
+    save_session(&path, &[&product, &right_document], Some(0)).expect("session save");
+
+    let loaded = load_session(&path).expect("session load");
+
+    let restored_product = &loaded.documents[0];
+    let restored_right = &loaded.documents[1];
+
+    assert_eq!(
+        restored_product.data.sequence.residues,
+        "AAAACCCCGGGGTTTTAAAA"
+    );
+    assert_eq!(
+        restored_product.data.provenance,
+        Some(Provenance::Overlap(provenance.clone())),
+    );
+    assert_eq!(
+        restored_right.data.primers,
+        vec![internal[0].primer.clone()]
+    );
+    assert_eq!(restored_right.data.primers[0].tail_len, 4);
+    assert!(!restored_right.is_dirty());
+
+    let report = crate::report::markdown(&restored_product.data);
+
+    assert!(report.contains("- Designed junctions:"));
+    assert!(report.contains("**Left → Right**"));
+    assert!(report.contains("`GGGG` (4 bp)"));
+    assert!(report.contains("- Product length: 20 bp"));
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
 fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report() {
     let directory = temporary_directory();
 

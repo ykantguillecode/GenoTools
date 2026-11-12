@@ -22,6 +22,8 @@ use crate::ui::assembly_product::product_document;
 
 const DEFAULT_NAME: &str = "Overlap assembly";
 
+const DEFAULT_DESIGNED_OVERLAP: usize = 20;
+
 /// Sal del id raíz del modal. Es constante para conservar la identidad de
 /// la ventana entre frames y no depender de la pila de widgets.
 const MODAL_ID_SALT: &str = "gene-rs.overlap-assembly.modal";
@@ -41,6 +43,13 @@ pub(crate) struct Candidate<'a> {
     pub primers: &'a [Primer],
 
     pub reaction: TmParams,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssemblyMode {
+    Automatic,
+
+    Designed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +73,10 @@ pub(crate) struct AssemblyState {
 
     options: AssemblyOptions,
 
+    mode: AssemblyMode,
+
+    designed_overlap: usize,
+
     name: String,
 
     forward_external: Option<PrimerChoice>,
@@ -83,6 +96,10 @@ impl Default for AssemblyState {
             parts: Vec::new(),
 
             options: AssemblyOptions::default(),
+
+            mode: AssemblyMode::Automatic,
+
+            designed_overlap: DEFAULT_DESIGNED_OVERLAP,
 
             name: DEFAULT_NAME.to_owned(),
 
@@ -221,7 +238,11 @@ impl AssemblyState {
             return Err(AssemblyError::TooFewFragments);
         }
 
-        overlap::assemble(&fragments, &self.options)
+        match self.mode {
+            AssemblyMode::Automatic => overlap::assemble(&fragments, &self.options),
+
+            AssemblyMode::Designed => overlap::assemble_designed(&fragments, self.designed_overlap),
+        }
     }
 
     fn reaction(&self, candidates: &[Candidate<'_>]) -> TmParams {
@@ -558,39 +579,84 @@ pub(crate) fn show(
 
                 ui.separator();
 
-                let mut overlap_changed = false;
+                let mode_before = state.mode;
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Solapamiento mínimo:");
+                    ui.label("Método de unión:");
 
-                    overlap_changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut state.options.min_overlap)
-                                .range(1..=1_000)
-                                .speed(0.2),
-                        )
-                        .changed();
+                    ui.selectable_value(&mut state.mode, AssemblyMode::Automatic, "Automática");
 
-                    ui.label("máximo:");
-
-                    overlap_changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut state.options.max_overlap)
-                                .range(1..=10_000)
-                                .speed(0.2),
-                        )
-                        .changed();
-
-                    ui.label("pb");
+                    ui.selectable_value(&mut state.mode, AssemblyMode::Designed, "Diseñada");
                 });
 
-                if state.options.max_overlap < state.options.min_overlap {
-                    state.options.max_overlap = state.options.min_overlap;
-                    overlap_changed = true;
+                if state.mode != mode_before {
+                    state.invalidate_internal_primers();
                 }
 
-                if overlap_changed {
-                    state.invalidate_internal_primers();
+                match state.mode {
+                    AssemblyMode::Automatic => {
+                        let mut overlap_changed = false;
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Solapamiento mínimo:");
+
+                            overlap_changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut state.options.min_overlap)
+                                        .range(1..=1_000)
+                                        .speed(0.2),
+                                )
+                                .changed();
+
+                            ui.label("máximo:");
+
+                            overlap_changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut state.options.max_overlap)
+                                        .range(1..=10_000)
+                                        .speed(0.2),
+                                )
+                                .changed();
+
+                            ui.label("pb");
+                        });
+
+                        if state.options.max_overlap < state.options.min_overlap {
+                            state.options.max_overlap = state.options.min_overlap;
+                            overlap_changed = true;
+                        }
+
+                        if overlap_changed {
+                            state.invalidate_internal_primers();
+                        }
+                    }
+
+                    AssemblyMode::Designed => {
+                        let mut overlap_changed = false;
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Homología desde el extremo izquierdo:");
+
+                            overlap_changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut state.designed_overlap)
+                                        .range(1..=100)
+                                        .speed(0.2),
+                                )
+                                .changed();
+
+                            ui.label("pb");
+                        });
+
+                        ui.weak(
+                            "El extremo 3′ de cada fragmento izquierdo se añade como \
+                             cola al forward del derecho. El derecho no necesita solapar.",
+                        );
+
+                        if overlap_changed {
+                            state.invalidate_internal_primers();
+                        }
+                    }
                 }
 
                 let result = state.assemble(candidates);
@@ -608,7 +674,7 @@ pub(crate) fn show(
                         egui::Grid::new("assembly_junctions")
                             .striped(true)
                             .show(ui, |ui| {
-                                for title in ["Unión", "Solapamiento", "En el producto"] {
+                                for title in ["Unión", "Tipo", "Solapamiento", "En el producto"] {
                                     ui.strong(title);
                                 }
 
@@ -638,7 +704,18 @@ pub(crate) fn show(
                                         .unwrap_or("?");
 
                                     ui.monospace(format!("{left} → {right}"));
-                                    ui.monospace(format!("{} pb", junction.overlap_len));
+                                    ui.monospace(junction.kind.label());
+
+                                    let overlap = assembly
+                                        .residues
+                                        .get(junction.product_start..junction.product_end)
+                                        .unwrap_or("");
+
+                                    ui.monospace(format!(
+                                        "{} pb · {}",
+                                        junction.overlap_len, overlap
+                                    ));
+
                                     ui.monospace(format!(
                                         "{}–{}",
                                         junction.product_start + 1,
@@ -732,10 +809,17 @@ pub(crate) fn show(
 
                 ui.strong("Primers internos");
 
-                ui.weak(
-                    "El forward del fragmento derecho lleva el solapamiento como cola 5′; \
-                     el reverse del izquierdo lleva su reverso complementario.",
-                );
+                ui.weak(match state.mode {
+                    AssemblyMode::Automatic => {
+                        "El forward del fragmento derecho lleva el solapamiento como cola 5′; \
+                         el reverse del izquierdo lleva su reverso complementario."
+                    }
+
+                    AssemblyMode::Designed => {
+                        "Solo se diseña el forward del fragmento derecho: el izquierdo ya \
+                         termina en la homología y no necesita una cola."
+                    }
+                });
 
                 if let Some(error) = &state.internal_error {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -895,11 +979,20 @@ pub(crate) fn show(
                                 None => (None, Vec::new()),
                             };
 
+                            let provenance_options = match state.mode {
+                                AssemblyMode::Automatic => state.options.clone(),
+
+                                AssemblyMode::Designed => AssemblyOptions {
+                                    min_overlap: state.designed_overlap,
+                                    max_overlap: state.designed_overlap,
+                                },
+                            };
+
                             match OverlapProvenance::from_assembly(
                                 &fragments,
                                 &sources,
                                 assembly,
-                                &state.options,
+                                &provenance_options,
                             ) {
                                 Ok(mut provenance) => {
                                     provenance.external_primers = external_provenance;
@@ -976,6 +1069,68 @@ mod tests {
                 reaction: TmParams::default(),
             },
         ]
+    }
+
+    #[test]
+    fn designed_mode_assembles_fragments_without_an_existing_overlap() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "TTTTAAAA");
+        let candidates = candidates(&left, &right);
+
+        let mut state = AssemblyState::default();
+
+        state.mode = AssemblyMode::Designed;
+        state.designed_overlap = 4;
+        state.open();
+        state.add(0);
+        state.add(1);
+
+        let assembly = state.assemble(&candidates).expect("designed assembly");
+
+        assert_eq!(assembly.residues, "AAAACCCCGGGGTTTTAAAA");
+        assert_eq!(assembly.junctions.len(), 1);
+        assert_eq!(
+            assembly.junctions[0].kind,
+            crate::analysis::overlap::JunctionKind::Designed,
+        );
+
+        let fragments = state.fragments(&candidates);
+        let primers = assembly_primers::design_internal_primers(
+            &fragments,
+            &assembly,
+            &TmParams::default(),
+            &DesignOptions {
+                min_len: 4,
+                max_len: 4,
+                preferred_len: 4,
+                min_tm: -200.0,
+                max_tm: 200.0,
+                preferred_tm: 0.0,
+                max_tm_difference: 200.0,
+                min_gc: 0.0,
+                max_gc: 100.0,
+                min_product: 1,
+                max_product: 10_000,
+                flank: 10,
+                max_results: 10,
+            },
+        )
+        .expect("designed internal primers");
+
+        assert_eq!(primers.len(), 1);
+        assert_eq!(primers[0].binding_start, 0);
+        assert_eq!(primers[0].primer.sequence, "GGGGTTTT");
+
+        state.internal_primers = primers;
+        state.internal_error = Some("stale".to_owned());
+        state.invalidate_internal_primers();
+
+        assert!(state.internal_primers.is_empty());
+        assert!(state.internal_error.is_none());
+
+        state.mode = AssemblyMode::Automatic;
+
+        assert!(state.assemble(&candidates).is_err());
     }
 
     #[test]
@@ -1292,6 +1447,59 @@ mod tests {
         assert!(output.is_none());
         assert!(state.open);
         assert_eq!(state.internal_primers.len(), 2);
+    }
+
+    #[test]
+    fn modal_renders_designed_mode_without_an_existing_overlap() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "TTTTAAAA");
+        let candidates = candidates(&left, &right);
+
+        let mut state = AssemblyState::default();
+
+        state.mode = AssemblyMode::Designed;
+        state.designed_overlap = 4;
+        state.open();
+        state.add(0);
+        state.add(1);
+
+        let assembly = state.assemble(&candidates).expect("designed assembly");
+        let fragments = state.fragments(&candidates);
+
+        state.internal_primers = assembly_primers::design_internal_primers(
+            &fragments,
+            &assembly,
+            &TmParams::default(),
+            &DesignOptions {
+                min_len: 4,
+                max_len: 4,
+                preferred_len: 4,
+                min_tm: -200.0,
+                max_tm: 200.0,
+                preferred_tm: 0.0,
+                max_tm_difference: 200.0,
+                min_gc: 0.0,
+                max_gc: 100.0,
+                min_product: 1,
+                max_product: 10_000,
+                flank: 10,
+                max_results: 10,
+            },
+        )
+        .expect("designed internal primers");
+
+        let context = egui::Context::default();
+        let mut output = None;
+
+        let mut frame = context.run_ui(egui::RawInput::default(), |context| {
+            output = show(context, &candidates, &mut state);
+        });
+
+        frame.textures_delta.clear();
+
+        assert!(output.is_none());
+        assert!(state.open);
+        assert_eq!(state.internal_primers.len(), 1);
     }
 
     #[test]
