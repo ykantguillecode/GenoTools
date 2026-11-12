@@ -18,6 +18,7 @@ pub struct MenuState {
     pub tabs: Vec<String>,
     pub active: usize,
     pub has_session_path: bool,
+    pub sequence_docs: usize,
 }
 
 /// Devuelve true si se ha pedido cerrar la aplicación (botón rojo o File → Quit).
@@ -194,6 +195,12 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         ui.separator();
         if item(ui, "Reset Zoom", "", st.has_doc) {
             *action = HomeAction::ResetZoom;
+        }
+    });
+
+    ui.menu_button("Tools", |ui| {
+        if item(ui, "Overlap extension PCR…", "", st.sequence_docs >= 2) {
+            *action = HomeAction::OpenAssembly;
         }
     });
 
