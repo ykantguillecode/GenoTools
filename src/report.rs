@@ -148,6 +148,44 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             ));
         }
 
+        Provenance::Overlap(overlap) => {
+            output.push_str("- Method: Overlap extension PCR\n");
+
+            output.push_str(&format!(
+                "- Created: {} (gene-rs {})\n",
+                overlap.created_at, overlap.application,
+            ));
+
+            output.push_str(&format!("- Product length: {} bp\n", overlap.product_len));
+
+            output.push_str(&format!(
+                "- Parameters: overlap {}–{} bp\n",
+                overlap.parameters.min_overlap, overlap.parameters.max_overlap,
+            ));
+
+            output.push_str("- Fragments, in assembly order:\n");
+
+            for (index, fragment) in overlap.fragments.iter().enumerate() {
+                output.push_str(&format!(
+                    "  {}. **{}** ({}, {} bp, {}, overlap with previous {} bp); \
+                     fingerprint `{}`\n",
+                    index + 1,
+                    fragment.name,
+                    fragment.topology.label(),
+                    fragment.length,
+                    fragment.orientation.label(),
+                    fragment.overlap_with_previous,
+                    fragment.fingerprint,
+                ));
+
+                if let Some(source) = &fragment.source {
+                    output.push_str(&format!("     Source: `{}`\n", source.display()));
+                }
+            }
+
+            output.push('\n');
+        }
+
         Provenance::Unknown => output.push_str("- Method: unknown\n\n"),
     }
 
@@ -230,7 +268,10 @@ pub fn write_path(data: &DocumentData, path: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::model::primer::Primer;
-    use crate::model::provenance::{PcrParameters, PcrProvenance, TemplateRef};
+    use crate::model::provenance::{
+        OverlapFragmentRef, OverlapParameters, OverlapProvenance, PcrParameters, PcrProvenance,
+        TemplateRef,
+    };
     use crate::model::{Feature, Sequence, Strand, Topology};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -351,6 +392,63 @@ mod tests {
         assert!(report.contains("site 8 (−)"));
         assert!(report.contains("- Product length: 8 bp"));
         assert!(report.contains("max mismatches 0"));
+    }
+
+    fn overlap_document() -> DocumentData {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = "Assembly".into();
+        sequence.residues = "AAAACCCCGGGG".into();
+
+        let mut data = DocumentData::new(sequence);
+
+        data.provenance = Some(Provenance::Overlap(OverlapProvenance {
+            created_at: "2026-01-01T00:00:00Z".into(),
+            application: "0.1.0".into(),
+            fragments: vec![
+                OverlapFragmentRef {
+                    name: "Left".into(),
+                    topology: Topology::Linear,
+                    length: 12,
+                    source: Some(PathBuf::from("/tmp/left.gb")),
+                    fingerprint: "0123456789abcdef".into(),
+                    orientation: crate::analysis::overlap::Orientation::Forward,
+                    overlap_with_previous: 0,
+                },
+                OverlapFragmentRef {
+                    name: "Right".into(),
+                    topology: Topology::Linear,
+                    length: 12,
+                    source: None,
+                    fingerprint: "fedcba9876543210".into(),
+                    orientation: crate::analysis::overlap::Orientation::Reverse,
+                    overlap_with_previous: 4,
+                },
+            ],
+            parameters: OverlapParameters {
+                min_overlap: 4,
+                max_overlap: 12,
+            },
+            product_len: 20,
+        }));
+
+        data
+    }
+
+    #[test]
+    fn report_includes_overlap_provenance() {
+        let report = markdown(&overlap_document());
+
+        assert!(report.contains("## Provenance"));
+        assert!(report.contains("- Method: Overlap extension PCR"));
+        assert!(report.contains("- Product length: 20 bp"));
+        assert!(report.contains("overlap 4–12 bp"));
+        assert!(report.contains("**Left**"));
+        assert!(report.contains("Forward"));
+        assert!(report.contains("**Right**"));
+        assert!(report.contains("Reverse"));
+        assert!(report.contains("overlap with previous 4 bp"));
+        assert!(report.contains("/tmp/left.gb"));
     }
 
     #[test]

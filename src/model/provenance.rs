@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::anneal::Mismatch;
+use crate::analysis::overlap::{Assembly, AssemblyFragment, AssemblyOptions, Orientation};
 use crate::analysis::pcr::{PcrOptions, PcrProduct};
 use crate::model::primer::Primer;
 use crate::model::{Sequence, Strand, Topology};
@@ -23,6 +24,8 @@ use crate::time::utc_timestamp;
 #[serde(tag = "method", rename_all = "lowercase")]
 pub enum Provenance {
     Pcr(PcrProvenance),
+
+    Overlap(OverlapProvenance),
 
     #[serde(other)]
     Unknown,
@@ -218,6 +221,127 @@ impl From<&PcrOptions> for PcrParameters {
     }
 }
 
+/// Datos de un ensamblaje por solapamiento que produjo el documento.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlapProvenance {
+    pub created_at: String,
+
+    pub application: String,
+
+    /// Fragmentos en el orden y la orientación usados.
+    pub fragments: Vec<OverlapFragmentRef>,
+
+    pub parameters: OverlapParameters,
+
+    pub product_len: usize,
+}
+
+impl OverlapProvenance {
+    /// Construye la procedencia a partir de un ensamblaje válido.
+    pub fn from_assembly(
+        fragments: &[AssemblyFragment<'_>],
+        sources: &[Option<PathBuf>],
+        assembly: &Assembly,
+        options: &AssemblyOptions,
+    ) -> Result<Self, String> {
+        if fragments.len() < 2 {
+            return Err(
+                "Un ensamblaje necesita al menos dos fragmentos para registrar su procedencia."
+                    .to_owned(),
+            );
+        }
+
+        if fragments.len() != sources.len() {
+            return Err(
+                "Cada fragmento necesita una referencia de origen, aunque sea vacía.".to_owned(),
+            );
+        }
+
+        if assembly.placements.len() != fragments.len()
+            || assembly.junctions.len() + 1 != fragments.len()
+        {
+            return Err(
+                "El ensamblaje no coincide con la lista de fragmentos proporcionada.".to_owned(),
+            );
+        }
+
+        let mut references = Vec::with_capacity(fragments.len());
+
+        for (index, fragment) in fragments.iter().enumerate() {
+            let placement = assembly
+                .placements
+                .get(index)
+                .ok_or_else(|| "Falta la posición de un fragmento en el ensamblaje.".to_owned())?;
+
+            if placement.input != index || placement.orientation != fragment.orientation {
+                return Err(
+                    "El ensamblaje no coincide con el orden o la orientación de los fragmentos."
+                        .to_owned(),
+                );
+            }
+
+            references.push(OverlapFragmentRef {
+                name: fragment.sequence.name.clone(),
+                topology: fragment.sequence.topology,
+                length: fragment.sequence.len(),
+                source: sources[index].clone(),
+                fingerprint: fingerprint(&fragment.sequence.residues),
+                orientation: fragment.orientation,
+                overlap_with_previous: placement.overlap_with_previous,
+            });
+        }
+
+        Ok(Self {
+            created_at: utc_timestamp(),
+
+            application: env!("CARGO_PKG_VERSION").to_owned(),
+
+            fragments: references,
+
+            parameters: OverlapParameters::from(options),
+
+            product_len: assembly.len(),
+        })
+    }
+}
+
+/// Referencia persistente a un fragmento de un ensamblaje.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlapFragmentRef {
+    pub name: String,
+
+    pub topology: Topology,
+
+    pub length: usize,
+
+    #[serde(default)]
+    pub source: Option<PathBuf>,
+
+    pub fingerprint: String,
+
+    pub orientation: Orientation,
+
+    /// Solapamiento compartido con el fragmento anterior.
+    pub overlap_with_previous: usize,
+}
+
+/// Copia persistente de las opciones de ensamblaje.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlapParameters {
+    pub min_overlap: usize,
+
+    pub max_overlap: usize,
+}
+
+impl From<&AssemblyOptions> for OverlapParameters {
+    fn from(options: &AssemblyOptions) -> Self {
+        Self {
+            min_overlap: options.min_overlap,
+            max_overlap: options.max_overlap,
+        }
+    }
+}
+
 /// Huella FNV-1a de 64 bits de una secuencia, en hexadecimal.
 ///
 /// Conserva mayúsculas y minúsculas para distinguir plantillas que solo
@@ -389,6 +513,111 @@ mod tests {
             PcrProvenance::from_product(&template, None, &forward, &reverse, rejected, &options,)
                 .is_err(),
         );
+    }
+
+    fn overlap_fragment(name: &str, residues: &str) -> Sequence {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = name.to_owned();
+        sequence.residues = residues.to_owned();
+
+        sequence
+    }
+
+    #[test]
+    fn from_assembly_records_fragments_in_order() {
+        let left = overlap_fragment("Left", "AAAACCCCGGGG");
+        let right = overlap_fragment("Right", "TTTTAAAACCCC");
+
+        let fragments = [
+            crate::analysis::overlap::AssemblyFragment::forward(&left),
+            crate::analysis::overlap::AssemblyFragment::reverse(&right),
+        ];
+
+        let options = crate::analysis::overlap::AssemblyOptions {
+            min_overlap: 4,
+            max_overlap: 12,
+        };
+
+        let assembly =
+            crate::analysis::overlap::assemble(&fragments, &options).expect("overlap assembly");
+
+        let sources = [Some(PathBuf::from("/tmp/left.gb")), None];
+
+        let provenance =
+            OverlapProvenance::from_assembly(&fragments, &sources, &assembly, &options)
+                .expect("overlap provenance");
+
+        assert_eq!(provenance.product_len, 20);
+        assert_eq!(provenance.fragments.len(), 2);
+        assert_eq!(provenance.fragments[0].name, "Left");
+        assert_eq!(provenance.fragments[0].length, 12);
+        assert_eq!(
+            provenance.fragments[0].source,
+            Some(PathBuf::from("/tmp/left.gb"))
+        );
+        assert_eq!(provenance.fragments[0].orientation, Orientation::Forward);
+        assert_eq!(provenance.fragments[0].overlap_with_previous, 0);
+        assert_eq!(provenance.fragments[1].name, "Right");
+        assert_eq!(provenance.fragments[1].orientation, Orientation::Reverse);
+        assert_eq!(provenance.fragments[1].overlap_with_previous, 4);
+        assert_eq!(provenance.parameters.min_overlap, 4);
+        assert_eq!(provenance.parameters.max_overlap, 12);
+    }
+
+    #[test]
+    fn from_assembly_rejects_mismatched_sources() {
+        let left = overlap_fragment("Left", "AAAACCCCGGGG");
+        let right = overlap_fragment("Right", "GGGGTTTTAAAA");
+
+        let fragments = [
+            crate::analysis::overlap::AssemblyFragment::forward(&left),
+            crate::analysis::overlap::AssemblyFragment::forward(&right),
+        ];
+
+        let options = crate::analysis::overlap::AssemblyOptions {
+            min_overlap: 4,
+            max_overlap: 12,
+        };
+
+        let assembly =
+            crate::analysis::overlap::assemble(&fragments, &options).expect("overlap assembly");
+
+        assert!(
+            OverlapProvenance::from_assembly(&fragments, &[None], &assembly, &options,).is_err(),
+        );
+    }
+
+    #[test]
+    fn overlap_provenance_serializes_with_a_method_tag() {
+        let left = overlap_fragment("Left", "AAAACCCCGGGG");
+        let right = overlap_fragment("Right", "GGGGTTTTAAAA");
+
+        let fragments = [
+            crate::analysis::overlap::AssemblyFragment::forward(&left),
+            crate::analysis::overlap::AssemblyFragment::forward(&right),
+        ];
+
+        let options = crate::analysis::overlap::AssemblyOptions {
+            min_overlap: 4,
+            max_overlap: 12,
+        };
+
+        let assembly =
+            crate::analysis::overlap::assemble(&fragments, &options).expect("overlap assembly");
+
+        let provenance = Provenance::Overlap(
+            OverlapProvenance::from_assembly(&fragments, &[None, None], &assembly, &options)
+                .expect("overlap provenance"),
+        );
+
+        let json = serde_json::to_string(&provenance).unwrap();
+
+        assert!(json.contains("\"method\":\"overlap\""));
+
+        let restored: Provenance = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(restored, provenance);
     }
 
     #[test]
