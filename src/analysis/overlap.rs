@@ -9,6 +9,12 @@
 //! El producto conserva las bases del fragmento izquierdo en la zona de
 //! solapamiento y añade solo la parte nueva del fragmento derecho.
 //!
+//! Además del ensamblaje por detección, `assemble_designed` permite crear
+//! una unión a partir de las últimas bases del fragmento izquierdo. En ese
+//! modo el fragmento derecho no necesita contener el solapamiento: se
+//! añadirá con un primer forward, y el producto será la concatenación de
+//! ambos fragmentos con una sola copia de la homología.
+//!
 //! Coordenadas base 0; los intervalos son semiabiertos `[start, end)`.
 
 use serde::{Deserialize, Serialize};
@@ -119,6 +125,17 @@ pub enum AssemblyError {
         index: usize,
         overlap_len: usize,
     },
+
+    InvalidDesignedOverlap {
+        message: String,
+    },
+
+    /// El fragmento derecho ya contiene el solapamiento en su inicio.
+    DesignedOverlapAlreadyPresent {
+        left: usize,
+        right: usize,
+        overlap_len: usize,
+    },
 }
 
 impl std::fmt::Display for AssemblyError {
@@ -167,6 +184,22 @@ impl std::fmt::Display for AssemblyError {
                 "el solapamiento de {overlap_len} base(s) consume por completo el fragmento {}",
                 index + 1,
             ),
+
+            Self::InvalidDesignedOverlap { message } => {
+                write!(formatter, "unión diseñada no válida: {message}")
+            }
+
+            Self::DesignedOverlapAlreadyPresent {
+                left,
+                right,
+                overlap_len,
+            } => write!(
+                formatter,
+                "el fragmento {} ya empieza por el solapamiento de {overlap_len} base(s) \
+                 tomado del fragmento {}; usa el modo automático para consumirlo",
+                right + 1,
+                left + 1,
+            ),
         }
     }
 }
@@ -174,6 +207,25 @@ impl std::fmt::Display for AssemblyError {
 impl std::error::Error for AssemblyError {}
 
 // ---------- Resultado ----------
+
+/// Origen del solapamiento de una unión.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JunctionKind {
+    /// Se detectó un sufijo del izquierdo igual al prefijo del derecho.
+    Detected,
+
+    /// Se tomó del extremo del izquierdo y se añadirá al derecho mediante un primer.
+    Designed,
+}
+
+impl JunctionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Detected => "Detectada",
+            Self::Designed => "Diseñada",
+        }
+    }
+}
 
 /// Unión entre dos fragmentos consecutivos.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +235,8 @@ pub struct Junction {
     pub right: usize,
 
     pub overlap_len: usize,
+
+    pub kind: JunctionKind,
 
     /// Inicio de la zona de solapamiento en el producto, base 0.
     pub product_start: usize,
@@ -198,7 +252,9 @@ pub struct FragmentPlacement {
 
     pub orientation: Orientation,
 
-    /// Inicio del fragmento en el producto, incluyendo el solapamiento.
+    /// Inicio de la secuencia aportada por el fragmento. En una unión
+    /// detectada incluye el solapamiento; en una diseñada el solapamiento
+    /// queda en el extremo del fragmento izquierdo.
     pub start: usize,
 
     /// Final exclusivo del fragmento en el producto.
@@ -231,12 +287,7 @@ impl Assembly {
 
 // ---------- Ensamblaje ----------
 
-pub fn assemble(
-    fragments: &[AssemblyFragment<'_>],
-    options: &AssemblyOptions,
-) -> Result<Assembly, AssemblyError> {
-    validate_options(options)?;
-
+fn oriented_fragments(fragments: &[AssemblyFragment<'_>]) -> Result<Vec<String>, AssemblyError> {
     if fragments.len() < 2 {
         return Err(AssemblyError::TooFewFragments);
     }
@@ -267,6 +318,17 @@ pub fn assemble(
             Orientation::Reverse => revcomp(&sequence.residues),
         });
     }
+
+    Ok(oriented)
+}
+
+pub fn assemble(
+    fragments: &[AssemblyFragment<'_>],
+    options: &AssemblyOptions,
+) -> Result<Assembly, AssemblyError> {
+    validate_options(options)?;
+
+    let oriented = oriented_fragments(fragments)?;
 
     let mut residues = oriented[0].clone();
 
@@ -323,6 +385,7 @@ pub fn assemble(
             left: left_index,
             right: right_index,
             overlap_len: overlap,
+            kind: JunctionKind::Detected,
             product_start,
             product_end: product_start + overlap,
         });
@@ -356,6 +419,107 @@ fn validate_options(options: &AssemblyOptions) -> Result<(), AssemblyError> {
     }
 
     Ok(())
+}
+
+/// Ensambla fragmentos usando un solapamiento tomado del extremo 3′ del
+/// fragmento izquierdo. El fragmento derecho no necesita contenerlo: se
+/// añadirá mediante su primer forward. El producto es la concatenación de
+/// los fragmentos completos y conserva una sola copia del solapamiento.
+pub fn assemble_designed(
+    fragments: &[AssemblyFragment<'_>],
+    overlap_len: usize,
+) -> Result<Assembly, AssemblyError> {
+    let oriented = oriented_fragments(fragments)?;
+
+    if overlap_len == 0 {
+        return Err(AssemblyError::InvalidDesignedOverlap {
+            message: "la longitud del solapamiento debe ser al menos 1 base".to_owned(),
+        });
+    }
+
+    let mut residues = oriented[0].clone();
+
+    let mut features = mapped_features(fragments[0].sequence, fragments[0].orientation, 0);
+
+    let mut junctions = Vec::with_capacity(fragments.len() - 1);
+
+    let mut placements = vec![FragmentPlacement {
+        input: 0,
+        orientation: fragments[0].orientation,
+        start: 0,
+        end: residues.len(),
+        overlap_with_previous: 0,
+    }];
+
+    for right_index in 1..fragments.len() {
+        let left_index = right_index - 1;
+
+        let left = &oriented[left_index];
+        let right = &oriented[right_index];
+
+        if overlap_len >= left.len() {
+            return Err(AssemblyError::FragmentConsumed {
+                index: left_index,
+                overlap_len,
+            });
+        }
+
+        let overlap = &left[left.len() - overlap_len..];
+
+        if !overlap
+            .bytes()
+            .all(|base| matches!(base.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T'))
+        {
+            return Err(AssemblyError::InvalidDesignedOverlap {
+                message: format!(
+                    "el solapamiento tomado del fragmento {} contiene bases distintas de A, C, G y T",
+                    left_index + 1,
+                ),
+            });
+        }
+
+        if right.len() >= overlap_len && right[..overlap_len].eq_ignore_ascii_case(overlap) {
+            return Err(AssemblyError::DesignedOverlapAlreadyPresent {
+                left: left_index,
+                right: right_index,
+                overlap_len,
+            });
+        }
+
+        let product_start = residues.len();
+
+        residues.push_str(right);
+
+        features.extend(mapped_features(
+            fragments[right_index].sequence,
+            fragments[right_index].orientation,
+            product_start,
+        ));
+
+        placements.push(FragmentPlacement {
+            input: right_index,
+            orientation: fragments[right_index].orientation,
+            start: product_start,
+            end: product_start + right.len(),
+            overlap_with_previous: overlap_len,
+        });
+
+        junctions.push(Junction {
+            left: left_index,
+            right: right_index,
+            overlap_len,
+            kind: JunctionKind::Designed,
+            product_start: product_start - overlap_len,
+            product_end: product_start,
+        });
+    }
+
+    Ok(Assembly {
+        residues,
+        features,
+        junctions,
+        placements,
+    })
 }
 
 /// Mayor sufijo del fragmento izquierdo que coincide con el prefijo del derecho.
@@ -488,6 +652,7 @@ mod tests {
                 left: 0,
                 right: 1,
                 overlap_len: 8,
+                kind: JunctionKind::Detected,
                 product_start: 8,
                 product_end: 16,
             }],
@@ -508,6 +673,184 @@ mod tests {
         assert_eq!(assembly.features[0].ranges, vec![0..4]);
         assert_eq!(assembly.features[1].ranges, vec![8..12]);
         assert_eq!(assembly.features[2].ranges, vec![16..20]);
+    }
+
+    #[test]
+    fn designed_assembly_uses_the_left_overlap_once() {
+        let mut left = dna("Left", "AAAACCCCGGGG");
+
+        left.features
+            .push(feature("Left feature", 0, 4, Strand::Forward));
+
+        let mut right = dna("Right", "TTTTAAAA");
+
+        right
+            .features
+            .push(feature("Right feature", 0, 4, Strand::Forward));
+
+        let assembly = assemble_designed(
+            &[
+                AssemblyFragment::forward(&left),
+                AssemblyFragment::forward(&right),
+            ],
+            4,
+        )
+        .expect("designed assembly");
+
+        assert_eq!(assembly.residues, "AAAACCCCGGGGTTTTAAAA");
+        assert_eq!(assembly.len(), 20);
+
+        assert_eq!(
+            assembly.junctions,
+            vec![Junction {
+                left: 0,
+                right: 1,
+                overlap_len: 4,
+                kind: JunctionKind::Designed,
+                product_start: 8,
+                product_end: 12,
+            }],
+        );
+
+        assert_eq!(
+            assembly.placements[1],
+            FragmentPlacement {
+                input: 1,
+                orientation: Orientation::Forward,
+                start: 12,
+                end: 20,
+                overlap_with_previous: 4,
+            },
+        );
+
+        assert_eq!(assembly.features.len(), 2);
+        assert_eq!(assembly.features[0].ranges, vec![0..4]);
+        assert_eq!(assembly.features[1].ranges, vec![12..16]);
+    }
+
+    #[test]
+    fn designed_assembly_handles_reverse_orientation() {
+        let left = dna("Left", "AAAACCCCGGGG");
+
+        let mut right = dna("Right", "CCCCAAAA");
+
+        right
+            .features
+            .push(feature("Reverse feature", 0, 4, Strand::Forward));
+
+        let assembly = assemble_designed(
+            &[
+                AssemblyFragment::forward(&left),
+                AssemblyFragment::reverse(&right),
+            ],
+            4,
+        )
+        .expect("designed assembly");
+
+        assert_eq!(assembly.residues, "AAAACCCCGGGGTTTTGGGG");
+        assert_eq!(assembly.placements[1].orientation, Orientation::Reverse);
+        assert_eq!(assembly.features[0].ranges, vec![16..20]);
+        assert_eq!(assembly.features[0].strand, Strand::Reverse);
+    }
+
+    #[test]
+    fn designed_assembly_handles_three_fragments() {
+        let first = dna("First", "AAAACCCCGGGG");
+        let second = dna("Second", "TTTTAAAA");
+        let third = dna("Third", "CCCCGGGG");
+
+        let assembly = assemble_designed(
+            &[
+                AssemblyFragment::forward(&first),
+                AssemblyFragment::forward(&second),
+                AssemblyFragment::forward(&third),
+            ],
+            4,
+        )
+        .expect("designed assembly");
+
+        assert_eq!(assembly.residues, "AAAACCCCGGGGTTTTAAAACCCCGGGG");
+        assert_eq!(assembly.len(), 28);
+        assert_eq!(
+            assembly
+                .junctions
+                .iter()
+                .map(|junction| (junction.kind, junction.product_start, junction.product_end,))
+                .collect::<Vec<_>>(),
+            vec![
+                (JunctionKind::Designed, 8, 12),
+                (JunctionKind::Designed, 16, 20),
+            ],
+        );
+        assert_eq!(assembly.placements[1].start, 12);
+        assert_eq!(assembly.placements[2].start, 20);
+    }
+
+    #[test]
+    fn designed_assembly_rejects_an_overlap_already_present_on_the_right() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTT");
+
+        assert_eq!(
+            assemble_designed(
+                &[
+                    AssemblyFragment::forward(&left),
+                    AssemblyFragment::forward(&right),
+                ],
+                4,
+            ),
+            Err(AssemblyError::DesignedOverlapAlreadyPresent {
+                left: 0,
+                right: 1,
+                overlap_len: 4,
+            }),
+        );
+    }
+
+    #[test]
+    fn designed_assembly_validates_the_overlap() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "TTTTAAAA");
+
+        assert_eq!(
+            assemble_designed(
+                &[
+                    AssemblyFragment::forward(&left),
+                    AssemblyFragment::forward(&right),
+                ],
+                0,
+            ),
+            Err(AssemblyError::InvalidDesignedOverlap {
+                message: "la longitud del solapamiento debe ser al menos 1 base".to_owned(),
+            }),
+        );
+
+        assert_eq!(
+            assemble_designed(
+                &[
+                    AssemblyFragment::forward(&left),
+                    AssemblyFragment::forward(&right),
+                ],
+                12,
+            ),
+            Err(AssemblyError::FragmentConsumed {
+                index: 0,
+                overlap_len: 12,
+            }),
+        );
+
+        let invalid = dna("Invalid", "AAAACCCCGGGN");
+
+        assert!(matches!(
+            assemble_designed(
+                &[
+                    AssemblyFragment::forward(&invalid),
+                    AssemblyFragment::forward(&right),
+                ],
+                4,
+            ),
+            Err(AssemblyError::InvalidDesignedOverlap { .. }),
+        ));
     }
 
     #[test]

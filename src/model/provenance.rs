@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::anneal::Mismatch;
-use crate::analysis::overlap::{Assembly, AssemblyFragment, AssemblyOptions, Orientation};
+use crate::analysis::overlap::{
+    Assembly, AssemblyFragment, AssemblyOptions, JunctionKind, Orientation,
+};
 use crate::analysis::pcr::{PcrOptions, PcrProduct};
 use crate::model::primer::Primer;
 use crate::model::{Sequence, Strand, Topology};
@@ -238,6 +240,10 @@ pub struct OverlapProvenance {
     /// Primers externos elegidos para amplificar el producto final.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_primers: Option<OverlapExternalPrimers>,
+
+    /// Uniones creadas con un solapamiento tomado del fragmento izquierdo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub designed_junctions: Vec<OverlapDesignedJunction>,
 }
 
 impl OverlapProvenance {
@@ -295,6 +301,27 @@ impl OverlapProvenance {
             });
         }
 
+        let mut designed_junctions = Vec::new();
+
+        for junction in &assembly.junctions {
+            if junction.kind != JunctionKind::Designed {
+                continue;
+            }
+
+            let sequence = assembly
+                .residues
+                .get(junction.product_start..junction.product_end)
+                .ok_or_else(|| "Una unión diseñada no tiene coordenadas válidas.".to_owned())?
+                .to_owned();
+
+            designed_junctions.push(OverlapDesignedJunction {
+                left: junction.left,
+                right: junction.right,
+                overlap_len: junction.overlap_len,
+                sequence,
+            });
+        }
+
         Ok(Self {
             created_at: utc_timestamp(),
 
@@ -307,8 +334,23 @@ impl OverlapProvenance {
             product_len: assembly.len(),
 
             external_primers: None,
+
+            designed_junctions,
         })
     }
+}
+
+/// Unión creada a partir de un solapamiento tomado del fragmento izquierdo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlapDesignedJunction {
+    pub left: usize,
+
+    pub right: usize,
+
+    pub overlap_len: usize,
+
+    /// Secuencia del solapamiento en orientación del producto.
+    pub sequence: String,
 }
 
 /// Par de primers externos del producto ensamblado.
@@ -617,6 +659,41 @@ mod tests {
         assert_eq!(provenance.fragments[1].overlap_with_previous, 4);
         assert_eq!(provenance.parameters.min_overlap, 4);
         assert_eq!(provenance.parameters.max_overlap, 12);
+    }
+
+    #[test]
+    fn from_designed_assembly_records_the_designed_junctions() {
+        let left = overlap_fragment("Left", "AAAACCCCGGGG");
+        let right = overlap_fragment("Right", "TTTTAAAA");
+
+        let fragments = [
+            crate::analysis::overlap::AssemblyFragment::forward(&left),
+            crate::analysis::overlap::AssemblyFragment::forward(&right),
+        ];
+
+        let options = crate::analysis::overlap::AssemblyOptions {
+            min_overlap: 4,
+            max_overlap: 12,
+        };
+
+        let assembly =
+            crate::analysis::overlap::assemble_designed(&fragments, 4).expect("designed assembly");
+
+        let provenance =
+            OverlapProvenance::from_assembly(&fragments, &[None, None], &assembly, &options)
+                .expect("designed provenance");
+
+        assert_eq!(
+            provenance.designed_junctions,
+            vec![OverlapDesignedJunction {
+                left: 0,
+                right: 1,
+                overlap_len: 4,
+                sequence: "GGGG".to_owned(),
+            }],
+        );
+        assert_eq!(provenance.product_len, 20);
+        assert_eq!(provenance.fragments[1].overlap_with_previous, 4);
     }
 
     #[test]
