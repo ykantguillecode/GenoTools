@@ -1,5 +1,6 @@
 // src/analysis/mod.rs
 pub mod anneal;
+pub mod assembly_primers;
 pub mod codons;
 pub mod digest;
 pub mod gel;

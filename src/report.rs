@@ -183,6 +183,30 @@ fn provenance_markdown(provenance: &Provenance) -> String {
                 }
             }
 
+            if let Some(external) = &overlap.external_primers {
+                output.push_str("- External primers:\n");
+
+                for (label, primer) in [
+                    ("Forward", &external.forward),
+                    ("Reverse", &external.reverse),
+                ] {
+                    output.push_str(&format!(
+                        "  - {}: **{}** `{}` (tail {} nt, document «{}», site {} {})\n",
+                        label,
+                        primer.name,
+                        primer.sequence,
+                        primer.tail_len,
+                        primer.document,
+                        primer.site_start + 1,
+                        primer.site_direction.symbol(),
+                    ));
+
+                    if let Some(source) = &primer.source {
+                        output.push_str(&format!("     Source: `{}`\n", source.display()));
+                    }
+                }
+            }
+
             output.push('\n');
         }
 
@@ -430,6 +454,7 @@ mod tests {
                 max_overlap: 12,
             },
             product_len: 20,
+            external_primers: None,
         }));
 
         data

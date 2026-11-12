@@ -234,6 +234,10 @@ pub struct OverlapProvenance {
     pub parameters: OverlapParameters,
 
     pub product_len: usize,
+
+    /// Primers externos elegidos para amplificar el producto final.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_primers: Option<OverlapExternalPrimers>,
 }
 
 impl OverlapProvenance {
@@ -301,7 +305,57 @@ impl OverlapProvenance {
             parameters: OverlapParameters::from(options),
 
             product_len: assembly.len(),
+
+            external_primers: None,
         })
+    }
+}
+
+/// Par de primers externos del producto ensamblado.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlapExternalPrimers {
+    pub forward: OverlapExternalPrimerRef,
+
+    pub reverse: OverlapExternalPrimerRef,
+}
+
+/// Referencia persistente a un primer externo y su sitio en el producto.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlapExternalPrimerRef {
+    pub name: String,
+
+    pub sequence: String,
+
+    pub tail_len: usize,
+
+    /// Documento del que se eligió el primer.
+    pub document: String,
+
+    #[serde(default)]
+    pub source: Option<PathBuf>,
+
+    pub site_start: usize,
+
+    pub site_direction: Strand,
+}
+
+impl OverlapExternalPrimerRef {
+    pub fn new(
+        primer: &Primer,
+        document: String,
+        source: Option<PathBuf>,
+        site_start: usize,
+        site_direction: Strand,
+    ) -> Self {
+        Self {
+            name: primer.name.clone(),
+            sequence: primer.sequence.clone(),
+            tail_len: primer.tail_len,
+            document,
+            source,
+            site_start,
+            site_direction,
+        }
     }
 }
 
