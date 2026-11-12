@@ -6,6 +6,7 @@ use crate::home::{self, HomeAction};
 use crate::model::{SeqKind, Sequence};
 use crate::report;
 use crate::seqview::{self, Document};
+use crate::ui::assembly_page::{self, AssemblyState};
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
 
@@ -79,6 +80,9 @@ pub struct GeneRs {
     pub recovery_available: Option<PathBuf>,
     pending_export: Option<(PathBuf, String)>,
 
+    /// Estado efímero del diálogo de overlap extension PCR.
+    assembly: AssemblyState,
+
     /// Último autoguardado realizado.
     last_autosave: Option<Instant>,
 }
@@ -108,6 +112,8 @@ impl Default for GeneRs {
 
             recovery_available: recovery_path().filter(|path| path.exists()),
             pending_export: None,
+
+            assembly: AssemblyState::default(),
 
             last_autosave: None,
         }
@@ -608,6 +614,19 @@ impl GeneRs {
         name
     }
 
+    /// Conserva el nombre elegido y solo añade un sufijo si ya está en uso.
+    fn available_document_name(&self, base: &str) -> String {
+        let taken = self.tabs.iter().any(
+            |tab| matches!(tab, Tab::Sequence(document) if document.data.sequence.name == base),
+        );
+
+        if taken {
+            self.unique_document_name(base)
+        } else {
+            base.to_owned()
+        }
+    }
+
     fn duplicate_active_document(&mut self) {
         let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
             return;
@@ -848,6 +867,46 @@ impl GeneRs {
         }
     }
 
+    fn assembly_dialog(&mut self, ctx: &egui::Context) {
+        if !self.assembly.open {
+            return;
+        }
+
+        let output = {
+            let candidates: Vec<assembly_page::Candidate<'_>> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(tab, value)| match value {
+                    Tab::Sequence(document) => Some(assembly_page::Candidate {
+                        tab,
+                        sequence: &document.data.sequence,
+                        source: document.storage.source.clone(),
+                    }),
+
+                    _ => None,
+                })
+                .collect();
+
+            assembly_page::show(ctx, &candidates, &mut self.assembly)
+        };
+
+        if let Some(output) = output {
+            let name = self.available_document_name(&output.name);
+
+            let mut document = Document::from_data(output.data);
+
+            document.data.sequence.name = name;
+
+            self.tabs.push(Tab::Sequence(document));
+
+            self.active = self.tabs.len() - 1;
+
+            self.error = None;
+            self.notice = Some("Producto de ensamblaje abierto en una pestaña nueva.".to_owned());
+        }
+    }
+
     fn menu_state(&self) -> titlebar::MenuState {
         let document = match self.tabs.get(self.active) {
             Some(Tab::Sequence(document)) => Some(document),
@@ -869,6 +928,11 @@ impl GeneRs {
 
             active: self.active,
             has_session_path: document.is_some_and(|doc| doc.storage.save_path.is_some()),
+            sequence_docs: self
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab, Tab::Sequence(_)))
+                .count(),
         }
     }
 
@@ -1432,6 +1496,10 @@ impl eframe::App for GeneRs {
                 self.open_new_tab();
             }
 
+            HomeAction::OpenAssembly => {
+                self.assembly.open();
+            }
+
             HomeAction::CreateSequence(kind) => {
                 self.create_sequence(kind);
             }
@@ -1550,6 +1618,8 @@ impl eframe::App for GeneRs {
                 self.create_selection_document();
             }
         }
+
+        self.assembly_dialog(&ctx);
 
         window_frame.finish(ui);
     }

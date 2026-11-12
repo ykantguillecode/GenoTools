@@ -12,6 +12,7 @@ pub enum HomeAction {
     OpenSession,
     NewSequence,
     CreateSequence(SeqKind),
+    OpenAssembly,
     Import,
     OpenRecentFile(PathBuf),
     OpenRecentProject(PathBuf),
