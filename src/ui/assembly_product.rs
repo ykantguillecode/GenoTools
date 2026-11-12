@@ -4,6 +4,7 @@
 //! ensamblaje aceptado en un documento normal, independiente de la interfaz.
 
 use crate::analysis::overlap::Assembly;
+use crate::model::primer::Primer;
 use crate::model::provenance::OverlapProvenance;
 use crate::model::{DocumentData, Provenance, SeqKind, Sequence, Topology};
 
@@ -11,6 +12,7 @@ use crate::model::{DocumentData, Provenance, SeqKind, Sequence, Topology};
 pub(crate) fn product_document(
     assembly: &Assembly,
     provenance: OverlapProvenance,
+    primers: Vec<Primer>,
     name: String,
 ) -> DocumentData {
     let fragment_count = provenance.fragments.len();
@@ -33,6 +35,7 @@ pub(crate) fn product_document(
 
     let mut data = DocumentData::new(sequence);
 
+    data.primers = primers;
     data.provenance = Some(Provenance::Overlap(provenance));
 
     data
@@ -80,7 +83,12 @@ mod tests {
             OverlapProvenance::from_assembly(&fragments, &sources, &assembly, &options)
                 .expect("provenance");
 
-        let data = product_document(&assembly, provenance.clone(), "Assembly".to_owned());
+        let data = product_document(
+            &assembly,
+            provenance.clone(),
+            Vec::new(),
+            "Assembly".to_owned(),
+        );
 
         assert_eq!(data.sequence.name, "Assembly");
         assert_eq!(data.sequence.residues, "AAAACCCCGGGGTTTTAAAA");
