@@ -183,6 +183,28 @@ fn provenance_markdown(provenance: &Provenance) -> String {
                 }
             }
 
+            if !overlap.designed_junctions.is_empty() {
+                output.push_str("- Designed junctions:\n");
+
+                for junction in &overlap.designed_junctions {
+                    output.push_str(&format!(
+                        "  - **{} → {}**: `{}` ({} bp), added by the right forward primer\n",
+                        overlap
+                            .fragments
+                            .get(junction.left)
+                            .map(|fragment| fragment.name.as_str())
+                            .unwrap_or("?"),
+                        overlap
+                            .fragments
+                            .get(junction.right)
+                            .map(|fragment| fragment.name.as_str())
+                            .unwrap_or("?"),
+                        junction.sequence,
+                        junction.overlap_len,
+                    ));
+                }
+            }
+
             if let Some(external) = &overlap.external_primers {
                 output.push_str("- External primers:\n");
 
@@ -293,8 +315,8 @@ mod tests {
     use super::*;
     use crate::model::primer::Primer;
     use crate::model::provenance::{
-        OverlapFragmentRef, OverlapParameters, OverlapProvenance, PcrParameters, PcrProvenance,
-        TemplateRef,
+        OverlapDesignedJunction, OverlapFragmentRef, OverlapParameters, OverlapProvenance,
+        PcrParameters, PcrProvenance, TemplateRef,
     };
     use crate::model::{Feature, Sequence, Strand, Topology};
     use std::path::PathBuf;
@@ -455,6 +477,7 @@ mod tests {
             },
             product_len: 20,
             external_primers: None,
+            designed_junctions: Vec::new(),
         }));
 
         data
@@ -474,6 +497,26 @@ mod tests {
         assert!(report.contains("Reverse"));
         assert!(report.contains("overlap with previous 4 bp"));
         assert!(report.contains("/tmp/left.gb"));
+    }
+
+    #[test]
+    fn report_includes_designed_junctions() {
+        let mut data = overlap_document();
+
+        if let Some(Provenance::Overlap(overlap)) = &mut data.provenance {
+            overlap.designed_junctions.push(OverlapDesignedJunction {
+                left: 0,
+                right: 1,
+                overlap_len: 4,
+                sequence: "GGGG".to_owned(),
+            });
+        }
+
+        let report = markdown(&data);
+
+        assert!(report.contains("- Designed junctions:"));
+        assert!(report.contains("**Left → Right**: `GGGG` (4 bp)"));
+        assert!(report.contains("added by the right forward primer"));
     }
 
     #[test]

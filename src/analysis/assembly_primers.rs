@@ -6,7 +6,7 @@
 
 use crate::analysis::anneal::{self, BindingSite, MatchOptions};
 use crate::analysis::iupac::revcomp;
-use crate::analysis::overlap::{Assembly, AssemblyFragment, Orientation};
+use crate::analysis::overlap::{Assembly, AssemblyFragment, JunctionKind, Orientation};
 use crate::analysis::primer_design::DesignOptions;
 use crate::analysis::tm::{self, TmParams};
 use crate::model::primer::Primer;
@@ -199,10 +199,12 @@ pub struct InternalPrimer {
 
 /// Diseña el mejor candidato interno para cada lado de cada unión.
 ///
-/// En el fragmento derecho, el forward empieza justo después del
-/// solapamiento y lleva el solapamiento como cola 5′. En el fragmento
-/// izquierdo, el reverse termina justo antes del solapamiento y lleva el
-/// reverso complementario del solapamiento como cola 5′.
+/// En una unión detectada, el forward empieza justo después del
+/// solapamiento y el reverse termina justo antes; ambos llevan el
+/// solapamiento como cola 5′. En una unión diseñada, el derecho no
+/// contiene el solapamiento: solo se diseña su forward, que empieza en la
+/// posición 0 y lleva el solapamiento como cola. El reverse del izquierdo
+/// sería redundante porque su extremo ya contiene el solapamiento.
 pub fn design_internal_primers(
     fragments: &[AssemblyFragment<'_>],
     assembly: &Assembly,
@@ -248,54 +250,62 @@ pub fn design_internal_primers(
             return Err("Una unión tiene un solapamiento vacío.".to_owned());
         }
 
-        let left_end = left
-            .len()
-            .checked_sub(overlap.len())
-            .ok_or_else(|| "El solapamiento consume el fragmento izquierdo.".to_owned())?;
+        let left_name = &fragments[left_index].sequence.name;
+        let right_name = &fragments[right_index].sequence.name;
 
-        if left_end == 0 {
-            return Err("El solapamiento consume el fragmento izquierdo.".to_owned());
-        }
-
-        if right.len() <= overlap.len() {
-            return Err("El solapamiento consume el fragmento derecho.".to_owned());
-        }
-
-        let reverse_binding =
-            best_reverse_binding(&left, left_end, reaction, options).ok_or_else(|| {
-                format!(
-                    "No hay un primer reverse interno válido para el fragmento {}.",
-                    left_index + 1,
-                )
-            })?;
-
-        let forward_binding = best_forward_binding(&right, overlap.len(), reaction, options)
-            .ok_or_else(|| {
+        let forward_binding = if junction.kind == JunctionKind::Designed {
+            best_forward_binding(&right, 0, reaction, options).ok_or_else(|| {
                 format!(
                     "No hay un primer forward interno válido para el fragmento {}.",
                     right_index + 1,
                 )
-            })?;
+            })?
+        } else {
+            let left_end = left
+                .len()
+                .checked_sub(overlap.len())
+                .ok_or_else(|| "El solapamiento consume el fragmento izquierdo.".to_owned())?;
 
-        let left_name = &fragments[left_index].sequence.name;
-        let right_name = &fragments[right_index].sequence.name;
+            if left_end == 0 {
+                return Err("El solapamiento consume el fragmento izquierdo.".to_owned());
+            }
 
-        primers.push(InternalPrimer {
-            junction: junction_index,
-            fragment_index: left_index,
-            side: InternalSide::Reverse,
-            primer: Primer {
-                name: format!("{left_name}_R_j{}", junction_index + 1),
-                sequence: format!("{}{}", revcomp(overlap), revcomp(&reverse_binding.binding),),
-                tail_len: overlap.len(),
-                color: None,
-            },
-            binding_start: reverse_binding.start,
-            binding_len: reverse_binding.binding.len(),
-            tm: reverse_binding.tm,
-            gc: reverse_binding.gc,
-            overlap: overlap.to_owned(),
-        });
+            if right.len() <= overlap.len() {
+                return Err("El solapamiento consume el fragmento derecho.".to_owned());
+            }
+
+            let reverse_binding = best_reverse_binding(&left, left_end, reaction, options)
+                .ok_or_else(|| {
+                    format!(
+                        "No hay un primer reverse interno válido para el fragmento {}.",
+                        left_index + 1,
+                    )
+                })?;
+
+            primers.push(InternalPrimer {
+                junction: junction_index,
+                fragment_index: left_index,
+                side: InternalSide::Reverse,
+                primer: Primer {
+                    name: format!("{left_name}_R_j{}", junction_index + 1),
+                    sequence: format!("{}{}", revcomp(overlap), revcomp(&reverse_binding.binding),),
+                    tail_len: overlap.len(),
+                    color: None,
+                },
+                binding_start: reverse_binding.start,
+                binding_len: reverse_binding.binding.len(),
+                tm: reverse_binding.tm,
+                gc: reverse_binding.gc,
+                overlap: overlap.to_owned(),
+            });
+
+            best_forward_binding(&right, overlap.len(), reaction, options).ok_or_else(|| {
+                format!(
+                    "No hay un primer forward interno válido para el fragmento {}.",
+                    right_index + 1,
+                )
+            })?
+        };
 
         primers.push(InternalPrimer {
             junction: junction_index,
@@ -588,6 +598,122 @@ mod tests {
         assert_eq!(forward.primer.tail(), "GGGG");
         assert_eq!(forward.primer.sequence, "GGGGTTTT");
         assert_eq!(reverse.primer.sequence, "CCCCGGGG");
+    }
+
+    #[test]
+    fn designed_junction_only_needs_the_right_forward_primer() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "TTTTAAAA");
+
+        let fragments = [
+            AssemblyFragment::forward(&left),
+            AssemblyFragment::forward(&right),
+        ];
+
+        let assembly = overlap::assemble_designed(&fragments, 4).expect("designed assembly");
+
+        let primers = design_internal_primers(
+            &fragments,
+            &assembly,
+            &TmParams::default(),
+            &permissive_options(),
+        )
+        .expect("internal primers");
+
+        assert_eq!(primers.len(), 1);
+
+        let forward = &primers[0];
+
+        assert_eq!(forward.side, InternalSide::Forward);
+        assert_eq!(forward.fragment_index, 1);
+        assert_eq!(forward.binding_start, 0);
+        assert_eq!(forward.primer.tail(), "GGGG");
+        assert_eq!(forward.primer.sequence, "GGGGTTTT");
+        assert_eq!(forward.overlap, "GGGG");
+    }
+
+    #[test]
+    fn designed_junction_allows_a_right_fragment_shorter_than_the_overlap() {
+        let left = dna("Left", "AAAACCCCGGGGTT");
+        let right = dna("Right", "TTTT");
+
+        let fragments = [
+            AssemblyFragment::forward(&left),
+            AssemblyFragment::forward(&right),
+        ];
+
+        let assembly = overlap::assemble_designed(&fragments, 6).expect("designed assembly");
+
+        let primers = design_internal_primers(
+            &fragments,
+            &assembly,
+            &TmParams::default(),
+            &permissive_options(),
+        )
+        .expect("internal primers");
+
+        assert_eq!(primers.len(), 1);
+        assert_eq!(primers[0].primer.sequence, "GGGGTTTTTT");
+        assert_eq!(primers[0].binding_len, 4);
+    }
+
+    #[test]
+    fn designed_junctions_take_the_overlap_from_each_left_fragment() {
+        let first = dna("First", "AAAACCCCGGGG");
+        let second = dna("Second", "TTTTAAAA");
+        let third = dna("Third", "CCCCGGGG");
+
+        let fragments = [
+            AssemblyFragment::forward(&first),
+            AssemblyFragment::forward(&second),
+            AssemblyFragment::forward(&third),
+        ];
+
+        let assembly = overlap::assemble_designed(&fragments, 4).expect("designed assembly");
+
+        let primers = design_internal_primers(
+            &fragments,
+            &assembly,
+            &TmParams::default(),
+            &permissive_options(),
+        )
+        .expect("internal primers");
+
+        assert_eq!(primers.len(), 2);
+        assert!(
+            primers
+                .iter()
+                .all(|primer| primer.side == InternalSide::Forward)
+        );
+        assert_eq!(primers[0].primer.tail(), "GGGG");
+        assert_eq!(primers[0].primer.sequence, "GGGGTTTT");
+        assert_eq!(primers[1].primer.tail(), "AAAA");
+        assert_eq!(primers[1].primer.sequence, "AAAACCCC");
+    }
+
+    #[test]
+    fn designed_junction_handles_a_reverse_right_fragment() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "CCCCAAAA");
+
+        let fragments = [
+            AssemblyFragment::forward(&left),
+            AssemblyFragment::reverse(&right),
+        ];
+
+        let assembly = overlap::assemble_designed(&fragments, 4).expect("designed assembly");
+
+        let primers = design_internal_primers(
+            &fragments,
+            &assembly,
+            &TmParams::default(),
+            &permissive_options(),
+        )
+        .expect("internal primers");
+
+        assert_eq!(primers.len(), 1);
+        assert_eq!(primers[0].primer.sequence, "GGGGTTTT");
+        assert_eq!(primers[0].binding_start, 0);
     }
 
     #[test]
