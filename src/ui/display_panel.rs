@@ -3,7 +3,7 @@
 //! La interfaz modifica datos o configuración y devuelve
 //! qué análisis deben actualizarse.
 
-use eframe::egui::{self, Align, Align2, Color32, Layout, Pos2, vec2};
+use eframe::egui::{self, Align, Align2, Layout, Pos2, vec2};
 
 use crate::genetic_code::CODES;
 use crate::model::{SeqKind, Sequence, Topology};
@@ -103,8 +103,22 @@ pub(crate) fn header(
         ui.weak(&sequence.description);
     }
 
-    for warning in &sequence.warnings {
-        ui.colored_label(Color32::YELLOW, warning);
+    if !sequence.warnings.is_empty() {
+        egui::CollapsingHeader::new(format!(
+            "Advertencias de importación ({})",
+            sequence.warnings.len()
+        ))
+        .default_open(false)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(140.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for warning in &sequence.warnings {
+                        ui.label(warning);
+                    }
+                });
+        });
     }
 
     ui.separator();

@@ -1,0 +1,634 @@
+use super::{ImportedSequence, ParseError};
+use crate::model::primer::Primer;
+use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
+use std::ops::Range;
+
+const MAX_PACKET_SIZE: usize = 64 * 1024 * 1024;
+
+pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
+    if bytes.is_empty() {
+        return Err(ParseError::Format {
+            line: 1,
+            msg: "archivo .dna vacío".into(),
+        });
+    }
+
+    let mut offset = 0;
+    let mut sequence: Option<String> = None;
+    let mut topology = Topology::Linear;
+    let mut name = "Untitled".to_owned();
+    let mut description = String::new();
+    let mut features = Vec::new();
+    let mut primers = Vec::new();
+    let mut warnings = Vec::new();
+
+    // Secciones que pueden requerir la secuencia para validarse.
+    let mut raw_features: Vec<String> = Vec::new();
+    let mut raw_primers: Vec<String> = Vec::new();
+
+    while offset < bytes.len() {
+        if bytes.len() - offset < 5 {
+            return Err(format_error("paquete truncado"));
+        }
+
+        let packet_type = bytes[offset];
+        let length = u32::from_be_bytes([
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+            bytes[offset + 4],
+        ]) as usize;
+        offset += 5;
+
+        if length > MAX_PACKET_SIZE || length > bytes.len().saturating_sub(offset) {
+            return Err(format_error("longitud de paquete inválida o truncada"));
+        }
+
+        let payload = &bytes[offset..offset + length];
+        offset += length;
+
+        match packet_type {
+            0x09 => validate_cookie(payload)?,
+            0x00 => {
+                if sequence.is_some() {
+                    return Err(format_error("paquete de secuencia duplicado"));
+                }
+                if payload.is_empty() {
+                    return Err(format_error("paquete de secuencia vacío"));
+                }
+
+                topology = if payload[0] & 1 != 0 {
+                    Topology::Circular
+                } else {
+                    Topology::Linear
+                };
+
+                let residues = std::str::from_utf8(&payload[1..])
+                    .map_err(|_| format_error("la secuencia no es UTF-8 válida"))?
+                    .to_owned();
+
+                if residues.is_empty() {
+                    return Err(format_error("la secuencia está vacía"));
+                }
+
+                sequence = Some(residues);
+            }
+            0x06 => {
+                let xml = xml_text(payload)?;
+                if let Some(value) = child_text(xml, "Comments") {
+                    let mut parts = value.splitn(2, char::is_whitespace);
+                    if let Some(first) = parts.next().filter(|v| !v.is_empty()) {
+                        name = first.to_owned();
+                    }
+                    description = value;
+                }
+            }
+            0x0a => {
+                let xml = xml_text(payload)?;
+                raw_features.push(xml.to_owned());
+            }
+            0x05 => {
+                let xml = xml_text(payload)?;
+                raw_primers.push(xml.to_owned());
+            }
+            _ => warnings.push(format!(
+                "Paquete SnapGene 0x{packet_type:02x} no reconocido; se omitió."
+            )),
+        }
+    }
+
+    let residues =
+        sequence.ok_or_else(|| format_error("no se encontró el paquete de secuencia"))?;
+    let sequence_length = residues.len();
+
+    // Las features y los primers se validan después de conocer la secuencia,
+    // porque su orden dentro del archivo puede variar.
+    for xml in &raw_features {
+        features.extend(parse_features(
+            xml,
+            sequence_length,
+            topology,
+            &mut warnings,
+        )?);
+    }
+
+    for xml in &raw_primers {
+        primers.extend(parse_primers(xml, Some(&residues), &mut warnings)?);
+    }
+
+    if name == "Untitled" {
+        warnings.push("El archivo no contiene un nombre de documento; se usó «Untitled».".into());
+    }
+
+    if features
+        .iter()
+        .any(|feature: &Feature| feature.ranges.is_empty())
+    {
+        return Err(format_error("se encontró una anotación sin coordenadas"));
+    }
+
+    Ok(ImportedSequence {
+        sequence: Sequence {
+            name,
+            description,
+            kind: SeqKind::Dna,
+            topology,
+            residues,
+            features,
+            warnings,
+        },
+        primers,
+    })
+}
+
+fn validate_cookie(payload: &[u8]) -> Result<(), ParseError> {
+    // No imponemos una longitud exacta: las versiones de SnapGene pueden
+    // incluir metadatos adicionales tras el prefijo.
+    if payload.len() < 14 || &payload[..8] != b"SnapGene" {
+        return Err(format_error("cabecera SnapGene inválida"));
+    }
+    Ok(())
+}
+
+fn xml_text(payload: &[u8]) -> Result<&str, ParseError> {
+    std::str::from_utf8(payload).map_err(|_| format_error("sección XML no válida en UTF-8"))
+}
+
+fn parse_features(
+    xml: &str,
+    length: usize,
+    topology: Topology,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Feature>, ParseError> {
+    let mut result = Vec::new();
+
+    for block in blocks(xml, "Feature") {
+        let header = opening_tag(block).unwrap_or(block);
+        let name = attribute(header, "name").unwrap_or_else(|| "Unnamed feature".into());
+        let kind = attribute(header, "type").unwrap_or_else(|| "misc_feature".into());
+
+        let strand = match attribute(header, "directionality").as_deref() {
+            None | Some("1") => Strand::Forward,
+            Some("2") => Strand::Reverse,
+            Some(value) => {
+                warnings.push(format!(
+                    "Feature «{name}» tiene orientación «{value}» no reconocida; se omitió."
+                ));
+                continue;
+            }
+        };
+
+        let mut ranges = Vec::new();
+
+        for segment in self_closing_tags(block, "Segment") {
+            let segment_header = opening_tag(segment).unwrap_or(segment);
+
+            if attribute(segment_header, "type").as_deref() == Some("gap") {
+                warnings.push(format!(
+                    "Feature «{name}» contiene un segmento gap; se omitió ese segmento."
+                ));
+                continue;
+            }
+
+            let Some(raw_range) = attribute(segment_header, "range") else {
+                warnings.push(format!(
+                    "Feature «{name}» tiene un segmento sin rango; se omitió."
+                ));
+                continue;
+            };
+
+            // Un rango fuera de la secuencia indica un archivo incompatible.
+            // No importamos el documento con anotaciones recortadas en silencio.
+            ranges.extend(parse_range(&raw_range, length, topology, &name)?);
+        }
+
+        if ranges.is_empty() {
+            warnings.push(format!(
+                "Feature «{name}» no tiene segmentos importables; se omitió."
+            ));
+            continue;
+        }
+
+        if block.contains("color=") {
+            warnings.push(format!(
+                "Feature «{name}» tiene color, pero el modelo interno no conserva colores de anotaciones."
+            ));
+        }
+
+        let mut qualifiers = Vec::new();
+
+        for qualifier in blocks(block, "Q") {
+            let qualifier_header = opening_tag(qualifier).unwrap_or(qualifier);
+            let Some(key) = attribute(qualifier_header, "name") else {
+                continue;
+            };
+
+            for value in self_closing_tags(qualifier, "V") {
+                let value_header = opening_tag(value).unwrap_or(value);
+
+                if let Some(text) =
+                    attribute(value_header, "text").or_else(|| attribute(value_header, "predef"))
+                {
+                    qualifiers.push((key.clone(), decode_entities(&text)));
+                } else if let Some(value) = attribute(value_header, "int") {
+                    qualifiers.push((key.clone(), value));
+                }
+            }
+        }
+
+        result.push(Feature {
+            name,
+            kind,
+            strand,
+            ranges,
+            qualifiers,
+        });
+    }
+
+    Ok(result)
+}
+
+fn parse_primers(
+    xml: &str,
+    residues: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Primer>, ParseError> {
+    let mut result = Vec::new();
+
+    for block in blocks(xml, "Primer") {
+        let header = opening_tag(block).unwrap_or(block);
+        let name = attribute(header, "name").unwrap_or_else(|| "Unnamed primer".into());
+
+        let explicit_sequence = attribute(header, "sequence")
+            .or_else(|| attribute(header, "seq"))
+            .or_else(|| attribute(header, "oligo"));
+
+        let has_explicit_sequence = explicit_sequence.is_some();
+
+        let sequence = explicit_sequence.or_else(|| {
+            let residues = residues?;
+            let site = self_closing_tags(block, "BindingSite").into_iter().next()?;
+            let site_header = opening_tag(site).unwrap_or(site);
+
+            let location = attribute(site_header, "location")?;
+            let range = parse_primer_range(&location, residues.len()).ok()?;
+
+            let reverse = attribute(site_header, "boundStrand").as_deref() == Some("1");
+            let mut sequence = residues.get(range.start..range.end)?.to_owned();
+
+            if reverse {
+                sequence = reverse_complement(&sequence);
+            }
+
+            Some(sequence)
+        });
+
+        let Some(sequence) = sequence else {
+            warnings.push(format!(
+                "Primer «{name}» no contiene una secuencia completa; se omitió."
+            ));
+            continue;
+        };
+
+        if !has_explicit_sequence {
+            warnings.push(format!(
+                "Primer «{name}» se importó desde su sitio de unión; no se pudo determinar una cola 5′."
+            ));
+        }
+
+        if sequence.is_empty() {
+            warnings.push(format!(
+                "Primer «{name}» tiene una secuencia vacía; se omitió."
+            ));
+            continue;
+        }
+
+        let color = match attribute(header, "color") {
+            None => None,
+            Some(value) => match parse_color(&value) {
+                Some(color) => Some(color),
+                None => {
+                    warnings.push(format!(
+                        "Primer «{name}» tiene un color no reconocido; se omitió."
+                    ));
+                    None
+                }
+            },
+        };
+
+        result.push(Primer {
+            name,
+            sequence,
+            tail_len: 0,
+            color,
+        });
+    }
+
+    Ok(result)
+}
+
+fn parse_range(
+    value: &str,
+    length: usize,
+    topology: Topology,
+    name: &str,
+) -> Result<Vec<Range<usize>>, ParseError> {
+    let (start, end) = value
+        .split_once('-')
+        .ok_or_else(|| format_error(&format!("Feature «{name}» tiene rango inválido")))?;
+
+    let start = start
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format_error(&format!("Feature «{name}» tiene coordenada inválida")))?;
+
+    let end = end
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format_error(&format!("Feature «{name}» tiene coordenada inválida")))?;
+
+    if start == 0 || end == 0 || start > length || end > length {
+        return Err(format_error(&format!(
+            "Feature «{name}» está fuera de los límites de la secuencia"
+        )));
+    }
+
+    if start > end {
+        if topology != Topology::Circular {
+            return Err(format_error(&format!(
+                "Feature «{name}» tiene un rango invertido"
+            )));
+        }
+
+        return Ok(vec![start - 1..length, 0..end]);
+    }
+
+    if start == end {
+        return Err(format_error(&format!(
+            "Feature «{name}» tiene un rango vacío"
+        )));
+    }
+
+    Ok(vec![start - 1..end])
+}
+
+fn parse_primer_range(value: &str, length: usize) -> Result<Range<usize>, ParseError> {
+    let (start, end) = value
+        .split_once('-')
+        .ok_or_else(|| format_error("sitio de unión de primer inválido"))?;
+
+    let start = start
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format_error("sitio de unión de primer inválido"))?;
+
+    let end = end
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| format_error("sitio de unión de primer inválido"))?;
+
+    if start == 0 || start > end || end > length {
+        return Err(format_error("sitio de unión de primer fuera de límites"));
+    }
+
+    Ok(start - 1..end)
+}
+
+fn reverse_complement(sequence: &str) -> String {
+    sequence
+        .bytes()
+        .rev()
+        .map(|base| {
+            let complement = match base.to_ascii_uppercase() {
+                b'A' => b'T',
+                b'T' => b'A',
+                b'C' => b'G',
+                b'G' => b'C',
+                b'R' => b'Y',
+                b'Y' => b'R',
+                b'K' => b'M',
+                b'M' => b'K',
+                b'B' => b'V',
+                b'V' => b'B',
+                b'D' => b'H',
+                b'H' => b'D',
+                other => other,
+            };
+
+            if base.is_ascii_lowercase() {
+                complement.to_ascii_lowercase() as char
+            } else {
+                complement as char
+            }
+        })
+        .collect()
+}
+
+fn parse_color(value: &str) -> Option<[u8; 3]> {
+    let value = value.strip_prefix('#')?;
+    if value.len() != 6 {
+        return None;
+    }
+
+    Some([
+        u8::from_str_radix(&value[0..2], 16).ok()?,
+        u8::from_str_radix(&value[2..4], 16).ok()?,
+        u8::from_str_radix(&value[4..6], 16).ok()?,
+    ])
+}
+
+fn blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let close = format!("</{tag}>");
+
+    let mut result = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(begin) = find_tag(xml, cursor, &tag) {
+        let Some(close_offset) = xml[begin..].find(&close) else {
+            break;
+        };
+
+        let finish = begin + close_offset + close.len();
+        result.push(&xml[begin..finish]);
+        cursor = finish;
+    }
+
+    result
+}
+
+fn self_closing_tags<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let mut result = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(begin) = find_tag(xml, cursor, &tag) {
+        let Some(end) = xml[begin..].find("/>") else {
+            break;
+        };
+
+        let finish = begin + end + 2;
+        result.push(&xml[begin..finish]);
+        cursor = finish;
+    }
+
+    result
+}
+
+fn find_tag<'a>(xml: &'a str, from: usize, tag: &str) -> Option<usize> {
+    let needle = format!("<{tag}");
+
+    xml[from..]
+        .match_indices(&needle)
+        .map(|(relative, _)| from + relative)
+        .find(|begin| {
+            let after = begin + needle.len();
+            matches!(
+                xml.as_bytes().get(after),
+                Some(b' ') | Some(b'>') | Some(b'/') | Some(b'\n') | Some(b'\r') | Some(b'\t')
+            )
+        })
+}
+
+fn opening_tag(block: &str) -> Option<&str> {
+    let end = block.find('>')?;
+    Some(&block[..=end])
+}
+
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let mut search_from = 0;
+
+    while let Some(relative) = tag[search_from..].find(&needle) {
+        let start = search_from + relative;
+        let boundary_ok = start == 0
+            || matches!(
+                tag.as_bytes()[start - 1],
+                b' ' | b'\n' | b'\r' | b'\t' | b'<'
+            );
+
+        if boundary_ok {
+            let value_start = start + needle.len();
+            let value_end = tag[value_start..].find('"')? + value_start;
+            return Some(decode_entities(&tag[value_start..value_end]));
+        }
+
+        search_from = start + needle.len();
+    }
+
+    None
+}
+
+fn child_text(xml: &str, tag: &str) -> Option<String> {
+    let start = format!("<{tag}>");
+    let end = format!("</{tag}>");
+
+    let begin = xml.find(&start)? + start.len();
+    let finish = xml[begin..].find(&end)? + begin;
+
+    Some(decode_entities(xml[begin..finish].trim()))
+}
+
+fn decode_entities(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn format_error(message: &str) -> ParseError {
+    ParseError::Format {
+        line: 1,
+        msg: message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut result = vec![kind];
+        result.extend((payload.len() as u32).to_be_bytes());
+        result.extend(payload);
+        result
+    }
+
+    #[test]
+    fn imports_sequence_features_and_circular_topology() {
+        let feature = br#"<Features><Feature name="gene" directionality="2" type="CDS"><Segment range="2-4"/></Feature></Features>"#;
+
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, b"\x01ACGT"));
+        bytes.extend(packet(0x0a, feature));
+
+        let sequence = parse(&bytes).expect("valid SnapGene packet stream");
+
+        assert_eq!(sequence.sequence.topology, Topology::Circular);
+        assert_eq!(sequence.sequence.features[0].ranges, vec![1..4]);
+        assert_eq!(sequence.sequence.features[0].strand, Strand::Reverse);
+    }
+
+    #[test]
+    fn imports_features_after_primers_and_sequence() {
+        let primers =
+            br#"<Primers><Primer name="P1"><BindingSite location="1-4" boundStrand="0"/></Primer></Primers>"#;
+        let features =
+            br#"<Features><Feature name="gene"><Segment range="1-4"/></Feature></Features>"#;
+
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x05, primers));
+        bytes.extend(packet(0x0a, features));
+        bytes.extend(packet(0x00, b"\x00ACGT"));
+
+        let imported = parse(&bytes).expect("packet order should not matter");
+
+        assert_eq!(imported.primers[0].sequence, "ACGT");
+        assert_eq!(imported.sequence.features[0].ranges, vec![0..4]);
+    }
+
+    #[test]
+    fn rejects_truncated_packets() {
+        let error = parse(&packet(0x09, b"SnapGene")).expect_err("truncated cookie");
+        assert!(error.to_string().contains("cabecera"));
+    }
+
+    #[test]
+    fn rejects_feature_outside_sequence() {
+        let feature =
+            br#"<Features><Feature name="bad"><Segment range="1-9"/></Feature></Features>"#;
+
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, b"\x00ACGT"));
+        bytes.extend(packet(0x0a, feature));
+
+        assert!(parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn imports_primer_binding_sequence_with_warning_about_tail() {
+        let primers =
+            br#"<Primers><Primer name="P1"><BindingSite location="1-4" boundStrand="0"/></Primer></Primers>"#;
+
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, b"\x00ACGT"));
+        bytes.extend(packet(0x05, primers));
+
+        let imported = parse(&bytes).expect("valid primer packet");
+
+        assert_eq!(imported.primers[0].sequence, "ACGT");
+        assert_eq!(imported.primers[0].tail_len, 0);
+        assert!(
+            imported
+                .sequence
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("cola"))
+        );
+    }
+
+    #[test]
+    fn reverse_complement_handles_ambiguity_codes() {
+        assert_eq!(reverse_complement("ACGTRY"), "RYACGT");
+    }
+}

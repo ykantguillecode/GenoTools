@@ -122,9 +122,9 @@ impl Default for GeneRs {
 
 impl GeneRs {
     pub fn open_sequence(&mut self, path: PathBuf) {
-        match formats::read_path(&path) {
-            Ok(sequences) => {
-                if sequences.is_empty() {
+        match formats::read_imported_path(&path) {
+            Ok(imported) => {
+                if imported.is_empty() {
                     self.error = Some(format!(
                         "{}: el archivo no contiene secuencias.",
                         home::file_name(&path),
@@ -143,13 +143,34 @@ impl GeneRs {
 
                 save_list("recent_files.txt", &self.recent_files);
 
-                for sequence in sequences {
-                    let document = Document::from_import(sequence, path.clone());
+                let mut import_warnings = Vec::new();
+                for imported in imported {
+                    import_warnings.extend(imported.sequence.warnings.iter().cloned());
+                    let document = if path
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("dna"))
+                    {
+                        let mut data = crate::model::DocumentData::new(imported.sequence);
+                        data.primers = imported.primers;
+                        let mut document = Document::from_data(data);
+                        document.storage.source = Some(path.clone());
+                        document
+                    } else {
+                        Document::from_import(imported.sequence, path.clone())
+                    };
 
                     self.tabs.push(Tab::Sequence(document));
                 }
 
                 self.active = self.tabs.len() - 1;
+                if !import_warnings.is_empty() {
+                    self.notice = Some(format!(
+                        "Importación completada con {} advertencias. \
+     Puedes consultarlas en el documento correspondiente.",
+                        import_warnings.len()
+                    ));
+                }
             }
 
             Err(error) => {
@@ -1124,7 +1145,7 @@ impl GeneRs {
             .to_ascii_lowercase();
         match extension.as_str() {
             "grsx" => self.open_session(path),
-            "fa" | "fasta" | "fna" | "faa" | "fas" | "gb" | "gbk" | "genbank" | "gbff" => {
+            "fa" | "fasta" | "fna" | "faa" | "fas" | "gb" | "gbk" | "genbank" | "gbff" | "dna" => {
                 self.open_sequence(path)
             }
             _ => {
@@ -1497,6 +1518,7 @@ impl eframe::App for GeneRs {
                         "Secuencias",
                         &[
                             "fa", "fasta", "fna", "faa", "fas", "gb", "gbk", "genbank", "gbff",
+                            "dna",
                         ],
                     )
                     .pick_file()
