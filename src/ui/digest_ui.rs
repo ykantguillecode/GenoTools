@@ -642,3 +642,108 @@ fn gel(
 
     (picked, rect)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::provenance::fingerprint;
+    use crate::model::{DocumentData, SeqKind, Sequence};
+    use crate::ui::pcr_page::PcrLane;
+    use crate::ui::seqview::Document;
+
+    fn pcr_only_document() -> Document {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.name = "Template".to_owned();
+        sequence.residues = "AAAACCCCGGGG".to_owned();
+
+        let mut document = Document::from_data(DocumentData::new(sequence));
+
+        document.view.selected.clear();
+
+        let template_fingerprint = fingerprint(&document.data.sequence.residues);
+        let template_topology = document.data.sequence.topology;
+        let template_kind = document.data.sequence.kind;
+
+        document.view.pcr.add_lane(PcrLane {
+            label: "PCR 5".to_owned(),
+            template_start: 4,
+            span_len: 8,
+            product_len: 8,
+            template_fingerprint,
+            template_topology,
+            template_kind,
+        });
+
+        document
+    }
+
+    fn render(document: &mut Document) -> egui::FullOutput {
+        let context = egui::Context::default();
+
+        let mut output = context.run_ui(egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                digest_page(
+                    ui,
+                    &document.data.sequence,
+                    &mut document.view,
+                    &document.derived,
+                );
+            });
+        });
+
+        output.textures_delta.clear();
+
+        output
+    }
+
+    fn visible_text(output: &egui::FullOutput) -> String {
+        fn collect(shape: &egui::epaint::Shape, parts: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    parts.push(text.galley.job.text.clone());
+                }
+
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, parts);
+                    }
+                }
+
+                _ => {}
+            }
+        }
+
+        let mut parts = Vec::new();
+
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut parts);
+        }
+
+        parts.join("\n")
+    }
+
+    #[test]
+    fn pcr_only_lanes_render_without_enzymes_selected() {
+        let mut document = pcr_only_document();
+
+        assert!(document.view.selected.is_empty());
+
+        let output = render(&mut document);
+        let text = visible_text(&output);
+
+        assert!(
+            text.contains("PCR 5"),
+            "the PCR lane was not rendered; text: {text:?}",
+        );
+
+        assert!(
+            text.contains("Fragment sizes"),
+            "the digest table and gel did not render; text: {text:?}",
+        );
+
+        assert!(
+            !text.contains("Aún no hay enzimas elegidos"),
+            "the page stopped at the enzyme prompt; text: {text:?}",
+        );
+    }
+}
