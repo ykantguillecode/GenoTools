@@ -15,6 +15,7 @@ use crate::analysis::tm::TmParams;
 
 use super::Sequence;
 use super::primer::Primer;
+use super::provenance::Provenance;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocumentData {
@@ -25,6 +26,12 @@ pub struct DocumentData {
 
     #[serde(default)]
     pub reaction: TmParams,
+
+    /// Operación que originó el documento, si procede.
+    ///
+    /// Las sesiones anteriores sin este campo se cargan con `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
 }
 
 impl DocumentData {
@@ -33,6 +40,7 @@ impl DocumentData {
             sequence,
             primers: Vec::new(),
             reaction: TmParams::default(),
+            provenance: None,
         }
     }
 
@@ -44,6 +52,7 @@ impl DocumentData {
         self.sequence.same_content(&other.sequence)
             && self.primers == other.primers
             && self.reaction == other.reaction
+            && self.provenance == other.provenance
     }
 }
 
@@ -154,6 +163,31 @@ mod tests {
         assert!(!first.same_content(&second));
 
         second.primers.clear();
+
+        assert!(first.same_content(&second));
+    }
+
+    #[test]
+    fn adding_provenance_changes_document_content() {
+        let first = document();
+        let mut second = first.clone();
+
+        second.provenance = Some(Provenance::Unknown);
+
+        assert!(!first.same_content(&second));
+
+        second.provenance = None;
+
+        assert!(first.same_content(&second));
+    }
+
+    #[test]
+    fn identical_provenance_keeps_content_equal() {
+        let mut first = document();
+        let mut second = first.clone();
+
+        first.provenance = Some(Provenance::Unknown);
+        second.provenance = Some(Provenance::Unknown);
 
         assert!(first.same_content(&second));
     }

@@ -3,7 +3,8 @@ use eframe::egui::{
 };
 
 use crate::analysis::gel::{
-    Agarose, Band, Ladder, Lane, bands_of, build_lanes, last_base, make_lane, range_of,
+    Agarose, Band, Ladder, Lane, LaneKind, bands_of, build_lanes, last_base, make_lane,
+    product_lane, range_of,
 };
 use crate::analysis::restriction::{ENZYMES, Enzyme, Site, revcomp};
 use crate::model::{SeqKind, Sequence, Topology};
@@ -166,12 +167,16 @@ pub(crate) fn digest_page(
 ) {
     ui.add_space(TOP_PAD);
 
-    if !analysis_available(sequence, derived) {
+    view.pcr.retain_for_template(sequence);
+
+    let has_pcr_lanes = !view.pcr.lanes().is_empty();
+
+    if !analysis_available(sequence, derived) && !has_pcr_lanes {
         ui.weak("No hay análisis de restricción para esta secuencia.");
         return;
     }
 
-    if view.selected.is_empty() {
+    if view.selected.is_empty() && !has_pcr_lanes {
         ui.weak("Aún no hay enzimas elegidos para la digestión.");
 
         if ui.link("Elegirlos en la pestaña Enzymes").clicked() {
@@ -188,6 +193,7 @@ pub(crate) fn digest_page(
     let circular = sequence.topology == Topology::Circular;
 
     let mut remove = None;
+    let mut remove_pcr = None;
     let mut clear = false;
     let mut pick = None;
 
@@ -204,6 +210,18 @@ pub(crate) fn digest_page(
             clear = true;
         }
     });
+
+    if !view.pcr.lanes().is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("PCR:");
+
+            for (index, lane) in view.pcr.lanes().iter().enumerate() {
+                if ui.small_button(format!("{} ×", lane.label)).clicked() {
+                    remove_pcr = Some(index);
+                }
+            }
+        });
+    }
 
     let message: Option<String> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_msg")));
 
@@ -310,7 +328,21 @@ pub(crate) fn digest_page(
     let mut lanes = build_lanes(sequence, &selected, &derived.digest.sites);
 
     if view.show_uncut {
-        lanes.insert(0, make_lane("Uncut".to_owned(), n, circular, Vec::new()));
+        let mut lane = make_lane("Uncut".to_owned(), n, circular, Vec::new());
+        lane.kind = LaneKind::Uncut;
+        lanes.insert(0, lane);
+    }
+
+    for lane in view.pcr.lanes() {
+        if let Some(gel_lane) = product_lane(
+            lane.label.clone(),
+            n,
+            lane.template_start,
+            lane.span_len,
+            lane.product_len,
+        ) {
+            lanes.push(gel_lane);
+        }
     }
 
     let ladder = view.ladder;
@@ -344,11 +376,13 @@ pub(crate) fn digest_page(
                             ui.label("");
 
                             for lane in &lanes {
-                                if lane.cuts == 0 {
-                                    ui.weak("uncut");
-                                } else {
-                                    ui.weak(format!("{} cuts", lane.cuts,));
-                                }
+                                let note = match lane.kind {
+                                    LaneKind::Uncut => "uncut".to_owned(),
+                                    LaneKind::Pcr => "PCR".to_owned(),
+                                    LaneKind::Digest => format!("{} cuts", lane.cuts,),
+                                };
+
+                                ui.weak(note);
                             }
 
                             ui.end_row();
@@ -398,6 +432,10 @@ pub(crate) fn digest_page(
                     });
                 });
         });
+
+    if let Some(index) = remove_pcr {
+        view.pcr.remove_lane(index);
+    }
 
     if clear {
         view.selected.clear();

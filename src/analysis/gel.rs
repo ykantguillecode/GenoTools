@@ -120,9 +120,20 @@ impl Agarose {
 
 // ---------- Carriles de digestión ----------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneKind {
+    Digest,
+    Uncut,
+    Pcr,
+}
+
 pub struct Lane {
     pub label: String,
+
+    pub kind: LaneKind,
+
     pub cuts: usize,
+
     pub frags: Vec<Fragment>, // ordenados de mayor a menor
 }
 
@@ -136,9 +147,59 @@ pub fn make_lane(label: String, n: usize, circular: bool, mut cuts: Vec<usize>) 
     frags.sort_by(|a, b| b.len.cmp(&a.len).then(a.start.cmp(&b.start)));
     Lane {
         label,
+
+        kind: LaneKind::Digest,
+
         cuts: cuts.len(),
+
         frags,
     }
+}
+
+/// Carril de un producto de PCR.
+///
+/// El fragmento ocupa el tramo de plantilla amplificado, pero su longitud
+/// es la del producto final: las colas 5′ no existen en la plantilla y aun
+/// así corren con el tamaño real del amplicón.
+pub fn product_lane(
+    label: String,
+    template_len: usize,
+    template_start: usize,
+    template_span: usize,
+    product_len: usize,
+) -> Option<Lane> {
+    if template_len == 0
+        || product_len == 0
+        || template_span == 0
+        || template_start >= template_len
+        || template_span > template_len
+    {
+        return None;
+    }
+
+    let raw_end = template_start + template_span;
+
+    let end = if raw_end > template_len {
+        raw_end - template_len
+    } else {
+        raw_end
+    };
+
+    Some(Lane {
+        label,
+
+        kind: LaneKind::Pcr,
+
+        cuts: 0,
+
+        frags: vec![Fragment {
+            start: template_start,
+
+            end,
+
+            len: product_len,
+        }],
+    })
 }
 
 /// Un carril por enzima elegido (digestión simple) y, con 2 o más, uno combinado.
@@ -224,5 +285,63 @@ mod tests {
             assert!(a.pos(5000) < a.pos(1000));
             assert!(a.pos(1000) < a.pos(500));
         }
+    }
+
+    #[test]
+    fn product_lane_spans_the_template_but_runs_at_product_size() {
+        let lane = product_lane("PCR 5".to_owned(), 20, 4, 8, 14).expect("lane");
+
+        assert_eq!(lane.kind, LaneKind::Pcr);
+        assert_eq!(lane.cuts, 0);
+        assert_eq!(lane.frags.len(), 1);
+        assert_eq!(
+            lane.frags[0],
+            Fragment {
+                start: 4,
+                end: 12,
+                len: 14,
+            },
+        );
+
+        assert_eq!(range_of(&lane.frags[0], 20), (4, 11));
+
+        let bands = bands_of(&lane, 20);
+
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].size, 14);
+        assert_eq!(bands[0].mass, 1.0);
+        assert_eq!(bands[0].range, (4, 11));
+    }
+
+    #[test]
+    fn product_lane_can_wrap_the_origin() {
+        let lane = product_lane("PCR".to_owned(), 8, 4, 8, 8).expect("lane");
+
+        assert_eq!(
+            lane.frags[0],
+            Fragment {
+                start: 4,
+                end: 4,
+                len: 8,
+            },
+        );
+
+        assert_eq!(range_of(&lane.frags[0], 8), (4, 7));
+    }
+
+    #[test]
+    fn product_lane_rejects_invalid_geometry() {
+        assert!(product_lane("x".to_owned(), 0, 0, 1, 1).is_none());
+        assert!(product_lane("x".to_owned(), 10, 10, 1, 1).is_none());
+        assert!(product_lane("x".to_owned(), 10, 0, 0, 1).is_none());
+        assert!(product_lane("x".to_owned(), 10, 0, 11, 11).is_none());
+        assert!(product_lane("x".to_owned(), 10, 0, 5, 0).is_none());
+    }
+
+    #[test]
+    fn digest_lanes_keep_their_kind() {
+        let lane = make_lane("EcoRI".to_owned(), 10, false, Vec::new());
+
+        assert_eq!(lane.kind, LaneKind::Digest);
     }
 }

@@ -12,6 +12,7 @@ pub mod home;
 pub mod icons;
 pub mod mapview;
 pub mod newseq;
+pub mod pcr_page;
 pub mod primer_designer;
 pub mod primer_editor;
 pub mod primer_insert;

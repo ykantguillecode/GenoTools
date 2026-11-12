@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::seqview::Document;
+use crate::time::utc_timestamp;
 
 use super::{
     MANIFEST_ENTRY,
@@ -164,7 +165,7 @@ fn write_session(
         source,
     })?;
 
-    let now = timestamp();
+    let now = utc_timestamp();
 
     let mut manifest = SessionManifest::new(now.clone(), now);
 
@@ -263,58 +264,6 @@ fn sync_file(path: &Path) -> io::Result<()> {
     file.sync_all()?;
 
     file.flush()
-}
-
-/// Marca temporal UTC en formato `YYYY-MM-DDTHH:MM:SSZ`.
-fn timestamp() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-
-    let days = seconds.div_euclid(86_400);
-
-    let time_of_day = seconds.rem_euclid(86_400);
-
-    let (year, month, day) = civil_from_days(days);
-
-    let hour = time_of_day / 3_600;
-
-    let minute = (time_of_day % 3_600) / 60;
-
-    let second = time_of_day % 60;
-
-    format!(
-        "{year:04}-{month:02}-{day:02}T\
-         {hour:02}:{minute:02}:{second:02}Z",
-    )
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let shifted = days + 719_468;
-
-    let era = shifted.div_euclid(146_097);
-
-    let day_of_era = shifted.rem_euclid(146_097);
-
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-
-    let month_index = (5 * day_of_year + 2) / 153;
-
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-
-    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
-
-    (year, month as u32, day as u32)
 }
 
 #[cfg(test)]
@@ -439,18 +388,5 @@ mod tests {
 
         let _ = std::fs::remove_dir(&path);
         let _ = std::fs::remove_dir(directory);
-    }
-
-    #[test]
-    fn timestamp_has_utc_shape() {
-        let stamp = timestamp();
-
-        assert_eq!(stamp.len(), 20,);
-
-        assert!(stamp.ends_with('Z'),);
-
-        assert_eq!(&stamp[4..5], "-",);
-
-        assert_eq!(&stamp[10..11], "T",);
     }
 }

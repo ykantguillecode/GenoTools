@@ -1318,6 +1318,8 @@ impl eframe::App for GeneRs {
                 home::project_panel(ui, self, &mut action);
             });
 
+        let mut new_document = None;
+
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
             .show(ui, |ui| {
@@ -1352,9 +1354,22 @@ impl eframe::App for GeneRs {
                 } else if matches!(self.tabs[index], Tab::NewSequence) {
                     newseq::show(ui, &mut action);
                 } else if let Tab::Sequence(document) = &mut self.tabs[index] {
-                    seqview::show(ui, document);
+                    new_document = seqview::show(ui, document);
                 }
             });
+
+        if let Some(mut document) = new_document {
+            let name = self.unique_document_name(&document.data.sequence.name);
+
+            document.data.sequence.name = name;
+
+            self.tabs.push(Tab::Sequence(document));
+
+            self.active = self.tabs.len() - 1;
+
+            self.error = None;
+            self.notice = Some("Producto de PCR abierto en una pestaña nueva.".to_owned());
+        }
 
         if dismiss_error {
             self.error = None;

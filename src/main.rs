@@ -7,6 +7,7 @@ mod model;
 mod report;
 mod services;
 mod session;
+mod time;
 mod ui;
 
 // Rutas antiguas, para no tocar los `use crate::...` de los demás archivos.

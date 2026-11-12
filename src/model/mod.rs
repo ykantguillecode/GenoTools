@@ -1,9 +1,11 @@
 pub mod document;
 pub mod edit;
 pub mod primer;
+pub mod provenance;
 mod sequence;
 
 pub use document::DocumentData;
+pub use provenance::Provenance;
 pub use sequence::{Feature, Sequence, Strand, Topology};
 
 use serde::{Deserialize, Serialize};
