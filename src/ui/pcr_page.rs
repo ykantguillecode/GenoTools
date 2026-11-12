@@ -730,7 +730,7 @@ fn sequence_ends(sequence: &str) -> String {
     }
 }
 
-fn product_document(
+pub(crate) fn product_document(
     data: &DocumentData,
     product: &PcrProduct,
     provenance: PcrProvenance,

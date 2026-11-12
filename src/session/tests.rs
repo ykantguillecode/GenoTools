@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 
+use crate::analysis::pcr::{self, PcrOptions};
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
 use crate::model::provenance::{PcrParameters, PcrProvenance, PrimerRef, TemplateRef};
-use crate::model::{DocumentData, Feature, Provenance, SeqKind, Strand, Topology};
+use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology};
 use crate::seqview::Document;
+use crate::ui::pcr_page;
 
 use super::{load_session, save_session};
 
@@ -327,6 +329,130 @@ fn invalid_session_does_not_return_documents() {
     let result = load_session(&path);
 
     assert!(result.is_err(),);
+
+    let _ = std::fs::remove_file(&path);
+
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
+fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
+    let directory = temporary_directory();
+
+    let path = directory.join("pcr-product.grsx");
+
+    let mut template = Sequence::new_empty(SeqKind::Dna);
+
+    template.name = "PCR template".to_owned();
+    template.description = "Plantilla de prueba".to_owned();
+    template.topology = Topology::Linear;
+    template.residues = "AAAACCCCGGGG".to_owned();
+
+    template.features.push(Feature {
+        name: "Amplicon feature".to_owned(),
+        kind: "misc_feature".to_owned(),
+        strand: Strand::Forward,
+        ranges: vec![4..12],
+        qualifiers: vec![("label".to_owned(), "Amplicon feature".to_owned())],
+    });
+
+    let mut data = DocumentData::new(template);
+
+    data.primers.push(Primer {
+        name: "Forward".to_owned(),
+        sequence: "CCCC".to_owned(),
+        tail_len: 0,
+        color: None,
+    });
+
+    data.primers.push(Primer {
+        name: "Reverse".to_owned(),
+        sequence: "CCCC".to_owned(),
+        tail_len: 0,
+        color: None,
+    });
+
+    data.reaction = TmParams {
+        oligo_nm: 250.0,
+        mono_mm: 75.0,
+        mg_mm: 2.0,
+        dntp_mm: 0.8,
+    };
+
+    let options = PcrOptions {
+        min_product: 1,
+        ..PcrOptions::default()
+    };
+
+    let products = pcr::simulate(
+        &data.sequence,
+        &data.primers[0],
+        &data.primers[1],
+        &data.reaction,
+        &options,
+    )
+    .expect("PCR simulation");
+
+    let product = products
+        .iter()
+        .find(|product| product.accepted())
+        .expect("accepted PCR product");
+
+    let source = PathBuf::from("/tmp/pcr-template.gb");
+
+    let provenance = PcrProvenance::from_product(
+        &data.sequence,
+        Some(source),
+        &data.primers[0],
+        &data.primers[1],
+        product,
+        &options,
+    )
+    .expect("PCR provenance");
+
+    let product_document =
+        pcr_page::product_document(&data, product, provenance.clone()).expect("product document");
+
+    assert_eq!(product_document.data.sequence.name, "PCR template amplicon");
+    assert_eq!(product_document.data.sequence.topology, Topology::Linear);
+    assert_eq!(
+        product_document.data.sequence.residues,
+        product.sequence.as_deref().expect("product sequence"),
+    );
+    assert_eq!(product_document.data.reaction, data.reaction);
+    assert_eq!(
+        product_document.data.provenance,
+        Some(Provenance::Pcr(provenance.clone())),
+    );
+    assert_eq!(product_document.data.sequence.features, product.features);
+    assert!(product_document.is_dirty());
+
+    save_session(&path, &[&product_document], Some(0)).expect("session save");
+
+    let loaded = load_session(&path).expect("session load");
+
+    let restored = &loaded.documents[0];
+
+    assert_eq!(
+        restored.data.provenance,
+        Some(Provenance::Pcr(provenance.clone())),
+    );
+    assert_eq!(
+        restored.data.sequence.residues,
+        product.sequence.as_deref().expect("product sequence"),
+    );
+    assert_eq!(restored.data.reaction, data.reaction);
+    assert_eq!(restored.data.sequence.topology, Topology::Linear);
+    assert_eq!(restored.data.sequence.features, product.features);
+    assert!(!restored.is_dirty());
+
+    let report = crate::report::markdown(&restored.data);
+
+    assert!(report.contains("## Provenance"));
+    assert!(report.contains("- Method: PCR"));
+    assert!(report.contains(&provenance.template.fingerprint));
+    assert!(report.contains("/tmp/pcr-template.gb"));
+    assert!(report.contains("- Product length: 8 bp"));
 
     let _ = std::fs::remove_file(&path);
 
