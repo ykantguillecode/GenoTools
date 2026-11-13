@@ -163,13 +163,13 @@ pub(crate) fn digest_page(
     ui: &mut egui::Ui,
     sequence: &Sequence,
     view: &mut SeqViewState,
-    derived: &DocumentDerived,
+    derived: &mut DocumentDerived,
 ) {
     ui.add_space(TOP_PAD);
 
-    view.pcr.retain_for_template(sequence);
+    derived.pcr_state.retain_for_template(sequence);
 
-    let has_pcr_lanes = !view.pcr.lanes().is_empty();
+    let has_pcr_lanes = !derived.pcr_state.lanes().is_empty();
 
     if !analysis_available(sequence, derived) && !has_pcr_lanes {
         ui.weak("No hay análisis de restricción para esta secuencia.");
@@ -211,11 +211,11 @@ pub(crate) fn digest_page(
         }
     });
 
-    if !view.pcr.lanes().is_empty() {
+    if !derived.pcr_state.lanes().is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label("PCR:");
 
-            for (index, lane) in view.pcr.lanes().iter().enumerate() {
+            for (index, lane) in derived.pcr_state.lanes().iter().enumerate() {
                 if ui.small_button(format!("{} ×", lane.label)).clicked() {
                     remove_pcr = Some(index);
                 }
@@ -333,7 +333,7 @@ pub(crate) fn digest_page(
         lanes.insert(0, lane);
     }
 
-    for lane in view.pcr.lanes() {
+    for lane in derived.pcr_state.lanes() {
         if let Some(gel_lane) = product_lane(
             lane.label.clone(),
             n,
@@ -434,7 +434,7 @@ pub(crate) fn digest_page(
         });
 
     if let Some(index) = remove_pcr {
-        view.pcr.remove_lane(index);
+        derived.pcr_state.remove_lane(index);
     }
 
     if clear {
@@ -664,7 +664,7 @@ mod tests {
         let template_topology = document.data.sequence.topology;
         let template_kind = document.data.sequence.kind;
 
-        document.view.pcr.add_lane(PcrLane {
+        document.derived.pcr_state.add_lane(PcrLane {
             label: "PCR 5".to_owned(),
             template_start: 4,
             span_len: 8,
@@ -686,7 +686,7 @@ mod tests {
                     ui,
                     &document.data.sequence,
                     &mut document.view,
-                    &document.derived,
+                    &mut document.derived,
                 );
             });
         });

@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use crate::ui::theme::palette;
 use eframe::egui;
 
 use crate::analysis::anneal::{self, AnnealMatch, MatchOptions, Mismatch};
@@ -536,8 +537,9 @@ fn reaction_conditions(ui: &mut egui::Ui, reaction: &mut TmParams) {
         });
 
         if reaction.mono_mm == 0.0 && reaction.mg_mm <= reaction.dntp_mm {
+            let p = palette(ui);
             ui.colored_label(
-                egui::Color32::YELLOW,
+                p.warning,
                 "No se puede calcular la Tm: \
                  la sal equivalente es cero.",
             );

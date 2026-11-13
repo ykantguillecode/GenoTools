@@ -7,11 +7,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::ui::theme::{palette, spacing};
 use eframe::egui;
 
 use crate::analysis::anneal::Mismatch;
 use crate::analysis::pcr::{self, PcrOptions, PcrProduct};
 use crate::analysis::tm::TmParams;
+use crate::seqview::DocumentDerived;
 use crate::model::primer::Primer;
 use crate::model::provenance::{PcrProvenance, fingerprint};
 use crate::model::{DocumentData, Provenance, SeqKind, Sequence, Topology};
@@ -57,15 +59,15 @@ impl PcrLane {
 }
 
 pub(crate) struct PcrState {
-    forward: Option<usize>,
-    reverse: Option<usize>,
+    pub(crate) forward: Option<usize>,
+    pub(crate) reverse: Option<usize>,
 
-    options: PcrOptions,
+    pub(crate) options: PcrOptions,
 
     /// Las parejas rechazadas se muestran con su motivo.
-    show_rejected: bool,
+    pub(crate) show_rejected: bool,
 
-    selected: Option<usize>,
+    pub(crate) selected: Option<usize>,
 
     /// Carriles PCR añadidos al gel.
     lanes: Vec<PcrLane>,
@@ -223,7 +225,7 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     data: &DocumentData,
     view: &mut SeqViewState,
-    derived: &mut PcrDerived,
+    derived: &mut DocumentDerived,
     template_source: Option<PathBuf>,
 ) -> Option<Document> {
     ui.add_space(TOP_PAD);
@@ -246,7 +248,7 @@ pub(crate) fn show(
     let primer_count = data.primers.len();
 
     if primer_count < 2 {
-        ui.add_space(6.0);
+        ui.add_space(spacing::SP_SM);
 
         ui.weak("Se necesitan al menos dos primers guardados en el documento.");
 
@@ -257,22 +259,22 @@ pub(crate) fn show(
         return None;
     }
 
-    let forward_index = view
-        .pcr
+    let forward_index = derived
+        .pcr_state
         .forward
         .filter(|&index| index < primer_count)
         .unwrap_or(0);
 
-    let reverse_index = view
-        .pcr
+    let reverse_index = derived
+        .pcr_state
         .reverse
         .filter(|&index| index < primer_count)
         .unwrap_or(if primer_count > 1 { 1 } else { 0 });
 
-    view.pcr.forward = Some(forward_index);
-    view.pcr.reverse = Some(reverse_index);
+    derived.pcr_state.forward = Some(forward_index);
+    derived.pcr_state.reverse = Some(reverse_index);
 
-    ui.add_space(4.0);
+    ui.add_space(spacing::SP_XS);
 
     ui.horizontal_wrapped(|ui| {
         ui.label("Primer directo:");
@@ -285,8 +287,8 @@ pub(crate) fn show(
                         .selectable_label(forward_index == index, primer_label(primer))
                         .clicked()
                     {
-                        view.pcr.forward = Some(index);
-                        view.pcr.selected = None;
+                        derived.pcr_state.forward = Some(index);
+                        derived.pcr_state.selected = None;
                     }
                 }
             });
@@ -301,8 +303,8 @@ pub(crate) fn show(
                         .selectable_label(reverse_index == index, primer_label(primer))
                         .clicked()
                     {
-                        view.pcr.reverse = Some(index);
-                        view.pcr.selected = None;
+                        derived.pcr_state.reverse = Some(index);
+                        derived.pcr_state.selected = None;
                     }
                 }
             });
@@ -312,34 +314,34 @@ pub(crate) fn show(
         ui.weak("Se ha elegido el mismo oligo como directo e inverso.");
     }
 
-    ui.add_space(2.0);
+    ui.add_space(spacing::SP_XS);
 
     ui.horizontal_wrapped(|ui| {
         ui.label("Diferencias máx.");
         ui.add(
-            egui::DragValue::new(&mut view.pcr.options.max_mismatches)
+            egui::DragValue::new(&mut derived.pcr_state.options.max_mismatches)
                 .range(0..=3)
                 .speed(0.1),
         );
 
-        let mut protect = view.pcr.options.max_three_prime_mismatches == Some(0);
+        let mut protect = derived.pcr_state.options.max_three_prime_mismatches == Some(0);
 
         if ui
             .checkbox(&mut protect, "Proteger zona 3′")
             .on_hover_text("No admite diferencias en la ventana 3′.")
             .changed()
         {
-            view.pcr.options.max_three_prime_mismatches = protect.then_some(0);
+            derived.pcr_state.options.max_three_prime_mismatches = protect.then_some(0);
         }
 
         ui.checkbox(
-            &mut view.pcr.options.require_exact_three_prime_end,
+            &mut derived.pcr_state.options.require_exact_three_prime_end,
             "Base 3′ exacta",
         );
 
         ui.label("Ventana 3′");
         ui.add(
-            egui::DragValue::new(&mut view.pcr.options.three_prime_window)
+            egui::DragValue::new(&mut derived.pcr_state.options.three_prime_window)
                 .range(0..=10)
                 .speed(0.1),
         );
@@ -348,44 +350,46 @@ pub(crate) fn show(
     ui.horizontal_wrapped(|ui| {
         ui.label("Producto:");
         ui.add(
-            egui::DragValue::new(&mut view.pcr.options.min_product)
+            egui::DragValue::new(&mut derived.pcr_state.options.min_product)
                 .range(1..=100_000)
                 .speed(1.0),
         );
         ui.label("–");
         ui.add(
-            egui::DragValue::new(&mut view.pcr.options.max_product)
+            egui::DragValue::new(&mut derived.pcr_state.options.max_product)
                 .range(1..=100_000)
                 .speed(1.0),
         );
         ui.label("pb");
 
         ui.checkbox(
-            &mut view.pcr.options.circular_products,
+            &mut derived.pcr_state.options.circular_products,
             "Permitir cruzar el origen",
         );
 
-        ui.checkbox(&mut view.pcr.show_rejected, "Mostrar rechazadas");
+        ui.checkbox(&mut derived.pcr_state.show_rejected, "Mostrar rechazadas");
     });
 
-    if view.pcr.options.min_product > view.pcr.options.max_product {
-        view.pcr.options.max_product = view.pcr.options.min_product;
+    if derived.pcr_state.options.min_product > derived.pcr_state.options.max_product {
+        derived.pcr_state.options.max_product = derived.pcr_state.options.min_product;
     }
 
-    let forward_index = view.pcr.forward.unwrap_or(0).min(primer_count - 1);
-    let reverse_index = view.pcr.reverse.unwrap_or(0).min(primer_count - 1);
+    let forward_index = derived.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
+    let reverse_index = derived.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
 
-    let results = derived.results(data, &view.pcr, forward_index, reverse_index);
+    let results = derived.pcr.results(data, &derived.pcr_state, forward_index, reverse_index);
+
+    let p = palette(ui);
 
     if let Some(error) = &results.error {
-        ui.add_space(6.0);
-        ui.colored_label(egui::Color32::LIGHT_RED, error);
+        ui.add_space(spacing::SP_SM);
+        ui.colored_label(p.danger, error);
 
         return None;
     }
 
     if results.products.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(spacing::SP_SM);
         ui.weak("No hay parejas de sitios compatibles con estos primers.");
 
         return None;
@@ -397,7 +401,7 @@ pub(crate) fn show(
         .filter(|product| product.accepted())
         .count();
 
-    ui.add_space(4.0);
+    ui.add_space(spacing::SP_XS);
 
     ui.weak(format!(
         "{} pareja(s) de sitios; {} aceptada(s)",
@@ -405,8 +409,8 @@ pub(crate) fn show(
         accepted,
     ));
 
-    let selected = view
-        .pcr
+    let selected = derived
+        .pcr_state
         .selected
         .filter(|&index| index < results.products.len())
         .or_else(|| {
@@ -417,12 +421,12 @@ pub(crate) fn show(
         })
         .or(Some(0));
 
-    view.pcr.selected = selected;
+    derived.pcr_state.selected = selected;
 
     let mut visible = Vec::new();
 
     for (index, product) in results.products.iter().enumerate() {
-        if product.accepted() || view.pcr.show_rejected {
+        if product.accepted() || derived.pcr_state.show_rejected {
             visible.push(index);
         }
     }
@@ -454,12 +458,12 @@ pub(crate) fn show(
 
                         if ui
                             .selectable_label(
-                                view.pcr.selected == Some(index),
+                                derived.pcr_state.selected == Some(index),
                                 format!("{}", index + 1),
                             )
                             .clicked()
                         {
-                            view.pcr.selected = Some(index);
+                            derived.pcr_state.selected = Some(index);
                         }
 
                         ui.monospace(format!("{}", product.forward_site.start + 1));
@@ -475,10 +479,10 @@ pub(crate) fn show(
                         ui.monospace(format!(
                             "{}/{}",
                             product.forward_three_prime_mismatches(
-                                view.pcr.options.three_prime_window
+                                derived.pcr_state.options.three_prime_window
                             ),
                             product.reverse_three_prime_mismatches(
-                                view.pcr.options.three_prime_window
+                                derived.pcr_state.options.three_prime_window
                             ),
                         ));
 
@@ -500,7 +504,7 @@ pub(crate) fn show(
                         ui.monospace(tm);
 
                         if product.accepted() {
-                            ui.colored_label(egui::Color32::from_rgb(90, 190, 90), "Aceptado");
+                            ui.colored_label(p.success, "Aceptado");
                         } else {
                             let reason = product
                                 .rejection
@@ -524,7 +528,7 @@ pub(crate) fn show(
         ));
     }
 
-    let Some(selected_index) = view.pcr.selected else {
+    let Some(selected_index) = derived.pcr_state.selected else {
         return None;
     };
 
@@ -540,7 +544,7 @@ pub(crate) fn show(
         product,
         &data.primers[forward_index],
         &data.primers[reverse_index],
-        view.pcr.options.three_prime_window,
+        derived.pcr_state.options.three_prime_window,
     );
 
     let mut new_document = None;
@@ -559,26 +563,26 @@ pub(crate) fn show(
             &data.primers[forward_index],
             &data.primers[reverse_index],
             product,
-            &view.pcr.options,
+            &derived.pcr_state.options,
         ) {
             Ok(provenance) => {
                 new_document = product_document(data, product, provenance);
 
                 if new_document.is_none() {
                     ui.colored_label(
-                        egui::Color32::LIGHT_RED,
+                        p.danger,
                         "El producto no tiene una secuencia válida.",
                     );
                 }
             }
 
             Err(error) => {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                ui.colored_label(p.danger, error);
             }
         }
     }
 
-    let can_add_lane = can_open && view.pcr.lanes().len() < MAX_PCR_LANES;
+    let can_add_lane = can_open && derived.pcr_state.lanes().len() < MAX_PCR_LANES;
 
     let disabled_reason = if !product.accepted() {
         "Solo se pueden añadir productos aceptados."
@@ -599,7 +603,7 @@ pub(crate) fn show(
             format!("PCR {}", product.template_start + 1),
         );
 
-        lane_added = view.pcr.add_lane(lane);
+        lane_added = derived.pcr_state.add_lane(lane);
 
         if !lane_added {
             ui.weak("Ese producto ya está en el gel.");
@@ -631,6 +635,7 @@ fn product_details(
     reverse: &Primer,
     three_prime_window: usize,
 ) {
+    let p = palette(ui);
     ui.strong(format!(
         "Pareja seleccionada: {} pb, {} pb de plantilla y {} pb de colas",
         product.product_len(),
@@ -672,7 +677,7 @@ fn product_details(
     }
 
     if let Some(reason) = &product.rejection {
-        ui.colored_label(egui::Color32::LIGHT_RED, format!("No aceptado: {reason}."));
+        ui.colored_label(p.danger, format!("No aceptado: {reason}."));
     }
 
     if let Some(sequence) = &product.sequence {

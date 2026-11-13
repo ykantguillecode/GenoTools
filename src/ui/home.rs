@@ -2,7 +2,10 @@ use crate::app::GeneRs;
 use crate::icons;
 use crate::model::SeqKind;
 use crate::seqview::DocTab;
-use eframe::egui::{self, Align2, FontId, RichText, Sense};
+use crate::ui::components::help_text;
+use crate::ui::layout::{centered_column, empty_state, primary_action, section_header};
+use crate::ui::theme::{palette, spacing};
+use eframe::egui::{self, Align2, FontId, RichText, Sense, StrokeKind};
 use std::path::PathBuf;
 
 pub enum HomeAction {
@@ -13,6 +16,7 @@ pub enum HomeAction {
     NewSequence,
     CreateSequence(SeqKind),
     OpenAssembly,
+    OpenAlignmentDialog,
     Import,
     OpenRecentFile(PathBuf),
     OpenRecentProject(PathBuf),
@@ -38,6 +42,8 @@ pub enum HomeAction {
     Find,
     SetDocTab(DocTab),
     ResetZoom,
+    TogglePcrPanel,
+    ToggleGelPanel,
 }
 
 pub fn file_name(p: &PathBuf) -> String {
@@ -51,18 +57,22 @@ fn toolbar_button(
     icon: egui::ImageSource<'static>,
     label: &str,
 ) -> egui::Response {
+    let p = palette(ui);
     let size = egui::vec2(64.0, 52.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact(&response);
+        let bg = if response.hovered() || response.is_pointer_button_down_on() {
+            p.surface_hover
+        } else {
+            p.surface
+        };
 
-        if response.hovered() || response.is_pointer_button_down_on() {
-            ui.painter()
-                .rect_filled(rect, visuals.corner_radius, visuals.bg_fill);
-        }
+        ui.painter().rect_filled(rect, 4.0, bg);
+        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, p.border), StrokeKind::Outside);
 
-        let color = visuals.fg_stroke.color;
+        let color = if response.hovered() { p.fg } else { p.fg_muted };
+
         let icon_rect = egui::Rect::from_center_size(
             rect.center_top() + egui::vec2(0.0, 18.0),
             egui::vec2(22.0, 22.0),
@@ -81,61 +91,55 @@ fn toolbar_button(
 }
 
 pub fn project_panel(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
+    let p = palette(ui);
     match &app.project_folder {
         None => {
-            ui.label(RichText::new("No folder opened").strong());
-            ui.small("Project files and subfolders will be shown here");
-            ui.add_space(12.0);
-            let open =
-                egui::Button::new(RichText::new("Open Folder...").color(egui::Color32::WHITE))
-                    .fill(egui::Color32::from_rgb(0, 102, 255))
-                    .min_size(egui::vec2(ui.available_width(), 32.0));
-            if ui.add(open).clicked() {
-                *action = HomeAction::OpenFolder;
-            }
-            ui.add_space(6.0);
-            ui.vertical_centered(|ui| {
-                if ui.link("Open File...").clicked() {
+            centered_column(ui, 400.0, |ui| {
+                ui.add_space(spacing::SP_XL);
+                ui.label(RichText::new("No folder opened").size(20.0).strong().color(p.fg));
+                ui.add_space(spacing::SP_SM);
+                help_text(ui, "Project files and subfolders will be shown here");
+                ui.add_space(spacing::SP_LG);
+                if primary_action(ui, "Open Folder…") {
+                    *action = HomeAction::OpenFolder;
+                }
+                ui.add_space(spacing::SP_SM);
+                if ui.link("Open File…").clicked() {
                     *action = HomeAction::OpenFile;
                 }
+                ui.add_space(spacing::SP_XL);
             });
         }
         Some(folder) => folder_view(ui, app, folder, action),
     }
 }
 
-const SG_TITLE: egui::Color32 = egui::Color32::from_rgb(70, 175, 235);
-const SG_SELECTED: egui::Color32 = egui::Color32::from_rgb(20, 105, 235);
-
 fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut HomeAction) {
     // Texto del buscador, guardado en la memoria temporal de egui
     let search_id = ui.make_persistent_id("project_search");
     let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
 
-    let text_color = ui.visuals().text_color();
-    let weak_color = ui.visuals().weak_text_color();
-    let field_bg = ui.visuals().extreme_bg_color;
-    let hover_bg = ui.visuals().widgets.hovered.weak_bg_fill;
+    let p = palette(ui);
 
     // Título + menú
-    ui.add_space(4.0);
+    ui.add_space(spacing::SP_XS);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(file_name(folder)).size(18.0).color(SG_TITLE));
+        ui.label(RichText::new(file_name(folder)).size(18.0).color(p.accent));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let _ = ui.add(egui::Button::new("⋮").frame(false));
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(spacing::SP_SM);
 
     // Buscador
     egui::Frame::new()
-        .fill(field_bg)
-        .stroke(egui::Stroke::new(1.0, SG_TITLE))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(8, 5))
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(spacing::SP_SM as i8, spacing::SP_XS as i8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("🔍").color(weak_color));
+                ui.label(RichText::new("🔍").color(p.fg_muted));
                 ui.add(
                     egui::TextEdit::singleline(&mut search)
                         .hint_text("Search and filter files")
@@ -144,7 +148,7 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
                 );
             });
         });
-    ui.add_space(8.0);
+    ui.add_space(spacing::SP_SM);
 
     // Archivos de la carpeta (sin ocultos), ordenados por nombre
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
@@ -172,32 +176,12 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
             }
             let selected = active_path.as_ref() == Some(path);
 
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
-            if selected {
-                ui.painter().rect_filled(rect, 6.0, SG_SELECTED);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(rect, 6.0, hover_bg);
-            }
-            let (fg, icon) = if selected {
-                (egui::Color32::WHITE, egui::Color32::WHITE)
-            } else {
-                (text_color, egui::Color32::from_rgb(235, 100, 125))
-            };
-            let font = FontId::proportional(14.0);
-            ui.painter().text(
-                rect.left_center() + egui::vec2(10.0, 0.0),
-                Align2::LEFT_CENTER,
-                "🧬",
-                font.clone(),
-                icon,
-            );
-            ui.painter().text(
-                rect.left_center() + egui::vec2(34.0, 0.0),
-                Align2::LEFT_CENTER,
+            let resp = crate::ui::layout::list_row(
+                ui,
+                Some(egui::WidgetText::from("🧬")),
                 &name,
-                font,
-                fg,
+                None,
+                selected,
             );
             if resp.clicked() {
                 *action = HomeAction::OpenRecentFile(path.clone());
@@ -210,10 +194,10 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
 
 pub fn toolbar(ui: &mut egui::Ui, action: &mut HomeAction) {
     egui::Panel::top("toolbar").show(ui, |ui| {
-        ui.add_space(8.0);
+        ui.add_space(spacing::SP_SM);
         ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(spacing::SP_SM);
+            ui.spacing_mut().item_spacing.x = spacing::SP_XS;
             if toolbar_button(ui, icons::new(), "New").clicked() {
                 *action = HomeAction::NewSequence;
             }
@@ -228,86 +212,112 @@ pub fn toolbar(ui: &mut egui::Ui, action: &mut HomeAction) {
                 *action = HomeAction::Import;
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(spacing::SP_SM);
     });
 }
 
 pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(30.0);
+        centered_column(ui, 600.0, |ui| {
+            ui.add_space(spacing::SP_2XL);
             ui.label(RichText::new("gene-rs").size(40.0).strong());
-            ui.small(format!("Version {}", env!("CARGO_PKG_VERSION")));
-            ui.add_space(30.0);
-        });
+            ui.add_space(spacing::SP_XS);
+            ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(14.0).color(palette(ui).fg_muted));
+            ui.add_space(spacing::SP_2XL);
 
-        ui.columns(2, |cols| {
-            cols[0].label(RichText::new("Recent projects").size(18.0).strong());
+            // Recent projects
+            section_header(ui, "Recent projects");
+            ui.add_space(spacing::SP_XS);
             if app.recent_projects.is_empty() {
-                cols[0].weak("—");
-            }
-            for p in &app.recent_projects {
-                if cols[0]
-                    .link(format!("📁 {}", file_name(p)))
-                    .on_hover_text(p.display().to_string())
-                    .clicked()
-                {
-                    *action = HomeAction::OpenRecentProject(p.clone());
+                empty_state(ui, "No recent projects", Some("Open Folder…"), Some(|_ui: &mut egui::Ui| {
+                    *action = HomeAction::OpenFolder;
+                }));
+            } else {
+                for p in &app.recent_projects {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(format!("📁 {}", file_name(p))).size(14.0))
+                                .fill(palette(ui).surface)
+                                .stroke(egui::Stroke::new(1.0, palette(ui).border))
+                                .corner_radius(4)
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(p.display().to_string())
+                        .clicked()
+                    {
+                        *action = HomeAction::OpenRecentProject(p.clone());
+                    }
+                    ui.add_space(spacing::SP_XS);
                 }
             }
 
-            cols[1].label(RichText::new("Recent files").size(18.0).strong());
+            ui.add_space(spacing::SP_LG);
+            section_header(ui, "Recent files");
+            ui.add_space(spacing::SP_XS);
             if app.recent_files.is_empty() {
-                cols[1].weak("—");
-            }
-            for p in &app.recent_files {
-                if cols[1]
-                    .link(file_name(p))
-                    .on_hover_text(p.display().to_string())
-                    .clicked()
-                {
-                    *action = HomeAction::OpenRecentFile(p.clone());
+                empty_state(ui, "No recent files", Some("Open File…"), Some(|_ui: &mut egui::Ui| {
+                    *action = HomeAction::OpenFile;
+                }));
+            } else {
+                for p in &app.recent_files {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(file_name(p)).size(14.0))
+                                .fill(palette(ui).surface)
+                                .stroke(egui::Stroke::new(1.0, palette(ui).border))
+                                .corner_radius(4)
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(p.display().to_string())
+                        .clicked()
+                    {
+                        *action = HomeAction::OpenRecentFile(p.clone());
+                    }
+                    ui.add_space(spacing::SP_XS);
                 }
             }
-        });
 
-        ui.add_space(18.0);
-        ui.label(RichText::new("Recent Sessions").size(18.0).strong());
-        if app.recent_sessions.is_empty() {
-            ui.weak("—");
-        }
-        for path in &app.recent_sessions {
-            ui.horizontal(|ui| {
-                let available = path.exists();
-                let label = if available {
-                    file_name(path)
-                } else {
-                    format!("{} (unavailable)", file_name(path))
-                };
-                if ui
-                    .add_enabled(available, egui::Button::new(label))
-                    .clicked()
-                {
-                    *action = HomeAction::OpenRecentSession(path.clone());
+            ui.add_space(spacing::SP_LG);
+            section_header(ui, "Recent Sessions");
+            ui.add_space(spacing::SP_XS);
+            if app.recent_sessions.is_empty() {
+                empty_state(ui, "No recent sessions", None, None::<fn(&mut egui::Ui)>);
+            } else {
+                for path in &app.recent_sessions {
+                    ui.horizontal(|ui| {
+                        let available = path.exists();
+                        let label = if available {
+                            file_name(path)
+                        } else {
+                            format!("{} (unavailable)", file_name(path))
+                        };
+                        let resp = ui.add_enabled(available,
+                            egui::Button::new(RichText::new(label).size(14.0))
+                                .fill(palette(ui).surface)
+                                .stroke(egui::Stroke::new(1.0, palette(ui).border))
+                                .corner_radius(4)
+                        );
+                        if resp.clicked() {
+                            *action = HomeAction::OpenRecentSession(path.clone());
+                        }
+                        ui.add_space(spacing::SP_SM);
+                        if ui.small_button("×").on_hover_text("Remove from Recent Sessions").clicked() {
+                            *action = HomeAction::RemoveRecentSession(path.clone());
+                        }
+                    });
+                    ui.add_space(spacing::SP_XS);
                 }
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Remove from Recent Sessions")
-                    .clicked()
-                {
-                    *action = HomeAction::RemoveRecentSession(path.clone());
-                }
-            });
-        }
+            }
 
-        ui.add_space(24.0);
-        egui::CollapsingHeader::new("What's New").show(ui, |ui| {
-            ui.label("Primera versión de gene-rs.");
-        });
-        egui::CollapsingHeader::new("Get Started with gene-rs")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.label("Abre una carpeta de proyecto o crea una secuencia nueva.");
+            ui.add_space(spacing::SP_XL);
+            egui::CollapsingHeader::new("What's New").show(ui, |ui| {
+                ui.label("Primera versión de gene-rs.");
             });
+            egui::CollapsingHeader::new("Get Started with gene-rs")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.label("Abre una carpeta de proyecto o crea una secuencia nueva.");
+                });
+        });
     });
 }

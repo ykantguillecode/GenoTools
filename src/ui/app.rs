@@ -1,12 +1,18 @@
+use crate::ui::theme::spacing;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::home::{self, HomeAction};
-use crate::model::{SeqKind, Sequence};
+use crate::model::{DocumentData, SeqKind, Sequence};
 use crate::report;
-use crate::seqview::{self, Document};
+use crate::seqview::{self, Document, DocumentDerived, SeqViewState};
+use crate::ui::alignment_dialog;
+use crate::ui::alignment_dialog::AlignmentDialogState;
+use crate::ui::alignment_results_page;
+use crate::ui::alignment_results_page::AlignmentResultsState;
 use crate::ui::assembly_page::{self, AssemblyAction, AssemblyPrimerAddition, AssemblyState};
+use crate::ui::doc_tabs::DocTab;
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
 
@@ -16,6 +22,7 @@ pub enum Tab {
     Home,
     NewSequence,
     Sequence(Document),
+    AlignmentResults(AlignmentResultsState),
 }
 
 enum Choice {
@@ -54,6 +61,11 @@ impl Tab {
                     name.clone()
                 }
             }
+
+            Self::AlignmentResults(state) => {
+                let name = state.query_doc_name.clone();
+                format!("Alignment: {name}")
+            }
         }
     }
 }
@@ -82,6 +94,9 @@ pub struct GeneRs {
 
     /// Estado efímero del diálogo de overlap extension PCR.
     assembly: AssemblyState,
+
+    /// Estado efímero del diálogo de alineamiento.
+    alignment_dialog: AlignmentDialogState,
 
     /// Último autoguardado realizado.
     last_autosave: Option<Instant>,
@@ -114,6 +129,8 @@ impl Default for GeneRs {
             pending_export: None,
 
             assembly: AssemblyState::default(),
+
+            alignment_dialog: AlignmentDialogState::new(),
 
             last_autosave: None,
         }
@@ -240,14 +257,14 @@ impl GeneRs {
 
             ui.heading("Recuperación disponible");
 
-            ui.add_space(4.0);
+            ui.add_space(spacing::SP_XS);
 
             ui.label(
                 "Se ha encontrado una copia de recuperación \
              con cambios recientes.",
             );
 
-            ui.add_space(10.0);
+            ui.add_space(spacing::SP_MD);
 
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Recuperar copia").clicked() {
@@ -804,7 +821,7 @@ impl GeneRs {
 
             ui.heading("Cambios pendientes");
 
-            ui.add_space(4.0);
+            ui.add_space(spacing::SP_XS);
 
             ui.label(format!("«{name}» contiene cambios sin guardar.",));
 
@@ -814,7 +831,7 @@ impl GeneRs {
                  no conserva los primers ni las condiciones de PCR.",
             );
 
-            ui.add_space(10.0);
+            ui.add_space(spacing::SP_MD);
 
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Exportar secuencia…").clicked() {
@@ -934,6 +951,54 @@ impl GeneRs {
             Some(AssemblyAction::AddPrimer(addition)) => self.add_assembly_primer(addition),
 
             None => {}
+        }
+    }
+
+    fn alignment_dialog(&mut self, ctx: &egui::Context) {
+        if !self.alignment_dialog.open {
+            return;
+        }
+
+        // Collect sequence document info (tab index, name, sequence, kind)
+        let seq_doc_infos: Vec<(usize, String, String, SeqKind)> = self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                if let Tab::Sequence(doc) = tab {
+                    Some((i, doc.data.sequence.name.clone(), doc.data.sequence.residues.clone(), doc.data.sequence.kind))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let output = alignment_dialog::show(ctx, &mut self.alignment_dialog, &seq_doc_infos);
+
+        if let Some(result) = output {
+            // Run the alignment
+            let alignment = crate::analysis::alignment::align_pairwise(&result.query, &result.target, &result.config);
+
+            // Get query document name and tab index for "Save as Feature"
+            let query_doc_name = if self.alignment_dialog.use_manual_query {
+                "Manual Sequence".to_string()
+            } else if let Some(idx) = self.alignment_dialog.query_doc {
+                self.tabs.get(idx).and_then(|tab| match tab {
+                    Tab::Sequence(doc) => Some(doc.data.sequence.name.clone()),
+                    _ => None,
+                }).unwrap_or_else(|| "Unknown".to_string())
+            } else {
+                "Unknown".to_string()
+            };
+
+            let query_doc_tab = self.alignment_dialog.query_doc;
+
+            // Create new alignment results tab
+            let results_state = AlignmentResultsState::new(alignment, query_doc_name, query_doc_tab);
+            self.tabs.push(Tab::AlignmentResults(results_state));
+            self.active = self.tabs.len() - 1;
+
+            self.error = None;
+            self.notice = Some("Alineamiento completado. Resultados abiertos en una pestaña nueva.".to_owned());
         }
     }
 
@@ -1259,7 +1324,7 @@ impl GeneRs {
 
             ui.heading("Cambios pendientes");
 
-            ui.add_space(4.0);
+            ui.add_space(spacing::SP_XS);
 
             ui.label("Estos documentos contienen cambios sin guardar:");
 
@@ -1267,7 +1332,7 @@ impl GeneRs {
                 ui.label(format!("• {name}",));
             }
 
-            ui.add_space(6.0);
+            ui.add_space(spacing::SP_SM);
 
             ui.weak(
                 "El guardado completo todavía no está implementado. \
@@ -1275,7 +1340,7 @@ impl GeneRs {
                  conserva todos los datos de los documentos.",
             );
 
-            ui.add_space(10.0);
+            ui.add_space(spacing::SP_MD);
 
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Exportar secuencias…").clicked() {
@@ -1433,7 +1498,7 @@ impl eframe::App for GeneRs {
                 home::project_panel(ui, self, &mut action);
             });
 
-        let mut new_document = None;
+        let mut new_document: Option<Document> = None;
 
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
@@ -1464,16 +1529,113 @@ impl eframe::App for GeneRs {
 
                 let index = self.active;
 
-                if matches!(self.tabs[index], Tab::Home) {
+                // Check tab type first without holding borrows
+                let is_home = matches!(self.tabs.get(index), Some(Tab::Home));
+                let is_newseq = matches!(self.tabs.get(index), Some(Tab::NewSequence));
+                let is_sequence = matches!(self.tabs.get(index), Some(Tab::Sequence(_)));
+
+                // Collect sequence document info for alignment dialog (names, indices, sequences)
+                let seq_doc_infos: Vec<(usize, String, String, SeqKind)> = self.tabs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, tab)| {
+                        if let Tab::Sequence(doc) = tab {
+                            Some((i, doc.data.sequence.name.clone(), doc.data.sequence.residues.clone(), doc.data.sequence.kind))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+
+                // Check for alignment results tab
+                let is_alignment_results = matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
+
+                if is_home {
                     home::content(ui, self, &mut action);
-                } else if matches!(self.tabs[index], Tab::NewSequence) {
+                } else if is_newseq {
                     newseq::show(ui, &mut action);
-                } else if let Tab::Sequence(document) = &mut self.tabs[index] {
-                    new_document = seqview::show(ui, document);
+                } else if is_sequence {
+                    // Now mutably borrow the specific document
+                    if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
+                        new_document = seqview::show(ui, document, &seq_doc_infos);
+                    }
+                } else if is_alignment_results {
+                    // Handle alignment results tab - extract data first to avoid borrow conflicts
+                    let (query_doc_tab, _alignment_clone, _close_requested) = {
+                        if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
+                            let query_doc_tab = state.query_doc_tab;
+                            let alignment_clone = state.alignment.clone();
+                            (query_doc_tab, alignment_clone, false)
+                        } else {
+                            (None, None, false)
+                        }
+                    };
+
+                    // Need a dummy document for the alignment results page
+                    let mut dummy_data = DocumentData::new(Sequence::new_empty(SeqKind::Dna));
+                    let mut dummy_view = SeqViewState::new(&dummy_data.sequence);
+                    let mut dummy_derived = DocumentDerived::new(&dummy_data.sequence);
+                    let marks = crate::search::Marks::empty();
+
+                    let mut close_tab = false;
+                    let mut save_feature_alignment: Option<crate::analysis::alignment::Alignment> = None;
+
+                    if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
+                        alignment_results_page::show(
+                            ui,
+                            state,
+                            &mut dummy_data,
+                            &mut dummy_view,
+                            &mut dummy_derived,
+                            &marks,
+                            &mut |alignment, _| {
+                                save_feature_alignment = Some(alignment.clone());
+                            },
+                            &mut || {
+                                close_tab = true;
+                            },
+                        );
+                    }
+
+                    // Handle save as feature after the UI call to avoid borrow conflicts
+                    if let Some(alignment) = save_feature_alignment {
+                        if let Some(tab_idx) = query_doc_tab {
+                            if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(tab_idx) {
+                                let feature = crate::model::Feature {
+                                    name: format!("Alignment: {}", alignment.target),
+                                    kind: "alignment".to_owned(),
+                                    strand: crate::model::Strand::Forward,
+                                    ranges: vec![alignment.query_start..alignment.query_end],
+                                    qualifiers: vec![
+                                        ("target".to_owned(), alignment.target.clone()),
+                                        ("identity".to_owned(), format!("{:.1}%", alignment.identity)),
+                                        ("score".to_owned(), alignment.score.to_string()),
+                                    ],
+                                };
+                                doc.data.sequence.features.push(feature);
+                                self.notice = Some("Feature añadida al documento query.".to_owned());
+                            }
+                        }
+                    }
+
+                    if close_tab {
+                        self.tabs.remove(index);
+                        if index < self.active || self.active >= self.tabs.len() {
+                            self.active = self.active.saturating_sub(1);
+                        }
+                    }
                 }
             });
 
-        if let Some(mut document) = new_document {
+        // Check for pending PCR document from the PCR panel
+        let mut pcr_document: Option<Document> = None;
+        if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(self.active) {
+            if let Some(doc_data) = doc.derived.pending_pcr_document.take() {
+                pcr_document = Some(Document::from_data(doc_data));
+            }
+        }
+
+        if let Some(mut document) = new_document.or(pcr_document) {
             let name = self.unique_document_name(&document.data.sequence.name);
 
             document.data.sequence.name = name;
@@ -1550,6 +1712,10 @@ impl eframe::App for GeneRs {
 
             HomeAction::OpenAssembly => {
                 self.assembly.open();
+            }
+
+            HomeAction::OpenAlignmentDialog => {
+                self.alignment_dialog.open();
             }
 
             HomeAction::CreateSequence(kind) => {
@@ -1669,9 +1835,28 @@ impl eframe::App for GeneRs {
             HomeAction::OpenSelection | HomeAction::CreateFromSelection => {
                 self.create_selection_document();
             }
+
+            HomeAction::TogglePcrPanel => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.pcr_panel_open = !document.view.pcr_panel_open;
+                    if document.view.pcr_panel_open {
+                        document.view.tab = DocTab::Map;
+                    }
+                }
+            }
+
+            HomeAction::ToggleGelPanel => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.gel_panel_open = !document.view.gel_panel_open;
+                    if document.view.gel_panel_open {
+                        document.view.tab = DocTab::Map;
+                    }
+                }
+            }
         }
 
         self.assembly_dialog(&ctx);
+        self.alignment_dialog(&ctx);
 
         window_frame.finish(ui);
     }

@@ -14,7 +14,7 @@ mod ui;
 // Se irán quitando a medida que se actualicen los imports.
 use analysis::{genetic_code, orf, orf_score, restriction, search};
 use services::blast;
-use ui::{app, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, titlebar};
+use ui::{app, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, theme, titlebar};
 
 use eframe::egui;
 
@@ -32,6 +32,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             fonts::setup(&cc.egui_ctx);
+            theme::setup_text_styles(&cc.egui_ctx);
+            // Install dark + light visuals, then let system preference decide.
+            cc.egui_ctx.set_visuals_of(egui::Theme::Dark, theme::visuals_for_theme(theme::Theme::Dark));
+            cc.egui_ctx.set_visuals_of(egui::Theme::Light, theme::visuals_for_theme(theme::Theme::Light));
+            cc.egui_ctx.set_theme(egui::ThemePreference::System);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(app::GeneRs::default()))
         }),
