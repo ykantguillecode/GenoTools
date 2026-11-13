@@ -56,10 +56,6 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
         if ui.link("Open").clicked() {
             *action = HomeAction::OpenFile;
         }
-        ui.weak("or");
-        if ui.link("Import").clicked() {
-            *action = HomeAction::Import;
-        }
     });
 }
 
@@ -69,7 +65,10 @@ fn card(
     label: &str,
     color: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(CARD, CARD), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(CARD, CARD), Sense::click());
+
+    // Accessibility: mark as button with label
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
 
     if ui.is_rect_visible(rect) {
         let radius = egui::CornerRadius::same(4);
@@ -94,5 +93,14 @@ fn card(
             ui.visuals().text_color(),
         );
     }
+
+    // Keyboard activation: Enter/Space
+    if resp.has_focus()
+        && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || ui.input(|i| i.key_pressed(egui::Key::Space)))
+    {
+        resp.mark_changed();
+    }
+
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

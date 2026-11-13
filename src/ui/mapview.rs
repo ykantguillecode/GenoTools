@@ -10,19 +10,21 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, vec2,
 };
 
-use crate::analysis::gel::{Agarose, Band, Ladder, Lane, LaneKind, bands_of, build_lanes, make_lane, product_lane};
-use crate::analysis::pcr::{self, PcrProduct};
-use crate::analysis::restriction::{ENZYMES as RE_ENZYMES};
+use crate::analysis::gel::{
+    Agarose, Band, Ladder, Lane, LaneKind, bands_of, build_lanes, make_lane, product_lane,
+};
+use crate::analysis::restriction::ENZYMES as RE_ENZYMES;
 use crate::feature_menu::selection_feature;
-use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::model::primer::Primer;
-use crate::model::provenance::PcrProvenance;
+use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::restriction::ENZYMES;
 use crate::search::Marks;
+use crate::ui::common_features;
+use crate::ui::pcr_page::PcrParts;
 use crate::ui::seqview::{
-    DocumentDerived, HIDDEN, SeqViewState, display_color, draw_codon_letters, feature_tip,
+    CodonStyle, DocumentDerived, HIDDEN, SeqViewState, display_color, draw_codon_letters,
+    feature_tip,
 };
-use crate::ui::pcr_page::PcrLane;
 
 const BAND_W: f32 = 14.0;
 const BAND_GAP: f32 = 3.0;
@@ -55,6 +57,10 @@ pub(crate) fn show(
         show_pcr_panel(ui, seq, view, derived, primers, reaction);
     }
 
+    if view.feature_ui.common.panel_open {
+        common_features::panel(ui, view, derived);
+    }
+
     // Main map view - draws in remaining central space
     if seq.topology == Topology::Circular && view.zoom <= 1.0 {
         show_circular(ui, seq, view, derived, marks);
@@ -74,427 +80,101 @@ fn show_pcr_panel(
     reaction: &crate::analysis::tm::TmParams,
 ) {
     egui::Panel::bottom("pcr_panel")
-        .resizable(true)
+        .resizable(false)
         .show_separator_line(true)
         .show_collapsible(ui, &mut view.pcr_panel_open, |ui| {
-            ui.set_min_width(480.0);
+            ui.set_min_width(420.0);
 
-            // Header
             ui.horizontal(|ui| {
                 ui.strong("PCR");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Abrir PCR").clicked() {
+                        view.pcr_page_open = true;
+                    }
+                });
             });
-            ui.add_space(spacing::SP_SM);
-            ui.separator();
-            ui.add_space(spacing::SP_SM);
 
-            // Check if sequence is DNA
+            ui.add_space(spacing::SP_XS);
+
             if seq.kind != SeqKind::Dna {
-                ui.weak("PCR is only available for DNA sequences.");
+                ui.weak("La PCR solo está disponible para secuencias de ADN.");
                 return;
             }
 
             let primer_count = primers.len();
 
             if primer_count < 2 {
-                ui.weak("At least two saved primers are required.");
-
-                if ui.link("Go to Primers tab").clicked() {
+                ui.weak("Se necesitan al menos dos primers guardados.");
+                if ui.link("Ir a Primers").clicked() {
                     view.request_tab = Some(crate::ui::doc_tabs::DocTab::Primers);
                 }
                 return;
             }
-
-            // --- Primers Section ---
-            ui.strong("Primers");
-            ui.add_space(spacing::SP_XS);
 
             let forward_index = derived
                 .pcr_state
                 .forward
                 .filter(|&index| index < primer_count)
                 .unwrap_or(0);
-
             let reverse_index = derived
                 .pcr_state
                 .reverse
                 .filter(|&index| index < primer_count)
-                .unwrap_or(if primer_count > 1 { 1 } else { 0 });
+                .unwrap_or(1);
 
             derived.pcr_state.forward = Some(forward_index);
             derived.pcr_state.reverse = Some(reverse_index);
 
-            // Two columns for primer selectors
-            ui.horizontal_top(|ui| {
-                ui.group(|ui| {
-                    ui.label("Forward");
-                    egui::ComboBox::from_id_salt("pcr_panel_forward_primer")
-                        .selected_text(primer_label(&primers[forward_index]))
-                        .width(ui.available_width().min(240.0))
-                        .show_ui(ui, |ui| {
-                            for (index, primer) in primers.iter().enumerate() {
-                                if ui
-                                    .selectable_label(forward_index == index, primer_label(primer))
-                                    .clicked()
-                                {
-                                    derived.pcr_state.forward = Some(index);
-                                    derived.pcr_state.selected = None;
-                                }
-                            }
-                        });
-                });
-
-                ui.add_space(spacing::SP_SM);
-
-                ui.group(|ui| {
-                    ui.label("Reverse");
-                    egui::ComboBox::from_id_salt("pcr_panel_reverse_primer")
-                        .selected_text(primer_label(&primers[reverse_index]))
-                        .width(ui.available_width().min(240.0))
-                        .show_ui(ui, |ui| {
-                            for (index, primer) in primers.iter().enumerate() {
-                                if ui
-                                    .selectable_label(reverse_index == index, primer_label(primer))
-                                    .clicked()
-                                {
-                                    derived.pcr_state.reverse = Some(index);
-                                    derived.pcr_state.selected = None;
-                                }
-                            }
-                        });
-                });
-            });
-
-            if forward_index == reverse_index {
-                ui.add_space(spacing::SP_XS);
-                ui.colored_label(ui.visuals().warn_fg_color, "Same oligo selected as forward and reverse.");
-            }
-
-            ui.add_space(spacing::SP_MD);
-            ui.separator();
-            ui.add_space(spacing::SP_SM);
-
-            // --- Options Section (distributed in 3 groups horizontally) ---
-            ui.strong("Options");
-            ui.add_space(spacing::SP_XS);
-
-            ui.horizontal_top(|ui| {
-                // Group 1: Mismatches
-                ui.group(|ui| {
-                    ui.label("Mismatches");
-                    egui::Grid::new("pcr_options_mismatch")
-                        .num_columns(2)
-                        .spacing([spacing::SP_MD as f32, spacing::SP_SM as f32])
-                        .show(ui, |ui| {
-                            ui.label("Max mismatches:");
-                            ui.add(
-                                egui::DragValue::new(&mut derived.pcr_state.options.max_mismatches)
-                                    .range(0..=3)
-                                    .speed(0.1),
-                            );
-                            ui.end_row();
-
-                            ui.label("3′ window:");
-                            ui.add(
-                                egui::DragValue::new(&mut derived.pcr_state.options.three_prime_window)
-                                    .range(0..=10)
-                                    .speed(0.1),
-                            );
-                            ui.end_row();
-
-                            let mut protect = derived.pcr_state.options.max_three_prime_mismatches == Some(0);
-                            if ui
-                                .checkbox(&mut protect, "Protect 3′ end")
-                                .on_hover_text("No mismatches allowed in 3′ window.")
-                                .changed()
-                            {
-                                derived.pcr_state.options.max_three_prime_mismatches = protect.then_some(0);
-                            }
-                            ui.end_row();
-
-                            ui.checkbox(
-                                &mut derived.pcr_state.options.require_exact_three_prime_end,
-                                "Exact 3′ base",
-                            );
-                        });
-                });
-
-                ui.add_space(spacing::SP_SM);
-
-                // Group 2: Product
-                ui.group(|ui| {
-                    ui.label("Product");
-                    egui::Grid::new("pcr_options_product")
-                        .num_columns(2)
-                        .spacing([spacing::SP_MD as f32, spacing::SP_SM as f32])
-                        .show(ui, |ui| {
-                            ui.label("Min size:");
-                            ui.add(
-                                egui::DragValue::new(&mut derived.pcr_state.options.min_product)
-                                    .range(1..=100_000)
-                                    .speed(1.0)
-                                    .suffix(" bp"),
-                            );
-                            ui.end_row();
-
-                            ui.label("Max size:");
-                            ui.add(
-                                egui::DragValue::new(&mut derived.pcr_state.options.max_product)
-                                    .range(1..=100_000)
-                                    .speed(1.0)
-                                    .suffix(" bp"),
-                            );
-                            ui.end_row();
-
-                            ui.checkbox(
-                                &mut derived.pcr_state.options.circular_products,
-                                "Cross origin",
-                            );
-                        });
-                });
-
-                ui.add_space(spacing::SP_SM);
-
-                // Group 3: Preview/Status
-                ui.group(|ui| {
-                    ui.label("Status");
-                    // This will be filled after simulation runs
-                    ui.weak("Run simulation to see results");
-                });
-            });
-
-            if derived.pcr_state.options.min_product > derived.pcr_state.options.max_product {
-                derived.pcr_state.options.max_product = derived.pcr_state.options.min_product;
-            }
-
-            ui.add_space(spacing::SP_MD);
-            ui.separator();
-            ui.add_space(spacing::SP_SM);
-
-            // --- Results Section (full width with columns) ---
-            ui.strong("Results");
-            ui.add_space(spacing::SP_XS);
-
-            let forward_index = derived.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
-            let reverse_index = derived.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
+            let result = derived.pcr.results_for_parts(
+                PcrParts {
+                    sequence: seq,
+                    primers,
+                    reaction,
+                },
+                &derived.pcr_state,
+                forward_index,
+                reverse_index,
+                Some(derived.content_revision),
+            );
 
             let p = palette(ui);
 
-            // Run simulation
-            let result = pcr::simulate(
-                seq,
-                &primers[forward_index],
-                &primers[reverse_index],
-                reaction,
-                &derived.pcr_state.options,
-            );
-
-            match result {
-                Ok(products) => {
-                    let accepted: Vec<_> = products.iter().filter(|p| p.accepted()).collect();
-
-                    if products.is_empty() {
-                        ui.weak("No compatible primer pairs found.");
-                    } else {
-                        // Summary row
-                        ui.horizontal(|ui| {
-                            ui.weak(format!(
-                                "{} pair(s) found; {} accepted",
-                                products.len(),
-                                accepted.len(),
-                            ));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Show all pairs").clicked() {
-                                    view.request_tab = Some(crate::ui::doc_tabs::DocTab::Primers);
-                                }
-                            });
-                        });
-
-                        // Show first accepted product details in a multi-column layout
-                        if let Some(product) = accepted.first() {
-                            ui.add_space(spacing::SP_SM);
-                            ui.separator();
-                            ui.add_space(spacing::SP_SM);
-                            show_pcr_product_details(
-                                ui,
-                                seq,
-                                product,
-                                &primers[forward_index],
-                                &primers[reverse_index],
-                                derived.pcr_state.options.three_prime_window,
-                                derived,
-                                reaction,
-                            );
-                        }
-                    }
-                }
-                Err(error) => {
-                    ui.colored_label(p.danger, error.to_string());
-                }
+            if let Some(error) = &result.error {
+                ui.colored_label(p.danger, error);
+                return;
             }
 
-            // --- PCR Lanes Section ---
-            if !derived.pcr_state.lanes().is_empty() {
-                ui.add_space(spacing::SP_MD);
-                ui.separator();
-                ui.add_space(spacing::SP_SM);
+            let accepted: Vec<_> = result
+                .products
+                .iter()
+                .filter(|product| product.accepted())
+                .collect();
 
-                ui.strong("PCR Lanes (added to gel)");
-                ui.add_space(spacing::SP_XS);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} pareja(s) · {} aceptada(s)",
+                    result.products.len(),
+                    accepted.len()
+                ));
+            });
 
-                // Collect lanes to avoid borrow issues
-                let lanes: Vec<_> = derived.pcr_state.lanes().iter().cloned().enumerate().collect();
+            let Some(product) = accepted.first() else {
+                ui.weak("Sin producto aceptado con la pareja actual.");
+                return;
+            };
 
-                for (index, lane) in lanes {
-                    ui.horizontal(|ui| {
-                        ui.label(&lane.label);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
-                                derived.pcr_state.remove_lane(index);
-                            }
-                        });
-                    });
-                }
+            ui.weak(format!(
+                "Producto: {} pb · {}..{}",
+                product.product_len(),
+                product.template_start + 1,
+                product.template_start + product.span_len
+            ));
+
+            let lane_count = derived.pcr_state.lanes().len();
+            if lane_count > 0 {
+                ui.weak(format!("{lane_count} carril(es) PCR en el gel."));
             }
         });
-}
-
-fn show_pcr_product_details(
-    ui: &mut egui::Ui,
-    template: &Sequence,
-    product: &PcrProduct,
-    forward: &Primer,
-    reverse: &Primer,
-    three_prime_window: usize,
-    derived: &mut DocumentDerived,
-    reaction: &crate::analysis::tm::TmParams,
-) {
-    let p = palette(ui);
-
-    // Product details
-    ui.strong(format!(
-        "Producto: {} pb ({}..{})",
-        product.product_len(),
-        product.template_start + 1,
-        product.template_start + product.span_len,
-    ));
-
-    ui.monospace(format!(
-        "Forward: {} (pos {}), Reverse: {} (pos {})",
-        forward.name,
-        product.forward_site.start + 1,
-        reverse.name,
-        product.reverse_site.start + 1,
-    ));
-
-    ui.monospace(format!(
-        "Mismatches: {}/{}",
-        product.forward_mismatches.len(),
-        product.reverse_mismatches.len(),
-    ));
-
-    ui.monospace(format!(
-        "3' mismatches: {}/{}",
-        product.forward_three_prime_mismatches(three_prime_window),
-        product.reverse_three_prime_mismatches(three_prime_window),
-    ));
-
-    let tm = match (product.tm_forward, product.tm_reverse) {
-        (Some(f), Some(r)) => format!("Tm: {f:.1}/{r:.1} (Δ{:.1})", (f - r).abs()),
-        (Some(f), None) => format!("Tm: {f:.1}/—"),
-        (None, Some(r)) => format!("Tm: —/{r:.1}"),
-        (None, None) => "Tm: —".to_owned(),
-    };
-    ui.monospace(tm);
-
-    ui.add_space(spacing::SP_XS);
-
-    // Buttons
-    let can_open = product.accepted() && product.sequence.is_some();
-
-    if ui
-        .add_enabled(can_open, egui::Button::new("Abrir producto como documento"))
-        .on_disabled_hover_text("Solo se pueden abrir productos aceptados.")
-        .clicked()
-    {
-        match PcrProvenance::from_product(
-            template,
-            None, // template_source
-            forward,
-            reverse,
-            product,
-            &derived.pcr_state.options,
-        ) {
-            Ok(provenance) => {
-                if let Some(new_doc) = product_document_from_product(template, product, provenance, reaction) {
-                    // Add the new document to the app
-                    // This will be handled by the caller - we need to signal it
-                    derived.pending_pcr_document = Some(new_doc);
-                } else {
-                    ui.colored_label(p.danger, "El producto no tiene una secuencia válida.");
-                }
-            }
-            Err(error) => {
-                ui.colored_label(p.danger, error);
-            }
-        }
-    }
-
-    let can_add_lane = can_open && derived.pcr_state.lanes().len() < 8;
-    let disabled_reason = if !product.accepted() {
-        "Solo se pueden añadir productos aceptados."
-    } else if !can_open {
-        "El producto no tiene una secuencia válida."
-    } else {
-        "Máximo de carriles PCR alcanzado."
-    };
-
-    if ui
-        .add_enabled(can_add_lane, egui::Button::new("Añadir carril al gel"))
-        .on_disabled_hover_text(disabled_reason)
-        .clicked()
-    {
-        // Create PcrLane manually since from_product is private
-        let lane = PcrLane {
-            label: format!("PCR {}", product.template_start + 1),
-            template_start: product.template_start,
-            span_len: product.span_len,
-            product_len: product.product_len(),
-            template_fingerprint: crate::model::provenance::fingerprint(&template.residues),
-            template_topology: template.topology,
-            template_kind: template.kind,
-        };
-
-        let added = derived.pcr_state.add_lane(lane);
-        if !added {
-            ui.weak("Ese producto ya está en el gel.");
-        }
-    }
-}
-
-fn product_document_from_product(
-    template: &Sequence,
-    product: &PcrProduct,
-    provenance: PcrProvenance,
-    reaction: &crate::analysis::tm::TmParams,
-) -> Option<crate::model::DocumentData> {
-    let sequence = product.sequence.as_ref()?;
-
-    let new_sequence = Sequence {
-        name: format!("{} (PCR product)", template.name),
-        description: String::new(),
-        kind: SeqKind::Dna,
-        topology: Topology::Linear,
-        residues: sequence.clone(),
-        features: Vec::new(),
-        warnings: Vec::new(),
-    };
-
-    Some(crate::model::DocumentData {
-        sequence: new_sequence,
-        provenance: Some(crate::model::Provenance::Pcr(provenance)),
-        primers: Vec::new(),
-        reaction: reaction.clone(),
-    })
 }
 
 // ---------- Right Gel Panel ----------
@@ -594,20 +274,17 @@ fn primer_label(primer: &Primer) -> String {
     format!("{} ({} nt)", primer.name, primer.binding_len())
 }
 
-fn render_gel(
-    ui: &mut egui::Ui,
-    lanes: &[Lane],
-    ladder: Ladder,
-    agarose: Agarose,
-    n: usize,
-) {
+fn render_gel(ui: &mut egui::Ui, lanes: &[Lane], ladder: Ladder, agarose: Agarose, n: usize) {
     let lane_width = 44.0;
     let gap = 10.0;
     let left = 44.0;
 
     let width = left + (lanes.len() + 1) as f32 * (lane_width + gap) + 70.0;
 
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width.min(ui.available_width()), 340.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width.min(ui.available_width()), 340.0),
+        egui::Sense::click(),
+    );
 
     let painter = ui.painter_at(rect);
 
@@ -653,7 +330,11 @@ fn render_gel(
             egui::vec2(lane_width, 6.0),
         );
 
-        painter.rect_filled(well, egui::CornerRadius::same(1), egui::Color32::from_gray(8));
+        painter.rect_filled(
+            well,
+            egui::CornerRadius::same(1),
+            egui::Color32::from_gray(8),
+        );
     }
 
     let mut last_y = f32::MIN;
@@ -663,7 +344,10 @@ fn render_gel(
         let alpha = (80.0 + 150.0 * ladder.intensity(size)) as u8;
 
         painter.rect_filled(
-            egui::Rect::from_min_size(egui::Pos2::new(lane_x(0), y - 1.0), egui::vec2(lane_width, 2.5)),
+            egui::Rect::from_min_size(
+                egui::Pos2::new(lane_x(0), y - 1.0),
+                egui::vec2(lane_width, 2.5),
+            ),
             egui::CornerRadius::ZERO,
             egui::Color32::from_white_alpha(alpha),
         );
@@ -785,10 +469,10 @@ fn nice_step(len: usize) -> usize {
 
 fn base_color(base: u8, p: &crate::ui::theme::Palette) -> Color32 {
     match base {
-        b'A' => Color32::from_rgb(100, 200, 120),   // green
+        b'A' => Color32::from_rgb(100, 200, 120),        // green
         b'T' | b'U' => Color32::from_rgb(235, 105, 105), // red
-        b'G' => Color32::from_rgb(240, 185, 75),    // yellow
-        b'C' => Color32::from_rgb(95, 155, 240),    // blue
+        b'G' => Color32::from_rgb(240, 185, 75),         // yellow
+        b'C' => Color32::from_rgb(95, 155, 240),         // blue
         _ => p.fg_subtle,
     }
 }
@@ -1294,12 +978,83 @@ fn show_linear(
                     feature,
                     lo,
                     hi,
-                    &center_of,
-                    middle_y,
-                    BAND_W / 2.0,
-                    &small,
-                    width / span,
+                    CodonStyle {
+                        cx_of: &center_of,
+                        ym: middle_y,
+                        half_h: BAND_W / 2.0,
+                        font: &small,
+                        cw: width / span,
+                    },
                 );
+            }
+        }
+    }
+
+    if let Some((index, ranges)) = view.feature_ui.drag_preview() {
+        let lane = feature_lane(derived, index);
+
+        if lane != HIDDEN {
+            let y0 = lane_y(lane);
+            let y1 = y0 + BAND_W;
+            let preview = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110);
+
+            for range in ranges {
+                if range.start >= range.end {
+                    continue;
+                }
+
+                for &shift in shifts {
+                    let x0 = x_of(range.start as f32 + shift);
+                    let x1 = x_of(range.end as f32 + shift).max(x0 + 2.0);
+
+                    if x1 < rect.left() || x0 > rect.right() {
+                        continue;
+                    }
+
+                    let preview_rect = Rect::from_min_max(
+                        Pos2::new(x0.max(rect.left()), y0),
+                        Pos2::new(x1.min(rect.right()), y1),
+                    );
+
+                    painter.rect_filled(preview_rect, egui::CornerRadius::same(2), preview);
+                    painter.rect_stroke(
+                        preview_rect,
+                        egui::CornerRadius::same(2),
+                        Stroke::new(1.0, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+    }
+
+    if view.feature_ui.common.show_on_map {
+        let y = (features_top - 8.0).max(rect.top() + 2.0);
+
+        for hit in &derived.common_feature_matches {
+            let color = common_features::match_color(&hit.entry.feature_type);
+
+            for range in &hit.ranges {
+                if range.start >= range.end {
+                    continue;
+                }
+
+                for &shift in shifts {
+                    let x0 = x_of(range.start as f32 + shift);
+                    let x1 = x_of(range.end as f32 + shift).max(x0 + 2.0);
+
+                    if x1 < rect.left() || x0 > rect.right() {
+                        continue;
+                    }
+
+                    let left = x0.max(rect.left());
+                    let right = x1.min(rect.right());
+                    let stroke = Stroke::new(2.0, color);
+
+                    painter.line_segment([Pos2::new(left, y), Pos2::new(right, y)], stroke);
+                    painter.line_segment([Pos2::new(left, y), Pos2::new(left, y + 5.0)], stroke);
+                    painter.line_segment([Pos2::new(right, y), Pos2::new(right, y + 5.0)], stroke);
+                }
             }
         }
     }
@@ -1502,10 +1257,10 @@ fn show_linear(
 
         if track_response.dragged() {
             view.view_start += track_response.drag_delta().x / width * n_f;
-        } else if track_response.clicked() {
-            if let Some(position) = track_response.interact_pointer_pos() {
-                view.view_start = (position.x - left) / width * n_f - span / 2.0;
-            }
+        } else if track_response.clicked()
+            && let Some(position) = track_response.interact_pointer_pos()
+        {
+            view.view_start = (position.x - left) / width * n_f - span / 2.0;
         }
     }
 
@@ -1513,22 +1268,7 @@ fn show_linear(
         let base = base_at(position.x).min(n - 1);
 
         if response.drag_started_by(egui::PointerButton::Primary) {
-            view.anchor = Some(base);
-            view.head = base;
-            view.caret = None;
-        } else if response.dragged_by(egui::PointerButton::Primary) {
-            view.head = base;
-        } else if response.clicked() {
-            let from_label = label_rects
-                .iter()
-                .find(|(rect, _)| rect.contains(position))
-                .map(|(_, index)| {
-                    let site = &derived.digest.sites[*index];
-
-                    (site.start, (site.start + site.len - 1).min(n - 1))
-                });
-
-            let from_feature = seq
+            let feature_to_drag = seq
                 .features
                 .iter()
                 .enumerate()
@@ -1540,29 +1280,70 @@ fn show_linear(
                         && position.y <= lane_y(lane) + BAND_W
                         && feature.ranges.iter().any(|range| range.contains(&base))
                 })
-                .map(|(_, feature)| {
-                    (
-                        feature.start(),
-                        feature.end().saturating_sub(1).max(feature.start()),
-                    )
+                .filter(|(index, _)| *index < derived.annotation_count);
+
+            if let Some((index, feature)) = feature_to_drag {
+                view.feature_ui
+                    .begin_feature_drag(index, feature.ranges.clone(), base);
+            } else {
+                view.anchor = Some(base);
+                view.head = base;
+                view.caret = None;
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            if view.feature_ui.is_dragging_feature() {
+                view.feature_ui.drag_feature_to(base, n);
+            } else {
+                view.head = base;
+            }
+        } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+            view.feature_ui.drag_feature_to(base, n);
+            view.feature_ui.end_feature_drag();
+        } else if response.clicked() {
+            let from_label = label_rects
+                .iter()
+                .find(|(rect, _)| rect.contains(position))
+                .map(|(_, index)| {
+                    let site = &derived.digest.sites[*index];
+
+                    (site.start, (site.start + site.len - 1).min(n - 1))
                 });
+
+            let from_feature = seq.features.iter().enumerate().find(|(index, feature)| {
+                let lane = feature_lane(derived, *index);
+
+                lane != HIDDEN
+                    && position.y >= lane_y(lane)
+                    && position.y <= lane_y(lane) + BAND_W
+                    && feature.ranges.iter().any(|range| range.contains(&base))
+            });
 
             let from_sequence = (show_bases
                 && position.y >= sequence_top
                 && position.y <= sequence_top + 2.0 * SEQ_ROW)
                 .then_some((base, base));
 
-            match from_label.or(from_feature).or(from_sequence) {
-                Some((start, end)) => {
-                    view.anchor = Some(start);
-                    view.head = end;
-                    view.caret = None;
-                }
-                None => {
-                    view.anchor = None;
-                }
+            if let Some((start, end)) = from_label {
+                view.anchor = Some(start);
+                view.head = end;
+                view.caret = None;
+            } else if let Some((index, feature)) = from_feature {
+                view.anchor = Some(feature.start());
+                view.head = feature.end().saturating_sub(1).max(feature.start());
+                view.caret = None;
+                view.feature_ui.open_properties_at(Some(index), feature);
+            } else if let Some((start, end)) = from_sequence {
+                view.anchor = Some(start);
+                view.head = end;
+                view.caret = None;
+            } else {
+                view.anchor = None;
             }
         }
+    }
+
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
+        view.feature_ui.end_feature_drag();
     }
 
     if let Some(position) = response.hover_pos() {
@@ -1577,19 +1358,22 @@ fn show_linear(
                 && feature.ranges.iter().any(|range| range.contains(&base))
         });
 
-        if let Some((_, feature)) = hovered {
+        if let Some((index, feature)) = hovered {
             let _ = response.clone().on_hover_text(feature_tip(feature));
+
+            if response.double_clicked() {
+                view.feature_ui.open_properties_at(Some(index), feature);
+            }
 
             if response.secondary_clicked() {
                 view.feature_ui.open_menu(feature, position);
             }
-        } else if response.secondary_clicked() {
-            if let Some((lo, hi)) = view.selection() {
-                if (lo..=hi).contains(&base) {
-                    view.feature_ui
-                        .open_menu(&selection_feature(lo, hi), position);
-                }
-            }
+        } else if response.secondary_clicked()
+            && let Some((lo, hi)) = view.selection()
+            && (lo..=hi).contains(&base)
+        {
+            view.feature_ui
+                .open_menu(&selection_feature(lo, hi), position);
         }
     }
 }
@@ -1868,6 +1652,45 @@ fn show_circular(
         }
     }
 
+    if let Some((index, ranges)) = view.feature_ui.drag_preview() {
+        let lane = feature_lane(derived, index);
+
+        if lane != HIDDEN {
+            let radius = lane_radius(lane);
+            let preview = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110);
+
+            for range in ranges {
+                if range.start >= range.end {
+                    continue;
+                }
+
+                painter.add(Shape::line(
+                    arc(center, radius, ang(range.start, n), ang(range.end, n)),
+                    Stroke::new(BAND_W, preview),
+                ));
+            }
+        }
+    }
+
+    if view.feature_ui.common.show_on_map {
+        let match_radius = (radius - 4.0).max(1.0);
+
+        for hit in &derived.common_feature_matches {
+            let color = common_features::match_color(&hit.entry.feature_type);
+
+            for range in &hit.ranges {
+                if range.start >= range.end {
+                    continue;
+                }
+
+                painter.add(Shape::line(
+                    arc(center, match_radius, ang(range.start, n), ang(range.end, n)),
+                    Stroke::new(4.0, color),
+                ));
+            }
+        }
+    }
+
     painter.text(
         center - vec2(0.0, 10.0),
         Align2::CENTER_CENTER,
@@ -2005,11 +1828,37 @@ fn show_circular(
         let base = pos_of(center, position, n);
 
         if response.drag_started_by(egui::PointerButton::Primary) {
-            view.anchor = Some(base);
-            view.head = base;
-            view.caret = None;
+            let distance = (position - center).length();
+            let feature_to_drag = seq
+                .features
+                .iter()
+                .enumerate()
+                .find(|(index, feature)| {
+                    let lane = feature_lane(derived, *index);
+
+                    lane != HIDDEN
+                        && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
+                        && feature.ranges.iter().any(|range| range.contains(&base))
+                })
+                .filter(|(index, _)| *index < derived.annotation_count);
+
+            if let Some((index, feature)) = feature_to_drag {
+                view.feature_ui
+                    .begin_feature_drag(index, feature.ranges.clone(), base);
+            } else {
+                view.anchor = Some(base);
+                view.head = base;
+                view.caret = None;
+            }
         } else if response.dragged_by(egui::PointerButton::Primary) {
-            view.head = base;
+            if view.feature_ui.is_dragging_feature() {
+                view.feature_ui.drag_feature_to(base, n);
+            } else {
+                view.head = base;
+            }
+        } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+            view.feature_ui.drag_feature_to(base, n);
+            view.feature_ui.end_feature_drag();
         } else if response.clicked() {
             let from_label = labels
                 .iter()
@@ -2022,35 +1871,31 @@ fn show_circular(
 
             let distance = (position - center).length();
 
-            let from_feature = seq
-                .features
-                .iter()
-                .enumerate()
-                .find(|(index, feature)| {
-                    let lane = feature_lane(derived, *index);
+            let from_feature = seq.features.iter().enumerate().find(|(index, feature)| {
+                let lane = feature_lane(derived, *index);
 
-                    lane != HIDDEN
-                        && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
-                        && feature.ranges.iter().any(|range| range.contains(&base))
-                })
-                .map(|(_, feature)| {
-                    (
-                        feature.start(),
-                        feature.end().saturating_sub(1).max(feature.start()),
-                    )
-                });
+                lane != HIDDEN
+                    && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
+                    && feature.ranges.iter().any(|range| range.contains(&base))
+            });
 
-            match from_label.or(from_feature) {
-                Some((start, end)) => {
-                    view.anchor = Some(start);
-                    view.head = end;
-                    view.caret = None;
-                }
-                None => {
-                    view.anchor = None;
-                }
+            if let Some((start, end)) = from_label {
+                view.anchor = Some(start);
+                view.head = end;
+                view.caret = None;
+            } else if let Some((index, feature)) = from_feature {
+                view.anchor = Some(feature.start());
+                view.head = feature.end().saturating_sub(1).max(feature.start());
+                view.caret = None;
+                view.feature_ui.open_properties_at(Some(index), feature);
+            } else {
+                view.anchor = None;
             }
         }
+    }
+
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
+        view.feature_ui.end_feature_drag();
     }
 
     if let Some(position) = response.hover_pos() {
@@ -2066,19 +1911,22 @@ fn show_circular(
                 && feature.ranges.iter().any(|range| range.contains(&base))
         });
 
-        if let Some((_, feature)) = hovered {
+        if let Some((index, feature)) = hovered {
             let _ = response.clone().on_hover_text(feature_tip(feature));
+
+            if response.double_clicked() {
+                view.feature_ui.open_properties_at(Some(index), feature);
+            }
 
             if response.secondary_clicked() {
                 view.feature_ui.open_menu(feature, position);
             }
-        } else if response.secondary_clicked() {
-            if let Some((lo, hi)) = view.selection() {
-                if (lo..=hi).contains(&base) {
-                    view.feature_ui
-                        .open_menu(&selection_feature(lo, hi), position);
-                }
-            }
+        } else if response.secondary_clicked()
+            && let Some((lo, hi)) = view.selection()
+            && (lo..=hi).contains(&base)
+        {
+            view.feature_ui
+                .open_menu(&selection_feature(lo, hi), position);
         }
     }
 }

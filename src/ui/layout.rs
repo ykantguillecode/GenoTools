@@ -52,11 +52,7 @@ pub fn card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 
 /// Action bar: primary action first (for RTL), then secondary actions.
 /// Returns (primary_clicked, secondary_clicked_indices).
-pub fn action_bar(
-    ui: &mut Ui,
-    primary: &str,
-    secondary: &[&str],
-) -> (bool, Vec<bool>) {
+pub fn action_bar(ui: &mut Ui, primary: &str, secondary: &[&str]) -> (bool, Vec<bool>) {
     let p = crate::ui::theme::palette(ui);
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -82,8 +78,12 @@ pub fn action_bar(
                 .corner_radius(4),
         );
 
-        (primary_resp.clicked(), secondary_clicked.into_iter().rev().collect())
-    }).inner
+        (
+            primary_resp.clicked(),
+            secondary_clicked.into_iter().rev().collect(),
+        )
+    })
+    .inner
 }
 
 /// Simplified action bar — just a primary button (for dialogs with one action).
@@ -94,7 +94,8 @@ pub fn primary_action(ui: &mut Ui, label: &str) -> bool {
             .fill(p.accent)
             .stroke(Stroke::NONE)
             .corner_radius(4),
-    ).clicked()
+    )
+    .clicked()
 }
 
 /// Secondary action button (flat, bordered).
@@ -105,7 +106,8 @@ pub fn secondary_action(ui: &mut Ui, label: &str) -> bool {
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(4),
-    ).clicked()
+    )
+    .clicked()
 }
 
 /// Text/subtle action button.
@@ -116,7 +118,8 @@ pub fn text_action(ui: &mut Ui, label: &str) -> bool {
             .fill(egui::Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .corner_radius(4),
-    ).clicked()
+    )
+    .clicked()
 }
 
 /// List row: fixed height (24-32px), icon + main text + muted meta on right.
@@ -131,7 +134,13 @@ pub fn list_row(
     let p = crate::ui::theme::palette(ui);
     let row_height = 28.0;
 
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), egui::Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), row_height),
+        egui::Sense::click(),
+    );
+
+    // Accessibility: mark as selectable list item
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, main_text));
 
     if selected {
         ui.painter().rect_filled(rect, 4.0, p.selection);
@@ -156,30 +165,39 @@ pub fn list_row(
         x += galley.size().x + spacing::SP_SM;
     }
 
-    // Main text
-    let main_galley = ui.painter().layout_no_wrap(
-        main_text.to_string(),
-        FontId::proportional(14.0),
-        if selected { p.on_accent } else { p.fg },
-    );
+    // Main text. The selection background is a tint, so primary text is
+    // readable on it in both themes; `on_accent` is only for solid accent
+    // fills.
+    let main_galley =
+        ui.painter()
+            .layout_no_wrap(main_text.to_string(), FontId::proportional(14.0), p.fg);
     let main_rect = egui::Rect::from_min_size(
         egui::Pos2::new(x, center_y - main_galley.size().y / 2.0),
         main_galley.size(),
     );
-    ui.painter().galley(main_rect.min, main_galley, if selected { p.on_accent } else { p.fg });
+    ui.painter().galley(main_rect.min, main_galley, p.fg);
 
     // Meta text (right-aligned)
     if let Some(meta) = meta_text {
-        let meta_galley = ui.painter().layout_no_wrap(
-            meta.to_string(),
-            FontId::proportional(11.0),
-            p.fg_muted,
-        );
+        let meta_galley =
+            ui.painter()
+                .layout_no_wrap(meta.to_string(), FontId::proportional(11.0), p.fg_muted);
         let meta_rect = egui::Rect::from_min_size(
-            egui::Pos2::new(rect.right() - spacing::SP_SM - meta_galley.size().x, center_y - meta_galley.size().y / 2.0),
+            egui::Pos2::new(
+                rect.right() - spacing::SP_SM - meta_galley.size().x,
+                center_y - meta_galley.size().y / 2.0,
+            ),
             meta_galley.size(),
         );
         ui.painter().galley(meta_rect.min, meta_galley, p.fg_muted);
+    }
+
+    // Keyboard activation: Enter/Space
+    if resp.has_focus()
+        && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || ui.input(|i| i.key_pressed(egui::Key::Space)))
+    {
+        resp.mark_changed();
     }
 
     resp
@@ -201,12 +219,15 @@ pub fn empty_state(
         if let (Some(label), Some(action)) = (action_label, on_action) {
             ui.add_space(spacing::SP_MD);
             ui.horizontal(|ui| {
-                if ui.add(
-                    egui::Button::new(RichText::new(label).color(p.on_accent))
-                        .fill(p.accent)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(4),
-                ).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(label).color(p.on_accent))
+                            .fill(p.accent)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(4),
+                    )
+                    .clicked()
+                {
                     action(ui);
                 }
             });
@@ -232,7 +253,9 @@ pub fn divider(ui: &mut Ui, label: Option<&str>) {
     let p = crate::ui::theme::palette(ui);
     ui.add_space(spacing::SP_XS);
     ui.horizontal(|ui| {
-        let rect = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover()).0;
+        let rect = ui
+            .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover())
+            .0;
         ui.painter().line_segment(
             [rect.left_top(), rect.right_top()],
             Stroke::new(1.0, p.divider),
@@ -241,7 +264,9 @@ pub fn divider(ui: &mut Ui, label: Option<&str>) {
             ui.add_space(spacing::SP_SM);
             ui.label(RichText::new(text).size(11.0).color(p.fg_subtle));
             ui.add_space(spacing::SP_SM);
-            let rect2 = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover()).0;
+            let rect2 = ui
+                .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover())
+                .0;
             ui.painter().line_segment(
                 [rect2.left_top(), rect2.right_top()],
                 Stroke::new(1.0, p.divider),
@@ -260,7 +285,12 @@ pub fn two_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&
 }
 
 /// Three-column equal split.
-pub fn three_columns(ui: &mut Ui, c1: impl FnOnce(&mut Ui), c2: impl FnOnce(&mut Ui), c3: impl FnOnce(&mut Ui)) {
+pub fn three_columns(
+    ui: &mut Ui,
+    c1: impl FnOnce(&mut Ui),
+    c2: impl FnOnce(&mut Ui),
+    c3: impl FnOnce(&mut Ui),
+) {
     ui.columns(3, |cols| {
         c1(&mut cols[0]);
         c2(&mut cols[1]);
@@ -291,9 +321,67 @@ pub fn responsive_panel(
                 sidebar(ui);
             });
             ui.add_space(spacing::SP_MD);
-            ui.allocate_ui(Vec2::new(ui.available_width(), ui.available_height()), |ui| {
-                main(ui);
-            });
+            ui.allocate_ui(
+                Vec2::new(ui.available_width(), ui.available_height()),
+                |ui| {
+                    main(ui);
+                },
+            );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::Palette;
+
+    /// Compone un color con alfa premultiplicado sobre un fondo opaco.
+    fn blend(over: egui::Color32, under: egui::Color32) -> egui::Color32 {
+        let alpha = over.a() as f32 / 255.0;
+        let channel =
+            |over: u8, under: u8| (over as f32 + under as f32 * (1.0 - alpha)).round() as u8;
+        egui::Color32::from_rgb(
+            channel(over.r(), under.r()),
+            channel(over.g(), under.g()),
+            channel(over.b(), under.b()),
+        )
+    }
+
+    fn luminance(color: egui::Color32) -> f32 {
+        fn linear(channel: u8) -> f32 {
+            let value = channel as f32 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    fn contrast(first: egui::Color32, second: egui::Color32) -> f32 {
+        let first = luminance(first);
+        let second = luminance(second);
+        let (lighter, darker) = if first > second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn selected_row_text_has_adequate_contrast_in_both_themes() {
+        for palette in [Palette::DARK, Palette::LIGHT] {
+            let background = blend(palette.selection, palette.surface);
+            let ratio = contrast(palette.fg, background);
+
+            assert!(
+                ratio >= 4.5,
+                "selected row text contrast is only {ratio:.2}:1 for {palette:?}"
+            );
+        }
     }
 }

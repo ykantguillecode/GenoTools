@@ -27,11 +27,11 @@ pub fn validated_text_field(
         );
 
         let mut is_valid = true;
-        if resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            if let Err(msg) = validator(value.as_str()) {
-                is_valid = false;
-                ui.label(RichText::new(msg).size(11.0).color(p.danger));
-            }
+        if (resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            && let Err(msg) = validator(value.as_str())
+        {
+            is_valid = false;
+            ui.label(RichText::new(msg).size(11.0).color(p.danger));
         }
 
         if !is_valid {
@@ -44,7 +44,8 @@ pub fn validated_text_field(
         }
 
         (resp, is_valid)
-    }).inner
+    })
+    .inner
 }
 
 /// Combo box with label — consistent sizing.
@@ -62,7 +63,8 @@ pub fn combo_box<T: PartialEq + Clone>(
         ui.label(RichText::new(label).size(13.0).color(p.fg_muted));
         ui.add_space(spacing::SP_SM);
 
-        let current_label = options.iter()
+        let current_label = options
+            .iter()
             .find(|(v, _)| v == value)
             .map(|(_, l)| *l)
             .unwrap_or("");
@@ -76,7 +78,8 @@ pub fn combo_box<T: PartialEq + Clone>(
                 }
             })
             .response
-    }).inner
+    })
+    .inner
 }
 
 /// Checkbox row: label + checkbox + optional help text (muted, right-aligned).
@@ -98,7 +101,8 @@ pub fn checkbox_row(
             });
         }
         resp
-    }).inner
+    })
+    .inner
 }
 
 /// Number input with stepper — clamps to range, shows unit suffix.
@@ -118,7 +122,7 @@ pub fn number_input(
         ui.label(RichText::new(label).size(13.0).color(p.fg_muted));
         ui.add_space(spacing::SP_SM);
 
-        let resp = ui.add(
+        ui.add(
             egui::DragValue::new(value)
                 .speed(step)
                 .range(range)
@@ -128,10 +132,9 @@ pub fn number_input(
                     let s = s.trim_end_matches(unit).trim();
                     s.parse::<f64>().ok()
                 }),
-        );
-
-        resp
-    }).inner
+        )
+    })
+    .inner
 }
 
 /// Integer number input with stepper.
@@ -150,15 +153,14 @@ pub fn int_input(
         ui.label(RichText::new(label).size(13.0).color(p.fg_muted));
         ui.add_space(spacing::SP_SM);
 
-        let resp = ui.add(
+        ui.add(
             egui::DragValue::new(value)
                 .speed(step as f64)
                 .range(range)
                 .suffix(unit),
-        );
-
-        resp
-    }).inner
+        )
+    })
+    .inner
 }
 
 /// File picker row — label + path display + "Browse" button.
@@ -176,7 +178,8 @@ pub fn file_picker(
         ui.label(RichText::new(label).size(13.0).color(p.fg_muted));
         ui.add_space(spacing::SP_SM);
 
-        let display = path.as_ref()
+        let display = path
+            .as_ref()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("No file selected");
@@ -189,10 +192,10 @@ pub fn file_picker(
                 .sense(egui::Sense::click()),
         );
 
-        if resp.clicked() {
-            if let Some(selected) = on_browse() {
-                *path = Some(selected);
-            }
+        if resp.clicked()
+            && let Some(selected) = on_browse()
+        {
+            *path = Some(selected);
         }
 
         if path.is_some() {
@@ -203,7 +206,8 @@ pub fn file_picker(
         }
 
         resp
-    }).inner
+    })
+    .inner
 }
 
 /// Toast banner — transient message at top of content area.
@@ -227,26 +231,30 @@ pub fn toast(
         ToastKind::Error => (p.danger, "✕", p.on_accent),
     };
 
-    let dismissed = ui.horizontal(|ui| {
-        ui.add_space(spacing::SP_MD);
-        ui.label(RichText::new(icon).size(16.0).color(icon_color).strong());
-        ui.add_space(spacing::SP_SM);
-        ui.label(RichText::new(message).size(13.0).color(icon_color));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
-                *visible = false;
-                if let Some(f) = on_dismiss {
-                    f();
+    let dismissed = ui
+        .horizontal(|ui| {
+            ui.add_space(spacing::SP_MD);
+            ui.label(RichText::new(icon).size(16.0).color(icon_color).strong());
+            ui.add_space(spacing::SP_SM);
+            ui.label(RichText::new(message).size(13.0).color(icon_color));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
+                    *visible = false;
+                    if let Some(f) = on_dismiss {
+                        f();
+                    }
+                    true
+                } else {
+                    false
                 }
-                true
-            } else {
-                false
-            }
-        }).inner
-    }).inner;
+            })
+            .inner
+        })
+        .inner;
 
     ui.painter().rect_filled(
-        ui.min_rect().expand2(egui::Vec2::new(spacing::SP_MD, spacing::SP_SM)),
+        ui.min_rect()
+            .expand2(egui::Vec2::new(spacing::SP_MD, spacing::SP_SM)),
         4.0,
         bg,
     );
@@ -269,7 +277,12 @@ pub fn labeled_separator(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(text).strong().size(13.0).color(p.fg));
         ui.add_space(spacing::SP_SM);
-        let rect = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 1.0), egui::Sense::hover()).0;
+        let rect = ui
+            .allocate_exact_size(
+                egui::Vec2::new(ui.available_width(), 1.0),
+                egui::Sense::hover(),
+            )
+            .0;
         ui.painter().line_segment(
             [rect.left_top(), rect.right_top()],
             Stroke::new(1.0, p.divider),
@@ -311,9 +324,14 @@ pub fn code_block(ui: &mut Ui, text: &str, label: Option<&str>) {
                 ui.add_space(spacing::SP_XS);
             }
             ui.add(
-                egui::Label::new(RichText::new(text).size(12.0).family(egui::FontFamily::Monospace).color(p.fg))
-                    .selectable(true)
-                    .wrap(),
+                egui::Label::new(
+                    RichText::new(text)
+                        .size(12.0)
+                        .family(egui::FontFamily::Monospace)
+                        .color(p.fg),
+                )
+                .selectable(true)
+                .wrap(),
             );
         });
 }

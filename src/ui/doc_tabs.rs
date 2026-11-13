@@ -29,13 +29,11 @@ impl DocTab {
     ];
 
     /// Tabs shown in the floating selector (excludes Digest per design)
-    const SELECTOR: [DocTab; 6] = [
+    const SELECTOR: [DocTab; 4] = [
         DocTab::Map,
         DocTab::Sequence,
         DocTab::Enzymes,
-        DocTab::Features,
         DocTab::Primers,
-        DocTab::History,
     ];
 
     fn label(self) -> &'static str {
@@ -97,11 +95,23 @@ pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
             ui.make_persistent_id(("doc_tab", t.label())),
             Sense::click(),
         );
+
+        // Accessibility: mark as tab item
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, *current == t, t.label()));
+
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let active = *current == t;
         if resp.clicked() {
+            *current = t;
+        }
+
+        // Keyboard activation: Enter/Space
+        if resp.has_focus()
+            && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                || ui.input(|i| i.key_pressed(egui::Key::Space)))
+        {
             *current = t;
         }
 

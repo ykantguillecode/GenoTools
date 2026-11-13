@@ -79,6 +79,7 @@ struct Edit {
     removed: String,
     inserted: String,
     features_before: Vec<Feature>,
+    features_after: Vec<Feature>,
 
     state_before: u64,
     state_after: u64,
@@ -181,12 +182,14 @@ impl History {
         let state_after = self.allocate_state();
 
         let removed = replace_raw(seq, start, end, text);
+        let features_after = seq.features.clone();
 
         self.undo.push(Edit {
             start,
             removed,
             inserted: text.to_owned(),
             features_before,
+            features_after,
             state_before,
             state_after,
         });
@@ -204,18 +207,59 @@ impl History {
         true
     }
 
+    /// Registra un cambio de anotaciones que no modifica la secuencia.
+    pub fn record_feature_change(
+        &mut self,
+        features_before: Vec<Feature>,
+        features_after: Vec<Feature>,
+    ) -> bool {
+        if features_before == features_after {
+            return false;
+        }
+
+        let state_before = self.current_state;
+        let state_after = self.allocate_state();
+
+        self.undo.push(Edit {
+            start: 0,
+            removed: String::new(),
+            inserted: String::new(),
+            features_before,
+            features_after,
+            state_before,
+            state_after,
+        });
+
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+
+        self.redo.clear();
+        self.current_state = state_after;
+        self.bump_version();
+
+        true
+    }
+
     /// Deshace la última edición y devuelve
     /// el rango que conviene seleccionar.
     pub fn undo(&mut self, seq: &mut Sequence) -> Option<Range<usize>> {
-        let mut edit = self.undo.pop()?;
+        let edit = self.undo.pop()?;
+        let feature_only = edit.removed.is_empty() && edit.inserted.is_empty();
 
         let end = edit.start + edit.inserted.len();
 
-        replace_raw(seq, edit.start, end, &edit.removed);
+        if !feature_only {
+            replace_raw(seq, edit.start, end, &edit.removed);
+        }
 
-        seq.features = std::mem::take(&mut edit.features_before);
+        seq.features = edit.features_before.clone();
 
-        let selection = edit.start..edit.start + edit.removed.len();
+        let selection = if feature_only {
+            first_feature_range(&seq.features)
+        } else {
+            edit.start..edit.start + edit.removed.len()
+        };
 
         self.current_state = edit.state_before;
 
@@ -228,15 +272,23 @@ impl History {
 
     /// Rehace la última edición deshecha.
     pub fn redo(&mut self, seq: &mut Sequence) -> Option<Range<usize>> {
-        let mut edit = self.redo.pop()?;
-
-        edit.features_before = seq.features.clone();
+        let edit = self.redo.pop()?;
+        let feature_only = edit.removed.is_empty() && edit.inserted.is_empty();
 
         let end = edit.start + edit.removed.len();
 
-        replace_raw(seq, edit.start, end, &edit.inserted);
+        if !feature_only {
+            replace_raw(seq, edit.start, end, &edit.inserted);
+        }
 
-        let caret = edit.start + edit.inserted.len();
+        seq.features = edit.features_after.clone();
+
+        let selection = if feature_only {
+            first_feature_range(&seq.features)
+        } else {
+            let caret = edit.start + edit.inserted.len();
+            caret..caret
+        };
 
         self.current_state = edit.state_after;
 
@@ -244,8 +296,17 @@ impl History {
 
         self.bump_version();
 
-        Some(caret..caret)
+        Some(selection)
     }
+}
+
+fn first_feature_range(features: &[Feature]) -> Range<usize> {
+    features
+        .iter()
+        .flat_map(|feature| feature.ranges.iter())
+        .next()
+        .cloned()
+        .unwrap_or(0..0)
 }
 
 #[cfg(test)]
@@ -263,7 +324,7 @@ mod tests {
             name: "c".into(),
             kind: "misc".into(),
             strand: Strand::Forward,
-            ranges: vec![4..8],
+            ranges: crate::model::single_range(4..8),
             qualifiers: Vec::new(),
         });
 
@@ -440,5 +501,21 @@ mod tests {
         history.redo(&mut sequence);
 
         assert_eq!(history.version, 3,);
+    }
+
+    #[test]
+    fn feature_changes_are_undoable_and_redoable() {
+        let mut sequence = seq();
+        let before = sequence.features.clone();
+        sequence.features[0].ranges = crate::model::single_range(8..12);
+        let after = sequence.features.clone();
+        let mut history = History::default();
+
+        assert!(history.record_feature_change(before, after));
+        assert_eq!(history.undo(&mut sequence), Some(4..8));
+        assert_eq!(feature_range(&sequence), Some(4..8));
+
+        assert_eq!(history.redo(&mut sequence), Some(8..12));
+        assert_eq!(feature_range(&sequence), Some(8..12));
     }
 }

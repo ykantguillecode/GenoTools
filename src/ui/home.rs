@@ -6,7 +6,7 @@ use crate::ui::components::help_text;
 use crate::ui::layout::{centered_column, empty_state, primary_action, section_header};
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, Align2, FontId, RichText, Sense, StrokeKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub enum HomeAction {
     None,
@@ -17,16 +17,17 @@ pub enum HomeAction {
     CreateSequence(SeqKind),
     OpenAssembly,
     OpenAlignmentDialog,
-    Import,
     OpenRecentFile(PathBuf),
     OpenRecentProject(PathBuf),
     OpenRecentSession(PathBuf),
     RemoveRecentSession(PathBuf),
+    RefreshProjectFiles,
     SelectTab(usize),
     CloseTab(usize),
     Save,
     SaveAs,
     SaveAll,
+    Export,
     SaveSession,
     SaveSessionAs,
     DuplicateDocument,
@@ -44,9 +45,12 @@ pub enum HomeAction {
     ResetZoom,
     TogglePcrPanel,
     ToggleGelPanel,
+    ToggleCommonFeaturesPanel,
+    ScanCommonFeatures,
+    OpenFeatureLibrary,
 }
 
-pub fn file_name(p: &PathBuf) -> String {
+pub fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| p.display().to_string())
@@ -59,7 +63,10 @@ fn toolbar_button(
 ) -> egui::Response {
     let p = palette(ui);
     let size = egui::vec2(64.0, 52.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+
+    // Accessibility: mark as button with label
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
 
     if ui.is_rect_visible(rect) {
         let bg = if response.hovered() || response.is_pointer_button_down_on() {
@@ -69,7 +76,12 @@ fn toolbar_button(
         };
 
         ui.painter().rect_filled(rect, 4.0, bg);
-        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, p.border), StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            egui::Stroke::new(1.0, p.border),
+            StrokeKind::Outside,
+        );
 
         let color = if response.hovered() { p.fg } else { p.fg_muted };
 
@@ -87,6 +99,15 @@ fn toolbar_button(
             color,
         );
     }
+
+    // Keyboard activation: Enter/Space
+    if response.has_focus()
+        && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || ui.input(|i| i.key_pressed(egui::Key::Space)))
+    {
+        response.mark_changed();
+    }
+
     response
 }
 
@@ -96,7 +117,12 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
         None => {
             centered_column(ui, 400.0, |ui| {
                 ui.add_space(spacing::SP_XL);
-                ui.label(RichText::new("No folder opened").size(20.0).strong().color(p.fg));
+                ui.label(
+                    RichText::new("No folder opened")
+                        .size(20.0)
+                        .strong()
+                        .color(p.fg),
+                );
                 ui.add_space(spacing::SP_SM);
                 help_text(ui, "Project files and subfolders will be shown here");
                 ui.add_space(spacing::SP_LG);
@@ -114,7 +140,7 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     }
 }
 
-fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut HomeAction) {
+fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &Path, action: &mut HomeAction) {
     // Texto del buscador, guardado en la memoria temporal de egui
     let search_id = ui.make_persistent_id("project_search");
     let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
@@ -126,7 +152,13 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
     ui.horizontal(|ui| {
         ui.label(RichText::new(file_name(folder)).size(18.0).color(p.accent));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let _ = ui.add(egui::Button::new("⋮").frame(false));
+            if ui
+                .add(egui::Button::new("⟳").frame(false))
+                .on_hover_text("Refresh project files")
+                .clicked()
+            {
+                *action = HomeAction::RefreshProjectFiles;
+            }
         });
     });
     ui.add_space(spacing::SP_SM);
@@ -136,7 +168,10 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
         .fill(p.surface)
         .stroke(egui::Stroke::new(1.0, p.border))
         .corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(spacing::SP_SM as i8, spacing::SP_XS as i8))
+        .inner_margin(egui::Margin::symmetric(
+            spacing::SP_SM as i8,
+            spacing::SP_XS as i8,
+        ))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍").color(p.fg_muted));
@@ -150,16 +185,9 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
         });
     ui.add_space(spacing::SP_SM);
 
-    // Archivos de la carpeta (sin ocultos), ordenados por nombre
-    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && !file_name(p).starts_with('.'))
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort_by_key(|p| file_name(p).to_lowercase());
+    // Archivos cacheados por la aplicación; abrir la carpeta o pulsar
+    // refrescar es lo que vuelve a leer el disco.
+    let files = &app.project_files;
 
     // Archivo "activo": el que coincide con el nombre de la pestaña abierta
     let active_path = match app.tabs.get(app.active) {
@@ -169,7 +197,7 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
     let needle = search.to_lowercase();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        for path in &files {
+        for path in files {
             let name = file_name(path);
             if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
                 continue;
@@ -192,28 +220,34 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &PathBuf, action: &mut H
     ui.data_mut(|d| d.insert_temp(search_id, search));
 }
 
-pub fn toolbar(ui: &mut egui::Ui, action: &mut HomeAction) {
-    egui::Panel::top("toolbar").show(ui, |ui| {
+/// Render the toolbar content (without Panel::top).
+/// Call this inside a root Panel::top for proper layout.
+pub fn toolbar_contents(ui: &mut egui::Ui, action: &mut HomeAction) {
+    ui.add_space(spacing::SP_SM);
+    ui.horizontal(|ui| {
         ui.add_space(spacing::SP_SM);
-        ui.horizontal(|ui| {
-            ui.add_space(spacing::SP_SM);
-            ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-            if toolbar_button(ui, icons::new(), "New").clicked() {
-                *action = HomeAction::NewSequence;
-            }
-            if toolbar_button(ui, icons::open(), "Open").clicked() {
-                *action = HomeAction::OpenFile;
-            }
-
-            if toolbar_button(ui, icons::import(), "Session").clicked() {
-                *action = HomeAction::OpenSession;
-            }
-            if toolbar_button(ui, icons::import(), "Import").clicked() {
-                *action = HomeAction::Import;
-            }
-        });
-        ui.add_space(spacing::SP_SM);
+        ui.spacing_mut().item_spacing.x = spacing::SP_XS;
+        if toolbar_button(ui, icons::new(), "New").clicked() {
+            *action = HomeAction::NewSequence;
+        }
+        if toolbar_button(ui, icons::open(), "Open").clicked() {
+            *action = HomeAction::OpenFile;
+        }
+        if toolbar_button(ui, icons::import(), "Session").clicked() {
+            *action = HomeAction::OpenSession;
+        }
     });
+    ui.add_space(spacing::SP_SM);
+}
+
+/// Backward-compatible wrapper that creates its own Panel::top.
+/// Deprecated: use toolbar_contents inside a root panel instead.
+pub fn toolbar(ui: &mut egui::Ui, action: &mut HomeAction) {
+    egui::Panel::top("toolbar")
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            toolbar_contents(ui, action);
+        });
 }
 
 pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
@@ -222,25 +256,36 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
             ui.add_space(spacing::SP_2XL);
             ui.label(RichText::new("gene-rs").size(40.0).strong());
             ui.add_space(spacing::SP_XS);
-            ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(14.0).color(palette(ui).fg_muted));
+            ui.label(
+                RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                    .size(14.0)
+                    .color(palette(ui).fg_muted),
+            );
             ui.add_space(spacing::SP_2XL);
 
             // Recent projects
             section_header(ui, "Recent projects");
             ui.add_space(spacing::SP_XS);
             if app.recent_projects.is_empty() {
-                empty_state(ui, "No recent projects", Some("Open Folder…"), Some(|_ui: &mut egui::Ui| {
-                    *action = HomeAction::OpenFolder;
-                }));
+                empty_state(
+                    ui,
+                    "No recent projects",
+                    Some("Open Folder…"),
+                    Some(|_ui: &mut egui::Ui| {
+                        *action = HomeAction::OpenFolder;
+                    }),
+                );
             } else {
                 for p in &app.recent_projects {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(format!("📁 {}", file_name(p))).size(14.0))
-                                .fill(palette(ui).surface)
-                                .stroke(egui::Stroke::new(1.0, palette(ui).border))
-                                .corner_radius(4)
-                                .sense(egui::Sense::click()),
+                            egui::Button::new(
+                                RichText::new(format!("📁 {}", file_name(p))).size(14.0),
+                            )
+                            .fill(palette(ui).surface)
+                            .stroke(egui::Stroke::new(1.0, palette(ui).border))
+                            .corner_radius(4)
+                            .sense(egui::Sense::click()),
                         )
                         .on_hover_text(p.display().to_string())
                         .clicked()
@@ -255,9 +300,14 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
             section_header(ui, "Recent files");
             ui.add_space(spacing::SP_XS);
             if app.recent_files.is_empty() {
-                empty_state(ui, "No recent files", Some("Open File…"), Some(|_ui: &mut egui::Ui| {
-                    *action = HomeAction::OpenFile;
-                }));
+                empty_state(
+                    ui,
+                    "No recent files",
+                    Some("Open File…"),
+                    Some(|_ui: &mut egui::Ui| {
+                        *action = HomeAction::OpenFile;
+                    }),
+                );
             } else {
                 for p in &app.recent_files {
                     if ui
@@ -285,23 +335,21 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
             } else {
                 for path in &app.recent_sessions {
                     ui.horizontal(|ui| {
-                        let available = path.exists();
-                        let label = if available {
-                            file_name(path)
-                        } else {
-                            format!("{} (unavailable)", file_name(path))
-                        };
-                        let resp = ui.add_enabled(available,
-                            egui::Button::new(RichText::new(label).size(14.0))
+                        let resp = ui.add(
+                            egui::Button::new(RichText::new(file_name(path)).size(14.0))
                                 .fill(palette(ui).surface)
                                 .stroke(egui::Stroke::new(1.0, palette(ui).border))
-                                .corner_radius(4)
+                                .corner_radius(4),
                         );
                         if resp.clicked() {
                             *action = HomeAction::OpenRecentSession(path.clone());
                         }
                         ui.add_space(spacing::SP_SM);
-                        if ui.small_button("×").on_hover_text("Remove from Recent Sessions").clicked() {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Remove from Recent Sessions")
+                            .clicked()
+                        {
                             *action = HomeAction::RemoveRecentSession(path.clone());
                         }
                     });

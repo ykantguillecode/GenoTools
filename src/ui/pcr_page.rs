@@ -13,10 +13,10 @@ use eframe::egui;
 use crate::analysis::anneal::Mismatch;
 use crate::analysis::pcr::{self, PcrOptions, PcrProduct};
 use crate::analysis::tm::TmParams;
-use crate::seqview::DocumentDerived;
 use crate::model::primer::Primer;
 use crate::model::provenance::{PcrProvenance, fingerprint};
 use crate::model::{DocumentData, Provenance, SeqKind, Sequence, Topology};
+use crate::seqview::DocumentDerived;
 use crate::seqview::{DocTab, Document, SeqViewState, TOP_PAD};
 
 /// Número máximo de parejas dibujadas en la tabla.
@@ -152,7 +152,15 @@ struct PcrCache {
     reverse: usize,
     options: PcrOptions,
     reaction: TmParams,
+    revision: Option<u64>,
     results: Arc<PcrResult>,
+}
+
+/// Entradas de secuencia, primers y reacción para la simulación.
+pub(crate) struct PcrParts<'a> {
+    pub sequence: &'a Sequence,
+    pub primers: &'a [Primer],
+    pub reaction: &'a TmParams,
 }
 
 /// Caché de la simulación, invalidada por plantilla, primers u opciones.
@@ -169,25 +177,61 @@ impl PcrDerived {
         forward: usize,
         reverse: usize,
     ) -> Arc<PcrResult> {
+        self.results_for_parts(
+            PcrParts {
+                sequence: &data.sequence,
+                primers: &data.primers,
+                reaction: &data.reaction,
+            },
+            state,
+            forward,
+            reverse,
+            None,
+        )
+    }
+
+    /// Variante compartida por la pestaña PCR y el panel PCR del mapa.
+    ///
+    /// El mapa usa la misma cache, así que abrir ambos paneles no repite
+    /// la simulación en cada frame.
+    pub(crate) fn results_for_parts(
+        &mut self,
+        parts: PcrParts<'_>,
+        state: &PcrState,
+        forward: usize,
+        reverse: usize,
+        revision: Option<u64>,
+    ) -> Arc<PcrResult> {
+        let PcrParts {
+            sequence,
+            primers,
+            reaction,
+        } = parts;
+
         if let Some(cache) = &self.cache {
-            if cache.residues == data.sequence.residues
-                && cache.kind == data.sequence.kind
-                && cache.topology == data.sequence.topology
-                && cache.primers == data.primers
+            let same_sequence = match revision {
+                Some(revision) => cache.revision == Some(revision),
+                None => cache.residues == sequence.residues,
+            };
+
+            if same_sequence
+                && cache.kind == sequence.kind
+                && cache.topology == sequence.topology
+                && cache.primers == primers
                 && cache.forward == forward
                 && cache.reverse == reverse
                 && cache.options == state.options
-                && cache.reaction == data.reaction
+                && cache.reaction == *reaction
             {
                 return Arc::clone(&cache.results);
             }
         }
 
         let result = match pcr::simulate(
-            &data.sequence,
-            &data.primers[forward],
-            &data.primers[reverse],
-            &data.reaction,
+            sequence,
+            &primers[forward],
+            &primers[reverse],
+            reaction,
             &state.options,
         ) {
             Ok(products) => PcrResult {
@@ -204,14 +248,15 @@ impl PcrDerived {
         let results = Arc::new(result);
 
         self.cache = Some(PcrCache {
-            residues: data.sequence.residues.clone(),
-            kind: data.sequence.kind,
-            topology: data.sequence.topology,
-            primers: data.primers.clone(),
+            residues: sequence.residues.clone(),
+            kind: sequence.kind,
+            topology: sequence.topology,
+            primers: primers.to_vec(),
             forward,
             reverse,
             options: state.options.clone(),
-            reaction: data.reaction,
+            reaction: *reaction,
+            revision,
             results: Arc::clone(&results),
         });
 
@@ -377,7 +422,17 @@ pub(crate) fn show(
     let forward_index = derived.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
     let reverse_index = derived.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
 
-    let results = derived.pcr.results(data, &derived.pcr_state, forward_index, reverse_index);
+    let results = derived.pcr.results_for_parts(
+        PcrParts {
+            sequence: &data.sequence,
+            primers: &data.primers,
+            reaction: &data.reaction,
+        },
+        &derived.pcr_state,
+        forward_index,
+        reverse_index,
+        Some(derived.content_revision),
+    );
 
     let p = palette(ui);
 
@@ -528,13 +583,8 @@ pub(crate) fn show(
         ));
     }
 
-    let Some(selected_index) = derived.pcr_state.selected else {
-        return None;
-    };
-
-    let Some(product) = results.products.get(selected_index) else {
-        return None;
-    };
+    let selected_index = derived.pcr_state.selected?;
+    let product = results.products.get(selected_index)?;
 
     ui.separator();
 
@@ -569,10 +619,7 @@ pub(crate) fn show(
                 new_document = product_document(data, product, provenance);
 
                 if new_document.is_none() {
-                    ui.colored_label(
-                        p.danger,
-                        "El producto no tiene una secuencia válida.",
-                    );
+                    ui.colored_label(p.danger, "El producto no tiene una secuencia válida.");
                 }
             }
 

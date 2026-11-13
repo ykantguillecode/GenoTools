@@ -327,7 +327,7 @@ fn save_as_feature(state: &AlignmentState, data: &mut DocumentData) {
             name: format!("Alignment: {}", alignment.target),
             kind: "alignment".to_owned(),
             strand: crate::model::Strand::Forward,
-            ranges: vec![alignment.query_start..alignment.query_end],
+            ranges: crate::model::single_range(alignment.query_start..alignment.query_end),
             qualifiers: vec![
                 ("target".to_owned(), alignment.target.clone()),
                 ("identity".to_owned(), format!("{:.1}%", alignment.identity)),

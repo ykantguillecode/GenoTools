@@ -10,7 +10,7 @@ pub use crate::analysis::iupac::complement;
 pub use crate::analysis::layout::HIDDEN;
 pub use crate::ui::colors::display_color;
 pub use crate::ui::doc_tabs::DocTab;
-pub use crate::ui::feature_draw::{draw_codon_letters, feature_tip};
+pub use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
 
 use crate::analysis::gel::{Agarose, Ladder};
 use crate::analysis::layout::{LaneFilter, compute_lanes_with_origin};
@@ -18,17 +18,17 @@ use crate::feature_menu::{self, FeatureUi};
 use crate::genetic_code::CODES;
 use crate::mapview;
 use crate::model::edit::{self, History};
-use crate::model::{DocumentData, Feature, SeqKind, Sequence, Topology};
+use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, Topology};
 use crate::orf::{self, OrfOptions};
 use crate::orf_score::{self, Organism};
 use crate::restriction::{Digest, ENZYMES};
 use crate::search::{Marks, SearchState};
+use crate::ui::common_features;
 use crate::ui::digest_ui;
 use crate::ui::edit_input::EditCmd;
-use crate::ui::pcr_page::{PcrDerived, PcrState};
+use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
-use crate::ui::status_bar;
 use crate::ui::{display_panel, doc_tabs, search_bar};
 
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
@@ -151,6 +151,10 @@ pub(crate) struct DocumentDerived {
 
     pub display_sequence: Arc<Sequence>,
 
+    /// Revisión del contenido visual. Permite invalidar caches costosas
+    /// (por ejemplo PCR) sin comparar secuencias completas cada frame.
+    pub content_revision: u64,
+
     /// Número de features originales al principio
     /// de display_sequence.features.
     pub annotation_count: usize,
@@ -164,6 +168,9 @@ pub(crate) struct DocumentDerived {
 
     /// Pending PCR document to be opened as new tab
     pub pending_pcr_document: Option<DocumentData>,
+
+    /// Coincidencias de la biblioteca de features comunes.
+    pub common_feature_matches: Vec<crate::features::FeatureMatch>,
 }
 
 impl DocumentDerived {
@@ -177,6 +184,8 @@ impl DocumentDerived {
 
             display_sequence: Arc::new(sequence.clone()),
 
+            content_revision: 0,
+
             annotation_count: sequence.features.len(),
 
             primer_sites: PrimerDerived::default(),
@@ -186,6 +195,8 @@ impl DocumentDerived {
             pcr_state: PcrState::default(),
 
             pending_pcr_document: None,
+
+            common_feature_matches: Vec::new(),
         }
     }
 
@@ -199,6 +210,7 @@ impl DocumentDerived {
 
         display.features.extend(self.predicted_orfs.iter().cloned());
 
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.display_sequence = Arc::new(display);
     }
 }
@@ -321,7 +333,7 @@ impl Document {
         duplicate
     }
 
-    pub fn from_selection(&self, name: String) -> Option<Self> {
+    pub fn selection_copy(&self, name: String) -> Option<Self> {
         let (lo, hi) = self.view.selection()?;
         let end = hi.checked_add(1)?;
         let residues = self.data.sequence.residues.get(lo..end)?.to_owned();
@@ -362,6 +374,203 @@ impl Document {
         Some(Self::new(sequence))
     }
 
+    fn apply_feature_move(&mut self, edit: crate::feature_menu::FeatureMove) {
+        let len = self.data.sequence.len();
+        if edit
+            .ranges
+            .iter()
+            .any(|range| range.start >= range.end || range.end > len)
+        {
+            return;
+        }
+
+        let Some(feature) = self.data.sequence.features.get(edit.index) else {
+            return;
+        };
+
+        if feature.ranges == edit.ranges {
+            return;
+        }
+
+        let before = self.data.sequence.features.clone();
+        self.data.sequence.features[edit.index].ranges = edit.ranges;
+        let after = self.data.sequence.features.clone();
+        self.history.record_feature_change(before, after);
+
+        self.derived.rebuild_display(&self.data.sequence);
+        relayout(&self.view, &mut self.derived);
+        self.search.dirty = true;
+
+        if self.view.feature_ui.properties_index() == Some(edit.index)
+            && let Some(feature) = self.data.sequence.features.get(edit.index)
+        {
+            self.view
+                .feature_ui
+                .set_properties(Some(edit.index), feature);
+        }
+    }
+
+    fn apply_feature_edit(&mut self, edit: crate::ui::feature_editor::FeatureEdit) {
+        let index = edit
+            .index
+            .filter(|index| self.data.sequence.features.get(*index) == Some(&edit.original))
+            .or_else(|| {
+                self.data
+                    .sequence
+                    .features
+                    .iter()
+                    .position(|feature| feature == &edit.original)
+            });
+
+        let Some(index) = index else {
+            return;
+        };
+
+        let len = self.data.sequence.len();
+        if edit
+            .updated
+            .ranges
+            .iter()
+            .any(|range| range.start >= range.end || range.end > len)
+        {
+            return;
+        }
+
+        let before = self.data.sequence.features.clone();
+        self.data.sequence.features[index] = edit.updated.clone();
+        let after = self.data.sequence.features.clone();
+
+        if !self.history.record_feature_change(before, after) {
+            return;
+        }
+
+        self.derived.rebuild_display(&self.data.sequence);
+        relayout(&self.view, &mut self.derived);
+        self.search.dirty = true;
+        self.view
+            .feature_ui
+            .set_properties(Some(index), &edit.updated);
+    }
+
+    /// Busca features conocidas en todo el documento o en un rango.
+    pub fn scan_common_features(&mut self, scope: Option<Range<usize>>) -> usize {
+        let sequence = &self.data.sequence;
+        let (start, end) = scope
+            .map(|range| {
+                (
+                    range.start.min(sequence.len()),
+                    range.end.min(sequence.len()),
+                )
+            })
+            .unwrap_or((0, sequence.len()));
+
+        if start >= end {
+            self.derived.common_feature_matches.clear();
+            self.view.feature_ui.common.message =
+                Some("El rango de búsqueda está vacío.".to_owned());
+            return 0;
+        }
+
+        if sequence.kind == SeqKind::Protein {
+            self.derived.common_feature_matches.clear();
+            self.view.feature_ui.common.message =
+                Some("La biblioteca de features comunes es de nucleótidos.".to_owned());
+            return 0;
+        }
+
+        let library = crate::features::FeatureLibrary::shared();
+        let target = &sequence.residues[start..end];
+        let mut matches = crate::features::scan(
+            library.entries(),
+            target,
+            &crate::features::MatchOptions::default(),
+        );
+
+        for hit in &mut matches {
+            for range in &mut hit.ranges {
+                range.start += start;
+                range.end += start;
+            }
+        }
+
+        self.derived.common_feature_matches = matches;
+        self.view.feature_ui.common.panel_open = true;
+        self.view.feature_ui.common.show_on_map = true;
+        self.view.feature_ui.common.message = Some(format!(
+            "{} coincidencia(s) en el rango {}..{}.",
+            self.derived.common_feature_matches.len(),
+            start + 1,
+            end
+        ));
+
+        self.derived.common_feature_matches.len()
+    }
+
+    pub fn annotate_common_match(&mut self, hit: crate::features::FeatureMatch) {
+        let feature = hit.entry.annotation(hit.ranges, hit.strand);
+        self.add_annotation(feature);
+    }
+
+    pub fn annotate_common_entry(
+        &mut self,
+        entry: &crate::features::FeatureLibraryEntry,
+        ranges: Vec<Range<usize>>,
+        strand: Strand,
+    ) -> bool {
+        let entry_len = entry.sequence.len();
+        let annotated_len: usize = ranges
+            .iter()
+            .map(|range| range.end.saturating_sub(range.start))
+            .sum();
+
+        if entry_len == 0 || annotated_len != entry_len {
+            self.view.feature_ui.common.message = Some(format!(
+                "La longitud anotada ({annotated_len} pb) no coincide con la entrada «{}» ({entry_len} pb).",
+                entry.name
+            ));
+            return false;
+        }
+
+        let feature = entry.annotation(ranges, strand);
+        self.add_annotation(feature)
+    }
+
+    fn add_annotation(&mut self, feature: Feature) -> bool {
+        let len = self.data.sequence.len();
+        if feature.ranges.is_empty()
+            || feature
+                .ranges
+                .iter()
+                .any(|range| range.start >= range.end || range.end > len)
+        {
+            return false;
+        }
+
+        if self.data.sequence.features.iter().any(|existing| {
+            existing.name == feature.name
+                && existing.kind == feature.kind
+                && existing.ranges == feature.ranges
+                && existing.strand == feature.strand
+        }) {
+            self.view.feature_ui.common.message =
+                Some(format!("«{}» ya está anotada.", feature.name));
+            return false;
+        }
+
+        let before = self.data.sequence.features.clone();
+        self.data.sequence.features.push(feature.clone());
+        let after = self.data.sequence.features.clone();
+        self.history.record_feature_change(before, after);
+
+        self.derived.rebuild_display(&self.data.sequence);
+        relayout(&self.view, &mut self.derived);
+        self.search.dirty = true;
+        self.view.feature_ui.common.message =
+            Some(format!("«{}» añadida al documento.", feature.name));
+
+        true
+    }
+
     fn rebuild(&mut self) {
         self.derived.digest = analyse_digest(&self.data.sequence);
 
@@ -373,9 +582,13 @@ impl Document {
     /// Descarta inmediatamente resultados que han
     /// quedado obsoletos y retrasa el recálculo caro.
     fn schedule_analysis(&mut self) {
+        self.view.feature_ui.invalidate_alignments();
+
         self.derived.digest = empty_digest();
 
         self.derived.predicted_orfs.clear();
+        self.derived.common_feature_matches.clear();
+        self.view.feature_ui.common.message = None;
 
         self.derived.rebuild_display(&self.data.sequence);
 
@@ -457,6 +670,10 @@ impl Document {
             pcr_panel_open: self.view.pcr_panel_open,
 
             gel_panel_open: self.view.gel_panel_open,
+
+            common_features_panel_open: self.view.feature_ui.common.panel_open,
+
+            common_features_on_map: self.view.feature_ui.common.show_on_map,
         }
     }
 
@@ -501,6 +718,8 @@ impl Document {
 
         self.view.pcr_panel_open = workspace.pcr_panel_open;
         self.view.gel_panel_open = workspace.gel_panel_open;
+        self.view.feature_ui.common.panel_open = workspace.common_features_panel_open;
+        self.view.feature_ui.common.show_on_map = workspace.common_features_on_map;
 
         self.rebuild();
     }
@@ -629,6 +848,7 @@ pub struct SeqViewState {
 
     /// Panel toggles for SnapGene-style layout
     pub(crate) pcr_panel_open: bool,
+    pub(crate) pcr_page_open: bool,
     pub(crate) gel_panel_open: bool,
 
     pub zoom: f32,
@@ -687,6 +907,7 @@ impl SeqViewState {
 
             // Panel toggles for SnapGene-style layout
             pcr_panel_open: false,
+            pcr_page_open: false,
             gel_panel_open: false,
 
             zoom: 1.0,
@@ -778,6 +999,12 @@ pub struct WorkspaceState {
 
     #[serde(default)]
     pub gel_panel_open: bool,
+
+    #[serde(default)]
+    pub common_features_panel_open: bool,
+
+    #[serde(default)]
+    pub common_features_on_map: bool,
 }
 
 // ---------- Reconstrucción de análisis ----------
@@ -864,11 +1091,7 @@ pub(crate) fn refresh_orfs(
 
 // ---------- Punto de entrada ----------
 
-pub fn show(
-    ui: &mut egui::Ui,
-    document: &mut Document,
-    _seq_doc_infos: &[(usize, String, String, SeqKind)],
-) -> Option<Document> {
+pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     document.flush_analysis(ui.ctx());
 
     let changes = display_panel::header(
@@ -885,19 +1108,12 @@ pub fn show(
         relayout(&document.view, &mut document.derived);
     }
 
-    status_bar::show(
-        ui,
-        &document.data.sequence,
-        &document.view,
-        &document.data.reaction,
-    );
-
     let origin = ui.next_widget_position();
 
     let _template_source = document.storage.source.clone();
 
     let mut command = None;
-    let new_document = None;
+    let mut new_document = None;
 
     {
         let Document {
@@ -926,7 +1142,15 @@ pub fn show(
                 if data.sequence.is_empty() {
                     map_placeholder(ui, &data.sequence);
                 } else {
-                    mapview::show(ui, &display, view, derived, &marks, &data.primers, &data.reaction);
+                    mapview::show(
+                        ui,
+                        &display,
+                        view,
+                        derived,
+                        &marks,
+                        &data.primers,
+                        &data.reaction,
+                    );
                 }
             }
 
@@ -935,7 +1159,7 @@ pub fn show(
             }
 
             DocTab::Enzymes => {
-                digest_ui::enzymes_page(ui, &data.sequence, view, &derived);
+                digest_ui::enzymes_page(ui, &data.sequence, view, derived);
             }
 
             DocTab::Digest => {
@@ -946,19 +1170,13 @@ pub fn show(
                 primers_page::show(ui, data, view, &mut derived.primer_sites);
             }
 
-            DocTab::Features => {
-                // Features tab - placeholder for now
-                ui.weak("Features view not yet implemented");
-            }
-
-            DocTab::History => {
-                // History tab - placeholder for now
-                ui.weak("History view not yet implemented");
-            }
-
             DocTab::Alignment | DocTab::AlignmentResults => {
                 // These tabs are handled at the app level, not in seqview
                 ui.weak("Use the Tools menu to open alignment results.");
+            }
+            DocTab::Features | DocTab::History => {
+                // These tabs are deprecated; selector no longer shows them
+                ui.weak("Use the View menu to open this tab.");
             }
         }
 
@@ -972,6 +1190,62 @@ pub fn show(
         doc_tabs::selector(ui, origin, &mut view.tab);
 
         primers_page::show_editor(ui.ctx(), data, view);
+    }
+
+    if document.view.pcr_page_open {
+        let ctx = ui.ctx().clone();
+        let mut open = document.view.pcr_page_open;
+
+        egui::Window::new("PCR")
+            .open(&mut open)
+            .default_width(960.0)
+            .default_height(640.0)
+            .show(&ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(document) = pcr_page::show(
+                            ui,
+                            &document.data,
+                            &mut document.view,
+                            &mut document.derived,
+                            document.storage.source.clone(),
+                        ) {
+                            new_document = Some(document);
+                        }
+                    });
+            });
+
+        document.view.pcr_page_open = open;
+    }
+
+    if let Some(edit) = document.view.feature_ui.take_feature_move() {
+        document.apply_feature_move(edit);
+        ui.ctx().request_repaint();
+    }
+
+    if let Some(edit) = document.view.feature_ui.take_feature_edit() {
+        document.apply_feature_edit(edit);
+        ui.ctx().request_repaint();
+    }
+
+    common_features::browser(ui.ctx(), &document.data.sequence, &mut document.view);
+
+    if let Some(add) = document.view.feature_ui.common.take_add() {
+        let library = crate::features::FeatureLibrary::shared();
+        if let Some(entry) = library.entries().get(add.entry) {
+            let warning = add.warning;
+            let added = document.annotate_common_entry(entry, add.ranges, Strand::Forward);
+            if added && let Some(warning) = warning {
+                document.view.feature_ui.common.message = Some(warning);
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    if let Some(hit) = document.view.feature_ui.common.take_annotate() {
+        document.annotate_common_match(hit);
+        ui.ctx().request_repaint();
     }
 
     search_bar::show(ui, document, origin);
@@ -1099,6 +1373,204 @@ mod tests {
     }
 
     #[test]
+    fn feature_move_updates_feature_and_display() {
+        let mut sequence = sequence();
+        sequence.features.push(Feature {
+            name: "gene".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..3),
+            qualifiers: Vec::new(),
+        });
+
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+        document.apply_feature_move(crate::feature_menu::FeatureMove {
+            index: 0,
+            ranges: crate::model::single_range(2..5),
+        });
+
+        assert_eq!(
+            document.data.sequence.features[0].ranges,
+            crate::model::single_range(2..5)
+        );
+        assert_eq!(
+            document.derived.display_sequence.features[0].ranges,
+            crate::model::single_range(2..5)
+        );
+        assert!(document.is_dirty());
+    }
+
+    #[test]
+    fn feature_move_is_undoable() {
+        let mut sequence = sequence();
+        sequence.features.push(Feature {
+            name: "gene".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..3),
+            qualifiers: Vec::new(),
+        });
+
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+        document.apply_feature_move(crate::feature_menu::FeatureMove {
+            index: 0,
+            ranges: crate::model::single_range(4..7),
+        });
+
+        assert!(document.is_dirty());
+        assert_eq!(
+            document.data.sequence.features[0].ranges,
+            crate::model::single_range(4..7)
+        );
+
+        document.undo();
+
+        assert_eq!(
+            document.data.sequence.features[0].ranges,
+            crate::model::single_range(0..3)
+        );
+        assert!(!document.is_dirty());
+
+        document.redo();
+
+        assert_eq!(
+            document.data.sequence.features[0].ranges,
+            crate::model::single_range(4..7)
+        );
+        assert!(document.is_dirty());
+    }
+
+    #[test]
+    fn feature_edit_updates_annotation_and_is_undoable() {
+        let mut sequence = sequence();
+        let original = Feature {
+            name: "gene".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..3),
+            qualifiers: Vec::new(),
+        };
+        sequence.features.push(original.clone());
+
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+
+        let mut updated = original.clone();
+        updated.name = "renamed".to_owned();
+        updated.ranges = crate::model::single_range(2..5);
+        updated
+            .qualifiers
+            .push(("note".to_owned(), "edited".to_owned()));
+
+        document.apply_feature_edit(crate::ui::feature_editor::FeatureEdit {
+            index: Some(0),
+            original,
+            updated: updated.clone(),
+        });
+
+        assert_eq!(document.data.sequence.features[0], updated);
+        assert!(document.is_dirty());
+
+        document.undo();
+
+        assert_eq!(document.data.sequence.features[0].name, "gene");
+        assert_eq!(
+            document.data.sequence.features[0].ranges,
+            crate::model::single_range(0..3)
+        );
+
+        document.redo();
+
+        assert_eq!(document.data.sequence.features[0], updated);
+    }
+
+    #[test]
+    fn common_feature_scan_and_annotation_are_undoable() {
+        let promoter = "TAATACGACTCACTATAGGG";
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = format!("{}{}{}", "G".repeat(80), promoter, "C".repeat(80));
+
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+
+        let count = document.scan_common_features(None);
+        let hit = document
+            .derived
+            .common_feature_matches
+            .iter()
+            .find(|hit| hit.entry.name == "T7 promoter")
+            .cloned()
+            .expect("debe encontrar el promotor T7");
+
+        assert!(count >= 1);
+        assert_eq!(hit.ranges, crate::model::single_range(80..100));
+        assert_eq!(hit.strand, Strand::Forward);
+
+        document.annotate_common_match(hit);
+
+        assert_eq!(document.data.sequence.features.len(), 1);
+        assert_eq!(document.data.sequence.features[0].name, "T7 promoter");
+        assert!(document.is_dirty());
+
+        document.undo();
+
+        assert!(document.data.sequence.features.is_empty());
+        assert!(!document.is_dirty());
+    }
+
+    #[test]
+    fn common_feature_scan_finds_short_features() {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "TTTTAGGAGGGGGGCCACCATGGAAAA".to_owned();
+
+        let mut document = Document::new(sequence);
+        document.scan_common_features(None);
+
+        let names: Vec<&str> = document
+            .derived
+            .common_feature_matches
+            .iter()
+            .map(|hit| hit.entry.name.as_str())
+            .collect();
+
+        assert!(names.contains(&"Shine-Dalgarno RBS"), "{names:?}");
+        assert!(names.contains(&"Kozak sequence"), "{names:?}");
+    }
+
+    #[test]
+    fn library_annotation_rejects_length_mismatch() {
+        let entry = crate::features::FeatureLibraryEntry {
+            name: "test entry".to_owned(),
+            feature_type: crate::features::FeatureType::Other("test".to_owned()),
+            sequence: "ACGTACGTACGT".to_owned(),
+            description: String::new(),
+            source: String::new(),
+            tags: Vec::new(),
+        };
+
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "A".repeat(40);
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+
+        assert!(!document.annotate_common_entry(
+            &entry,
+            crate::model::single_range(0..6),
+            Strand::Forward
+        ));
+        assert!(document.data.sequence.features.is_empty());
+
+        assert!(document.annotate_common_entry(
+            &entry,
+            crate::model::single_range(0..12),
+            Strand::Forward
+        ));
+        assert_eq!(document.data.sequence.features[0].name, "test entry");
+    }
+
+    #[test]
     fn export_does_not_mark_document_saved() {
         let mut document = Document::new(sequence());
 
@@ -1143,14 +1615,14 @@ mod tests {
                 name: "inside".into(),
                 kind: "misc".into(),
                 strand: Strand::Forward,
-                ranges: vec![2..6],
+                ranges: crate::model::single_range(2..6),
                 qualifiers: Vec::new(),
             },
             Feature {
                 name: "overlap".into(),
                 kind: "misc".into(),
                 strand: Strand::Forward,
-                ranges: vec![0..3],
+                ranges: crate::model::single_range(0..3),
                 qualifiers: Vec::new(),
             },
         ];
@@ -1158,12 +1630,18 @@ mod tests {
         source.view.head = 5;
 
         let mut selected = source
-            .from_selection("Selection".into())
+            .selection_copy("Selection".into())
             .expect("valid selection");
         assert_eq!(selected.data.sequence.residues, "TGAAA");
         assert_eq!(selected.data.sequence.topology, Topology::Linear);
-        assert_eq!(selected.data.sequence.features[0].ranges, vec![1..5]);
-        assert_eq!(selected.data.sequence.features[1].ranges, vec![0..2]);
+        assert_eq!(
+            selected.data.sequence.features[0].ranges,
+            crate::model::single_range(1..5)
+        );
+        assert_eq!(
+            selected.data.sequence.features[1].ranges,
+            crate::model::single_range(0..2)
+        );
         assert!(selected.data.primers.is_empty());
         assert!(selected.is_dirty());
 
@@ -1174,7 +1652,7 @@ mod tests {
     #[test]
     fn selection_without_selection_creates_nothing() {
         let document = Document::new(sequence());
-        assert!(document.from_selection("Selection".into()).is_none());
+        assert!(document.selection_copy("Selection".into()).is_none());
     }
 
     #[test]
@@ -1185,7 +1663,7 @@ mod tests {
             name: "Imported ORF".to_owned(),
             kind: "ORF".to_owned(),
             strand: Strand::Forward,
-            ranges: vec![0..9],
+            ranges: crate::model::single_range(0..9),
             qualifiers: Vec::new(),
         });
 

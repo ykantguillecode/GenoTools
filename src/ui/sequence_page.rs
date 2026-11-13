@@ -14,8 +14,8 @@ use crate::ui::edit_input::{self, EditCmd};
 use crate::ui::feature_draw::feature_tip;
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
-    SequenceBlock, base_x, draw_features, draw_primers_with_mismatches, draw_ruler, draw_strands,
-    primer_lane_counts, range_right,
+    PrimerLayout, SequenceBlock, base_x, draw_features, draw_primers_with_mismatches, draw_ruler,
+    draw_strands, primer_lane_counts, range_right,
 };
 use crate::ui::seqview::{DocumentDerived, SeqViewState, TOP_PAD};
 
@@ -192,12 +192,11 @@ pub(crate) fn show(
         view.caret = None;
     }
 
-    if copy {
-        if let Some((lo, hi)) = view.selection() {
-            if let Some(selected) = data.sequence.residues.get(lo..=hi) {
-                ui.ctx().copy_text(selected.to_owned());
-            }
-        }
+    if copy
+        && let Some((lo, hi)) = view.selection()
+        && let Some(selected) = data.sequence.residues.get(lo..=hi)
+    {
+        ui.ctx().copy_text(selected.to_owned());
     }
 
     let font = FontId::monospace(14.0);
@@ -404,29 +403,29 @@ pub(crate) fn show(
                 }
             }
 
-            if response.secondary_clicked() {
-                if let Some(position) = response.interact_pointer_pos().or(response.hover_pos()) {
-                    let (base, lane) = metrics.hit(rect.min, position);
+            if response.secondary_clicked()
+                && let Some(position) = response.interact_pointer_pos().or(response.hover_pos())
+            {
+                let (base, lane) = metrics.hit(rect.min, position);
 
-                    let on_feature = lane.and_then(|lane| {
-                        seq.features
-                            .iter()
-                            .enumerate()
-                            .find(|(index, feature)| {
-                                derived.lanes.get(*index).copied() == Some(lane)
-                                    && feature.ranges.iter().any(|range| range.contains(&base))
-                            })
-                            .map(|(_, feature)| feature)
-                    });
+                let on_feature = lane.and_then(|lane| {
+                    seq.features
+                        .iter()
+                        .enumerate()
+                        .find(|(index, feature)| {
+                            derived.lanes.get(*index).copied() == Some(lane)
+                                && feature.ranges.iter().any(|range| range.contains(&base))
+                        })
+                        .map(|(_, feature)| feature)
+                });
 
-                    if let Some(feature) = on_feature {
-                        view.feature_ui.open_menu(feature, position);
-                    } else if let Some((lo, hi)) = view.selection() {
-                        if (lo..=hi).contains(&base) {
-                            view.feature_ui
-                                .open_menu(&feature_menu::selection_feature(lo, hi), position);
-                        }
-                    }
+                if let Some(feature) = on_feature {
+                    view.feature_ui.open_menu(feature, position);
+                } else if let Some((lo, hi)) = view.selection()
+                    && (lo..=hi).contains(&base)
+                {
+                    view.feature_ui
+                        .open_menu(&feature_menu::selection_feature(lo, hi), position);
                 }
             }
 
@@ -515,24 +514,23 @@ pub(crate) fn show(
                     }
                 }
 
-                if let Some(caret) = view.caret {
-                    if (caret >= block_start && caret < block_end)
-                        || (block_end == metrics.len && caret == block_end)
-                    {
-                        let x = if caret < block_end {
-                            metrics.x_of(text_left, caret - block_start)
-                        } else {
-                            metrics.x_end(text_left, caret - block_start)
-                        };
+                if let Some(caret) = view.caret
+                    && ((caret >= block_start && caret < block_end)
+                        || (block_end == metrics.len && caret == block_end))
+                {
+                    let x = if caret < block_end {
+                        metrics.x_of(text_left, caret - block_start)
+                    } else {
+                        metrics.x_end(text_left, caret - block_start)
+                    };
 
-                        painter.line_segment(
-                            [
-                                Pos2::new(x, sequence_y),
-                                Pos2::new(x, sequence_y + metrics.n_rows as f32 * metrics.row_h),
-                            ],
-                            Stroke::new(1.5, text_color),
-                        );
-                    }
+                    painter.line_segment(
+                        [
+                            Pos2::new(x, sequence_y),
+                            Pos2::new(x, sequence_y + metrics.n_rows as f32 * metrics.row_h),
+                        ],
+                        Stroke::new(1.5, text_color),
+                    );
                 }
 
                 painter.text(
@@ -643,13 +641,15 @@ pub(crate) fn show(
                     painter,
                     primer_marks,
                     &primer_results.mismatch_sets,
-                    &block,
-                    metrics.len,
-                    top + metrics.forward_top(),
-                    top + metrics.reverse_top(),
-                    primer_lane_h,
-                    &font,
-                    &small,
+                    PrimerLayout {
+                        block: &block,
+                        template_len: metrics.len,
+                        forward_top: top + metrics.forward_top(),
+                        reverse_top: top + metrics.reverse_top(),
+                        lane_height: primer_lane_h,
+                        base_font: &font,
+                        label_font: &small,
+                    },
                 );
 
                 for fragment in fragments {

@@ -225,7 +225,7 @@ mod tests {
             name: "CDS".to_owned(),
             kind: "CDS".to_owned(),
             strand: Strand::Forward,
-            ranges: vec![0..9],
+            ranges: crate::model::single_range(0..9),
             qualifiers: vec![("label".to_owned(), "CDS".to_owned())],
         });
 
@@ -345,7 +345,9 @@ mod tests {
     fn invalid_feature_range_is_rejected() {
         let mut stored = stored();
 
-        stored.data.sequence.features[0].ranges = vec![5..3];
+        // Construido con `Range` para expresar el rango invertido sin
+        // disparar el lint de rangos literales vacíos.
+        stored.data.sequence.features[0].ranges = vec![std::ops::Range { start: 5, end: 3 }];
 
         assert!(stored.to_document().is_err(),);
     }
@@ -354,7 +356,7 @@ mod tests {
     fn out_of_bounds_feature_is_rejected() {
         let mut stored = stored();
 
-        stored.data.sequence.features[0].ranges = vec![0..100];
+        stored.data.sequence.features[0].ranges = crate::model::single_range(0..100);
 
         assert!(stored.to_document().is_err(),);
     }

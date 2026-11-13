@@ -107,10 +107,10 @@ pub(crate) fn enzymes_page(
                             toggled = Some(index);
                         }
 
-                        if ui.link(enzyme.name).clicked() {
-                            if let Some(site) = sites.first() {
-                                pick = Some((site.start, (site.start + site.len - 1).min(n - 1)));
-                            }
+                        if ui.link(enzyme.name).clicked()
+                            && let Some(site) = sites.first()
+                        {
+                            pick = Some((site.start, (site.start + site.len - 1).min(n - 1)));
                         }
 
                         ui.monospace(&enzyme.site);
@@ -199,10 +199,10 @@ pub(crate) fn digest_page(
 
     ui.horizontal_wrapped(|ui| {
         for &index in &view.selected {
-            if let Some(enzyme) = enzymes.get(index) {
-                if ui.small_button(format!("{} ×", enzyme.name)).clicked() {
-                    remove = Some(index);
-                }
+            if let Some(enzyme) = enzymes.get(index)
+                && ui.small_button(format!("{} ×", enzyme.name)).clicked()
+            {
+                remove = Some(index);
             }
         }
 
@@ -251,65 +251,64 @@ pub(crate) fn digest_page(
         if ui.button("Save PNG…").clicked() {
             let rect: Option<Rect> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
 
-            if let Some(rect) = rect {
-                if let Some(path) = rfd::FileDialog::new()
+            if let Some(rect) = rect
+                && let Some(path) = rfd::FileDialog::new()
                     .add_filter("PNG", &["png"])
                     .set_file_name("gel.png")
                     .save_file()
-                {
-                    let path = if path.extension().is_none() {
-                        path.with_extension("png")
+            {
+                let path = if path.extension().is_none() {
+                    path.with_extension("png")
+                } else {
+                    path
+                };
+
+                let ctx = ui.ctx().clone();
+
+                let pixels_per_point = ctx.pixels_per_point();
+
+                let callback = egui::ScreenshotCallback::new(move |shot| {
+                    let screen = Rect::from_min_size(
+                        Pos2::ZERO,
+                        vec2(
+                            shot.width() as f32 / pixels_per_point,
+                            shot.height() as f32 / pixels_per_point,
+                        ),
+                    )
+                    .shrink(1.0);
+
+                    let region = rect.intersect(screen);
+
+                    let message = if region.width() < 1.0 || region.height() < 1.0 {
+                        "The gel is outside the window".to_owned()
                     } else {
-                        path
+                        let image = shot.region(&region, Some(pixels_per_point));
+
+                        match image::save_buffer(
+                            &path,
+                            image.as_raw(),
+                            image.width() as u32,
+                            image.height() as u32,
+                            image::ColorType::Rgba8,
+                        ) {
+                            Ok(()) => {
+                                format!("Saved {}", path.display(),)
+                            }
+                            Err(error) => {
+                                format!("Could not save: {error}",)
+                            }
+                        }
                     };
 
-                    let ctx = ui.ctx().clone();
-
-                    let pixels_per_point = ctx.pixels_per_point();
-
-                    let callback = egui::ScreenshotCallback::new(move |shot| {
-                        let screen = Rect::from_min_size(
-                            Pos2::ZERO,
-                            vec2(
-                                shot.width() as f32 / pixels_per_point,
-                                shot.height() as f32 / pixels_per_point,
-                            ),
-                        )
-                        .shrink(1.0);
-
-                        let region = rect.intersect(screen);
-
-                        let message = if region.width() < 1.0 || region.height() < 1.0 {
-                            "The gel is outside the window".to_owned()
-                        } else {
-                            let image = shot.region(&region, Some(pixels_per_point));
-
-                            match image::save_buffer(
-                                &path,
-                                image.as_raw(),
-                                image.width() as u32,
-                                image.height() as u32,
-                                image::ColorType::Rgba8,
-                            ) {
-                                Ok(()) => {
-                                    format!("Saved {}", path.display(),)
-                                }
-                                Err(error) => {
-                                    format!("Could not save: {error}",)
-                                }
-                            }
-                        };
-
-                        ctx.data_mut(|data| {
-                            data.insert_temp(egui::Id::NULL.with("gel_msg"), message);
-                        });
-
-                        ctx.request_repaint();
+                    ctx.data_mut(|data| {
+                        data.insert_temp(egui::Id::NULL.with("gel_msg"), message);
                     });
 
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
-                }
+                    ctx.request_repaint();
+                });
+
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
             }
         }
 

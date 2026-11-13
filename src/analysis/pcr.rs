@@ -541,22 +541,22 @@ fn apply_acceptance(
         });
     }
 
-    if product.rejection.is_none() {
-        if let Some(allowed) = options.max_three_prime_mismatches {
-            let found = three_prime_mismatch_count(
-                &product.forward_mismatches,
-                product.forward_site.len,
-                options.three_prime_window,
-            )
-            .max(three_prime_mismatch_count(
-                &product.reverse_mismatches,
-                product.reverse_site.len,
-                options.three_prime_window,
-            ));
+    if product.rejection.is_none()
+        && let Some(allowed) = options.max_three_prime_mismatches
+    {
+        let found = three_prime_mismatch_count(
+            &product.forward_mismatches,
+            product.forward_site.len,
+            options.three_prime_window,
+        )
+        .max(three_prime_mismatch_count(
+            &product.reverse_mismatches,
+            product.reverse_site.len,
+            options.three_prime_window,
+        ));
 
-            if found > allowed {
-                product.rejection = Some(RejectReason::ThreePrimeMismatches { found, allowed });
-            }
+        if found > allowed {
+            product.rejection = Some(RejectReason::ThreePrimeMismatches { found, allowed });
         }
     }
 
@@ -687,12 +687,12 @@ fn map_features(
         let mut merged: Vec<Range<usize>> = Vec::new();
 
         for range in ranges {
-            if let Some(last) = merged.last_mut() {
-                if range.start <= last.end {
-                    last.end = last.end.max(range.end);
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
 
-                    continue;
-                }
+                continue;
             }
 
             merged.push(range);
@@ -1061,11 +1061,15 @@ mod tests {
         let mut template = sequence("AAAACCCCGGGG", Topology::Linear);
 
         template.features = vec![
-            feature("inside", vec![4..8], Strand::Forward),
-            feature("after", vec![8..12], Strand::Forward),
-            feature("partial", vec![2..6], Strand::Forward),
-            feature("outside", vec![0..2], Strand::Forward),
-            feature("reverse", vec![6..10], Strand::Reverse),
+            feature("inside", crate::model::single_range(4..8), Strand::Forward),
+            feature("after", crate::model::single_range(8..12), Strand::Forward),
+            feature("partial", crate::model::single_range(2..6), Strand::Forward),
+            feature("outside", crate::model::single_range(0..2), Strand::Forward),
+            feature(
+                "reverse",
+                crate::model::single_range(6..10),
+                Strand::Reverse,
+            ),
         ];
 
         template.features[0]
@@ -1100,10 +1104,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("feature {name}"))
         };
 
-        assert_eq!(find("inside").ranges, vec![0..4]);
-        assert_eq!(find("after").ranges, vec![4..8]);
-        assert_eq!(find("partial").ranges, vec![0..2]);
-        assert_eq!(find("reverse").ranges, vec![2..6]);
+        assert_eq!(find("inside").ranges, crate::model::single_range(0..4));
+        assert_eq!(find("after").ranges, crate::model::single_range(4..8));
+        assert_eq!(find("partial").ranges, crate::model::single_range(0..2));
+        assert_eq!(find("reverse").ranges, crate::model::single_range(2..6));
         assert_eq!(find("reverse").strand, Strand::Reverse);
         assert_eq!(find("inside").qualifier("label"), Some("inside"));
 
@@ -1122,10 +1126,14 @@ mod tests {
         let mut template = sequence("AAAACCCC", Topology::Circular);
 
         template.features = vec![
-            feature("origin", vec![0..4], Strand::Forward),
-            feature("inside", vec![6..8], Strand::Forward),
-            feature("next-turn", vec![0..2], Strand::Forward),
-            feature("split", vec![2..6], Strand::Forward),
+            feature("origin", crate::model::single_range(0..4), Strand::Forward),
+            feature("inside", crate::model::single_range(6..8), Strand::Forward),
+            feature(
+                "next-turn",
+                crate::model::single_range(0..2),
+                Strand::Forward,
+            ),
+            feature("split", crate::model::single_range(2..6), Strand::Forward),
             feature("adjacent", vec![6..8, 0..2], Strand::Forward),
         ];
 
@@ -1153,11 +1161,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("feature {name}"))
         };
 
-        assert_eq!(find("origin").ranges, vec![4..8]);
-        assert_eq!(find("inside").ranges, vec![2..4]);
-        assert_eq!(find("next-turn").ranges, vec![4..6]);
+        assert_eq!(find("origin").ranges, crate::model::single_range(4..8));
+        assert_eq!(find("inside").ranges, crate::model::single_range(2..4));
+        assert_eq!(find("next-turn").ranges, crate::model::single_range(4..6));
         assert_eq!(find("split").ranges, vec![0..2, 6..8]);
-        assert_eq!(find("adjacent").ranges, vec![2..6]);
+        assert_eq!(find("adjacent").ranges, crate::model::single_range(2..6));
     }
 
     #[test]
@@ -1329,7 +1337,11 @@ mod tests {
     fn the_template_is_not_modified() {
         let mut template = sequence(TEMPLATE, Topology::Linear);
 
-        template.features = vec![feature("gene", vec![4..12], Strand::Forward)];
+        template.features = vec![feature(
+            "gene",
+            crate::model::single_range(4..12),
+            Strand::Forward,
+        )];
 
         let original = template.clone();
 

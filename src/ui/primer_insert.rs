@@ -10,6 +10,7 @@
 use crate::analysis::tails::{self, TailKind};
 use crate::genetic_code::CODES;
 use crate::restriction::{ENZYMES, revcomp};
+use crate::ui::theme::palette;
 
 use eframe::egui;
 
@@ -107,10 +108,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
     });
 
     if let Some(error) = &state.error {
-        ui.add(
-            egui::Label::new(egui::RichText::new(error).color(egui::Color32::YELLOW)).truncate(),
-        )
-        .on_hover_text(error);
+        let p = palette(ui);
+        ui.add(egui::Label::new(egui::RichText::new(error).color(p.warning)).truncate())
+            .on_hover_text(error);
     }
 
     insert
@@ -472,7 +472,7 @@ fn short_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
 // ---------- Utilidades ----------
 
 fn codons_for(code_idx: usize, amino_acid: char) -> Vec<String> {
-    let bases = [b'T', b'C', b'A', b'G'];
+    let bases = *b"TCAG";
 
     (0..64)
         .filter(|&index| CODES[code_idx].aa(index) == amino_acid)

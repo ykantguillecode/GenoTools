@@ -4,26 +4,36 @@ use eframe::egui;
 use crate::app::{GeneRs, Tab};
 use crate::home::HomeAction;
 
-pub fn show(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
-    egui::Panel::top("tab_bar").show(ui, |ui| {
-        ui.add_space(spacing::SP_XS);
-        ui.horizontal(|ui| {
-            for (i, tab) in app.tabs.iter().enumerate() {
-                let resp = ui.selectable_label(i == app.active, tab.title());
-                if resp.clicked() {
-                    *action = HomeAction::SelectTab(i);
-                }
-                if !matches!(tab, Tab::Home) {
-                    if resp.middle_clicked() || ui.small_button("×").clicked() {
-                        *action = HomeAction::CloseTab(i);
-                    }
-                }
-                ui.add_space(spacing::SP_SM);
+/// Render the tab bar content (without Panel::top).
+/// Call this inside a root Panel::top for proper layout.
+pub fn show_contents(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
+    ui.add_space(spacing::SP_XS);
+    ui.horizontal(|ui| {
+        for (i, tab) in app.tabs.iter().enumerate() {
+            let resp = ui.selectable_label(i == app.active, tab.title());
+            if resp.clicked() {
+                *action = HomeAction::SelectTab(i);
             }
-            if ui.small_button("+").on_hover_text("New sequence").clicked() {
-                *action = HomeAction::NewSequence;
+            if !matches!(tab, Tab::Home)
+                && (resp.middle_clicked() || ui.small_button("×").clicked())
+            {
+                *action = HomeAction::CloseTab(i);
             }
-        });
-        ui.add_space(spacing::SP_XS);
+            ui.add_space(spacing::SP_SM);
+        }
+        if ui.small_button("+").on_hover_text("New sequence").clicked() {
+            *action = HomeAction::NewSequence;
+        }
     });
+    ui.add_space(spacing::SP_XS);
+}
+
+/// Backward-compatible wrapper that creates its own Panel::top.
+/// Deprecated: use show_contents inside a root panel instead.
+pub fn show(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
+    egui::Panel::top("tab_bar")
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            show_contents(ui, app, action);
+        });
 }

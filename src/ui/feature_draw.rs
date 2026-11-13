@@ -7,17 +7,29 @@ use crate::model::Feature;
 
 /// Letras de aminoácidos (y cuadro rojo de parada) de un feature con traducción.
 /// `cx_of` da la x del centro de la base `pos`; [lo, hi) es el tramo visible.
+pub struct CodonStyle<'a> {
+    pub cx_of: &'a dyn Fn(usize) -> f32,
+    pub ym: f32,
+    pub half_h: f32,
+    pub font: &'a FontId,
+    pub cw: f32,
+}
+
 pub fn draw_codon_letters(
     p: &egui::Painter,
     f: &Feature,
     lo: usize,
     hi: usize,
-    cx_of: &dyn Fn(usize) -> f32,
-    ym: f32,
-    half_h: f32,
-    font: &FontId,
-    cw: f32,
+    style: CodonStyle<'_>,
 ) {
+    let CodonStyle {
+        cx_of,
+        ym,
+        half_h,
+        font,
+        cw,
+    } = style;
+
     let Some(prot) = translation_of(f) else {
         return;
     };

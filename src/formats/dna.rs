@@ -369,7 +369,7 @@ fn parse_range(
         )));
     }
 
-    Ok(vec![start - 1..end])
+    Ok(crate::model::single_range(start - 1..end))
 }
 
 fn parse_primer_range(value: &str, length: usize) -> Result<Range<usize>, ParseError> {
@@ -443,7 +443,7 @@ fn blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     let mut result = Vec::new();
     let mut cursor = 0;
 
-    while let Some(begin) = find_tag(xml, cursor, &tag) {
+    while let Some(begin) = find_tag(xml, cursor, tag) {
         let Some(close_offset) = xml[begin..].find(&close) else {
             break;
         };
@@ -460,7 +460,7 @@ fn self_closing_tags<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     let mut result = Vec::new();
     let mut cursor = 0;
 
-    while let Some(begin) = find_tag(xml, cursor, &tag) {
+    while let Some(begin) = find_tag(xml, cursor, tag) {
         let Some(end) = xml[begin..].find("/>") else {
             break;
         };
@@ -473,7 +473,7 @@ fn self_closing_tags<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     result
 }
 
-fn find_tag<'a>(xml: &'a str, from: usize, tag: &str) -> Option<usize> {
+fn find_tag(xml: &str, from: usize, tag: &str) -> Option<usize> {
     let needle = format!("<{tag}");
 
     xml[from..]
@@ -565,7 +565,10 @@ mod tests {
         let sequence = parse(&bytes).expect("valid SnapGene packet stream");
 
         assert_eq!(sequence.sequence.topology, Topology::Circular);
-        assert_eq!(sequence.sequence.features[0].ranges, vec![1..4]);
+        assert_eq!(
+            sequence.sequence.features[0].ranges,
+            crate::model::single_range(1..4)
+        );
         assert_eq!(sequence.sequence.features[0].strand, Strand::Reverse);
     }
 
@@ -584,7 +587,10 @@ mod tests {
         let imported = parse(&bytes).expect("packet order should not matter");
 
         assert_eq!(imported.primers[0].sequence, "ACGT");
-        assert_eq!(imported.sequence.features[0].ranges, vec![0..4]);
+        assert_eq!(
+            imported.sequence.features[0].ranges,
+            crate::model::single_range(0..4)
+        );
     }
 
     #[test]

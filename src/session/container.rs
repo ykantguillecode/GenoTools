@@ -60,10 +60,10 @@ impl SessionContainer {
     pub fn create(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
 
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
 
         let file = File::create(&path)?;

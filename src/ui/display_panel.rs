@@ -62,41 +62,41 @@ pub(crate) fn header(
         });
     });
 
-    if view.display_open {
-        if let Some(anchor) = anchor {
-            let ctx = ui.ctx().clone();
+    if view.display_open
+        && let Some(anchor) = anchor
+    {
+        let ctx = ui.ctx().clone();
 
-            let id = ui.make_persistent_id("display_panel");
+        let id = ui.make_persistent_id("display_panel");
 
-            let mut close = false;
+        let mut close = false;
 
-            egui::Area::new(id)
-                .order(egui::Order::Foreground)
-                .pivot(Align2::RIGHT_TOP)
-                .fixed_pos(anchor + vec2(0.0, 4.0))
-                .show(&ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(230.0);
+        egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(anchor + vec2(0.0, 4.0))
+            .show(&ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(230.0);
 
-                        ui.horizontal(|ui| {
-                            ui.strong("Display");
+                    ui.horizontal(|ui| {
+                        ui.strong("Display");
 
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
-                                    close = true;
-                                }
-                            });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("×").clicked() {
+                                close = true;
+                            }
                         });
-
-                        ui.separator();
-
-                        display_contents(ui, sequence, view, derived, &mut changes);
                     });
-                });
 
-            if close {
-                view.display_open = false;
-            }
+                    ui.separator();
+
+                    display_contents(ui, sequence, view, derived, &mut changes);
+                });
+            });
+
+        if close {
+            view.display_open = false;
         }
     }
 

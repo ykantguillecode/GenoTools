@@ -160,13 +160,13 @@ fn finish(b: Builder) -> Result<Sequence, ParseError> {
     }
 
     let mut warnings = Vec::new();
-    if let Some(d) = b.declared_len {
-        if d != b.residues.len() {
-            warnings.push(format!(
-                "LOCUS declara {d} pero la secuencia tiene {}",
-                b.residues.len()
-            ));
-        }
+    if let Some(d) = b.declared_len
+        && d != b.residues.len()
+    {
+        warnings.push(format!(
+            "LOCUS declara {d} pero la secuencia tiene {}",
+            b.residues.len()
+        ));
     }
     let features = parse_features(&b.feature_lines, b.residues.len(), &mut warnings);
 
@@ -261,10 +261,10 @@ fn parse_features(
 
 fn feature_name(key: &str, quals: &[(String, String)]) -> String {
     for wanted in ["label", "gene", "product", "standard_name", "name"] {
-        if let Some((_, v)) = quals.iter().find(|(k, _)| k == wanted) {
-            if !v.is_empty() {
-                return v.clone();
-            }
+        if let Some((_, v)) = quals.iter().find(|(k, _)| k == wanted)
+            && !v.is_empty()
+        {
+            return v.clone();
         }
     }
     key.to_owned()
@@ -272,7 +272,7 @@ fn feature_name(key: &str, quals: &[(String, String)]) -> String {
 
 // ---------- localizaciones ----------
 
-fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), String> {
+pub(crate) fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), String> {
     let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
     let mut ranges = Vec::new();
     let mut reverse = false;
@@ -286,6 +286,33 @@ fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), String> {
         Strand::Forward
     };
     Ok((ranges, strand))
+}
+
+/// Devuelve una localización GenBank equivalente a los rangos
+/// y la hebra indicada.
+pub(crate) fn location_string(ranges: &[Range<usize>], strand: Strand) -> String {
+    let spans: Vec<String> = ranges
+        .iter()
+        .map(|range| {
+            if range.start == range.end {
+                format!("{}^{}", range.start + 1, range.start + 2)
+            } else {
+                format!("{}..{}", range.start + 1, range.end)
+            }
+        })
+        .collect();
+
+    let core = if spans.len() == 1 {
+        spans.into_iter().next().unwrap_or_default()
+    } else {
+        format!("join({})", spans.join(","))
+    };
+
+    if strand == Strand::Reverse {
+        format!("complement({core})")
+    } else {
+        core
+    }
 }
 
 fn parse_expr(s: &str, out: &mut Vec<Range<usize>>, reverse: &mut bool) -> Result<(), String> {
@@ -401,14 +428,23 @@ ORIGIN
         let p = &s.features[2];
         assert_eq!(p.name, "P1");
         assert_eq!(p.strand, Strand::Forward);
-        assert_eq!(p.ranges, vec![19..25]);
+        assert_eq!(p.ranges, crate::model::single_range(19..25));
     }
 
     #[test]
     fn locations() {
-        assert_eq!(parse_location("<1..206").unwrap().0, vec![0..206]);
-        assert_eq!(parse_location("4821..>5028").unwrap().0, vec![4820..5028]);
-        assert_eq!(parse_location("7").unwrap().0, vec![6..7]);
+        assert_eq!(
+            parse_location("<1..206").unwrap().0,
+            crate::model::single_range(0..206)
+        );
+        assert_eq!(
+            parse_location("4821..>5028").unwrap().0,
+            crate::model::single_range(4820..5028)
+        );
+        assert_eq!(
+            parse_location("7").unwrap().0,
+            crate::model::single_range(6..7)
+        );
         assert!(parse_location("J00194.1:100..202").is_err());
         assert!(parse_location("0..5").is_err());
     }

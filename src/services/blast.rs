@@ -8,13 +8,20 @@ const TOOL: &str = "gene-rs";
 /// El NCBI pide un correo de contacto; ponlo aquí si quieres enviarlo.
 const EMAIL: Option<&str> = None;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlastKind {
     Nucleotide,
     Protein,
 }
 
 impl BlastKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            BlastKind::Nucleotide => "blastn",
+            BlastKind::Protein => "blastp",
+        }
+    }
+
     fn program(self) -> &'static str {
         match self {
             BlastKind::Nucleotide => "blastn",
@@ -37,6 +44,9 @@ pub struct Submitted {
 
 pub struct BlastJob {
     pub rx: Receiver<Result<Submitted, String>>,
+    pub label: String,
+    pub kind: BlastKind,
+    pub query_len: usize,
 }
 
 pub fn results_url(rid: &str) -> String {
@@ -47,10 +57,17 @@ pub fn results_url(rid: &str) -> String {
 pub fn submit(kind: BlastKind, label: &str, query: &str) -> BlastJob {
     let (tx, rx) = channel();
     let fasta = format!(">{}\n{}", label.replace(['\n', '\r'], " "), query);
+    let job_label = label.to_owned();
+    let query_len = query.len();
     std::thread::spawn(move || {
         let _ = tx.send(put(kind, &fasta));
     });
-    BlastJob { rx }
+    BlastJob {
+        rx,
+        label: job_label,
+        kind,
+        query_len,
+    }
 }
 
 fn put(kind: BlastKind, fasta: &str) -> Result<Submitted, String> {

@@ -1,0 +1,497 @@
+//! Trabajos largos fuera del frame.
+//!
+//! La interfaz solo inicia el trabajo y consulta el canal con `try_recv`.
+//! Los cálculos pesados (alineamientos, MSA, escaneos) viven en un hilo y
+//! nunca bloquean el repintado.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use crate::analysis::alignment::{self, Alignment, AlignmentConfig};
+use crate::analysis::msa::{self, MsaInput, MsaResult};
+use crate::features::{FeatureLibrary, FeatureMatch, MatchOptions};
+use crate::model::{Feature, SeqKind, Sequence};
+use crate::session::{StoredDocument, save_session_snapshots};
+use crate::ui::feature_menu::{FeatureAlignments, compute_feature_alignments_cancellable};
+
+/// Límite de celdas de la matriz de programación dinámica.
+///
+/// Con tres matrices `i32` y la traza, 8 millones de celdas ocupan del
+/// orden de 100 MB. Por encima de eso se informa del límite en vez de
+/// intentar reservar una matriz inabordable.
+const MAX_DP_CELLS: usize = 8_000_000;
+
+/// Límites del MSA progresivo.
+const MAX_MSA_SEQUENCES: usize = 32;
+const MAX_MSA_TOTAL_RESIDUES: usize = 200_000;
+
+pub(crate) struct PairwiseJob {
+    pub query: String,
+    pub target: String,
+    pub config: AlignmentConfig,
+    pub query_doc_name: String,
+    pub query_doc_tab: Option<usize>,
+    pub query_offset: usize,
+}
+
+pub(crate) struct MsaJob {
+    pub inputs: Vec<MsaInput>,
+    pub config: AlignmentConfig,
+}
+
+pub(crate) struct CommonScanJob {
+    pub doc_tab: usize,
+    pub revision: u64,
+    pub kind: SeqKind,
+    pub sequence: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+pub(crate) struct FindSimilarJob {
+    pub name: String,
+    pub query: String,
+    pub target: String,
+    pub target_name: String,
+    pub kind: SeqKind,
+}
+
+pub(crate) struct FeatureAlignmentsJob {
+    pub doc_tab: usize,
+    pub revision: u64,
+    pub docs_revision: u64,
+    pub feature: Feature,
+    pub sequence: Sequence,
+    pub docs: Vec<(usize, String, String, SeqKind)>,
+}
+
+pub(crate) struct AutosaveJobData {
+    pub path: PathBuf,
+    pub documents: Vec<StoredDocument>,
+    pub active_index: Option<usize>,
+}
+
+pub(crate) enum JobRequest {
+    Pairwise(PairwiseJob),
+    Msa(MsaJob),
+    CommonScan(CommonScanJob),
+    FindSimilar(FindSimilarJob),
+    FeatureAlignments(FeatureAlignmentsJob),
+    Autosave(AutosaveJobData),
+}
+
+impl JobRequest {
+    fn label(&self) -> String {
+        match self {
+            Self::Pairwise(job) => format!("Alineando «{}»…", job.query_doc_name),
+            Self::Msa(job) => format!("Alineando {} secuencias…", job.inputs.len()),
+            Self::CommonScan(job) => {
+                format!("Buscando features comunes ({})…", job.end - job.start)
+            }
+            Self::FindSimilar(job) => format!("Buscando «{}»…", job.name),
+            Self::FeatureAlignments(job) => {
+                format!("Alineando la feature «{}»…", job.feature.name)
+            }
+            Self::Autosave(_) => "Autoguardando sesión…".to_owned(),
+        }
+    }
+}
+
+pub(crate) enum JobResult {
+    Pairwise {
+        alignment: Alignment,
+        query_doc_name: String,
+        query_doc_tab: Option<usize>,
+        query_offset: usize,
+    },
+    Msa(Result<MsaResult, String>),
+    CommonScan {
+        doc_tab: usize,
+        revision: u64,
+        start: usize,
+        end: usize,
+        matches: Vec<FeatureMatch>,
+    },
+    FindSimilar {
+        name: String,
+        target_name: String,
+        best: Option<(Alignment, bool)>,
+    },
+    FeatureAlignments {
+        doc_tab: usize,
+        revision: u64,
+        docs_revision: u64,
+        feature: Feature,
+        alignments: FeatureAlignments,
+    },
+    Autosave {
+        success: bool,
+        error: Option<String>,
+    },
+    Failed(String),
+    Cancelled,
+}
+
+pub(crate) struct BackgroundJob {
+    rx: Receiver<JobResult>,
+    cancel: Arc<AtomicBool>,
+    label: String,
+    started: Instant,
+}
+
+impl BackgroundJob {
+    pub(crate) fn start(request: JobRequest) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let label = request.label();
+
+        std::thread::spawn(move || {
+            let result = run(request, &thread_cancel);
+            let _ = tx.send(result);
+        });
+
+        Self {
+            rx,
+            cancel,
+            label,
+            started: Instant::now(),
+        }
+    }
+
+    pub(crate) fn try_recv(&self) -> Option<JobResult> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(JobResult::Failed(
+                "El trabajo terminó sin resultado.".to_owned(),
+            )),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+}
+
+fn run(request: JobRequest, cancel: &AtomicBool) -> JobResult {
+    if cancel.load(Ordering::Relaxed) {
+        return JobResult::Cancelled;
+    }
+
+    let result = match request {
+        JobRequest::Pairwise(job) => run_pairwise(job, cancel),
+        JobRequest::Msa(job) => run_msa(job, cancel),
+        JobRequest::CommonScan(job) => run_common_scan(job, cancel),
+        JobRequest::FindSimilar(job) => run_find_similar(job, cancel),
+        JobRequest::FeatureAlignments(job) => run_feature_alignments(job, cancel),
+        JobRequest::Autosave(job) => run_autosave(job, cancel),
+    };
+
+    if cancel.load(Ordering::Relaxed) {
+        JobResult::Cancelled
+    } else {
+        result
+    }
+}
+
+fn run_pairwise(job: PairwiseJob, cancel: &AtomicBool) -> JobResult {
+    let cells = job.query.len().checked_mul(job.target.len());
+    if cells.is_none_or(|cells| cells > MAX_DP_CELLS) {
+        return JobResult::Failed(format!(
+            "El alineamiento es demasiado grande ({} × {} residuos; límite de {} celdas). Reduce la selección o alinea secuencias más cortas.",
+            job.query.len(),
+            job.target.len(),
+            MAX_DP_CELLS
+        ));
+    }
+
+    let Some(alignment) =
+        alignment::align_pairwise_cancellable(&job.query, &job.target, &job.config, cancel)
+    else {
+        return JobResult::Cancelled;
+    };
+
+    JobResult::Pairwise {
+        alignment,
+        query_doc_name: job.query_doc_name,
+        query_doc_tab: job.query_doc_tab,
+        query_offset: job.query_offset,
+    }
+}
+
+fn run_msa(job: MsaJob, cancel: &AtomicBool) -> JobResult {
+    if job.inputs.len() > MAX_MSA_SEQUENCES {
+        return JobResult::Failed(format!(
+            "El MSA tiene {} secuencias; el límite es {}.",
+            job.inputs.len(),
+            MAX_MSA_SEQUENCES
+        ));
+    }
+
+    let total: usize = job.inputs.iter().map(|input| input.sequence.len()).sum();
+    if total > MAX_MSA_TOTAL_RESIDUES {
+        return JobResult::Failed(format!(
+            "El MSA suma {} residuos; el límite es {}.",
+            total, MAX_MSA_TOTAL_RESIDUES
+        ));
+    }
+
+    match msa::progressive_cancellable(&job.inputs, job.config, cancel) {
+        Some(Ok(result)) => JobResult::Msa(Ok(result)),
+        Some(Err(error)) => JobResult::Msa(Err(error.to_string())),
+        None => JobResult::Cancelled,
+    }
+}
+
+fn run_common_scan(job: CommonScanJob, cancel: &AtomicBool) -> JobResult {
+    if job.start >= job.end || job.sequence.len() < job.end {
+        return JobResult::Failed("El rango de búsqueda está vacío.".to_owned());
+    }
+
+    if job.kind == SeqKind::Protein {
+        return JobResult::Failed(
+            "La biblioteca de features comunes es de nucleótidos.".to_owned(),
+        );
+    }
+
+    let target = &job.sequence[job.start..job.end];
+    let Some(mut matches) = crate::features::matcher::scan_cancellable(
+        FeatureLibrary::shared().entries(),
+        target,
+        &MatchOptions::default(),
+        cancel,
+    ) else {
+        return JobResult::Cancelled;
+    };
+
+    for hit in &mut matches {
+        for range in &mut hit.ranges {
+            range.start += job.start;
+            range.end += job.start;
+        }
+    }
+
+    JobResult::CommonScan {
+        doc_tab: job.doc_tab,
+        revision: job.revision,
+        start: job.start,
+        end: job.end,
+        matches,
+    }
+}
+
+fn run_feature_alignments(job: FeatureAlignmentsJob, cancel: &AtomicBool) -> JobResult {
+    let Some(alignments) =
+        compute_feature_alignments_cancellable(&job.sequence, &job.feature, &job.docs, cancel)
+    else {
+        return JobResult::Cancelled;
+    };
+
+    JobResult::FeatureAlignments {
+        doc_tab: job.doc_tab,
+        revision: job.revision,
+        docs_revision: job.docs_revision,
+        feature: job.feature,
+        alignments,
+    }
+}
+
+fn run_find_similar(job: FindSimilarJob, cancel: &AtomicBool) -> JobResult {
+    let config = match job.kind {
+        SeqKind::Protein => AlignmentConfig::protein_local(),
+        SeqKind::Dna | SeqKind::Rna => AlignmentConfig::dna_local(),
+    };
+
+    let Some(forward) =
+        alignment::find_best_local_match_cancellable(&job.query, &job.target, &config, cancel)
+    else {
+        return JobResult::Cancelled;
+    };
+
+    let reverse = if job.kind == SeqKind::Protein {
+        None
+    } else {
+        let reverse_query =
+            crate::analysis::iupac::reverse_complement(&job.query, job.kind == SeqKind::Rna);
+        let Some(reverse) = alignment::find_best_local_match_cancellable(
+            &reverse_query,
+            &job.target,
+            &config,
+            cancel,
+        ) else {
+            return JobResult::Cancelled;
+        };
+        reverse
+    };
+
+    let mut best = forward.map(|alignment| (alignment, false));
+    if let Some(alignment) = reverse {
+        let replace = best
+            .as_ref()
+            .is_none_or(|(current, _)| alignment_rank(&alignment) > alignment_rank(current));
+        if replace {
+            best = Some((alignment, true));
+        }
+    }
+
+    JobResult::FindSimilar {
+        name: job.name,
+        target_name: job.target_name,
+        best,
+    }
+}
+
+fn run_autosave(job: AutosaveJobData, cancel: &AtomicBool) -> JobResult {
+    if cancel.load(Ordering::Relaxed) {
+        return JobResult::Cancelled;
+    }
+
+    match save_session_snapshots(&job.path, &job.documents, job.active_index) {
+        Ok(()) => JobResult::Autosave {
+            success: true,
+            error: None,
+        },
+        Err(error) => JobResult::Autosave {
+            success: false,
+            error: Some(error.to_string()),
+        },
+    }
+}
+
+/// Autoguardado en segundo plano.
+///
+/// Los snapshots se preparan incrementalmente entre frames; serializar el
+/// `.grsx` y escribirlo en disco ocurre en el hilo.
+pub(crate) struct AutosaveJob {
+    rx: Receiver<Result<(), String>>,
+}
+
+impl AutosaveJob {
+    pub(crate) fn start(
+        path: PathBuf,
+        documents: Vec<StoredDocument>,
+        active_document: Option<usize>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let result = save_session_snapshots(&path, &documents, active_document)
+                .map_err(|error| error.to_string());
+            let _ = tx.send(result);
+        });
+
+        Self { rx }
+    }
+
+    pub(crate) fn try_recv(&self) -> Option<Result<(), String>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("El autoguardado terminó sin resultado.".to_owned()))
+            }
+        }
+    }
+}
+
+fn alignment_rank(alignment: &Alignment) -> f32 {
+    let query_len = alignment.query.len().max(1);
+    let covered = alignment
+        .query_end
+        .saturating_sub(alignment.query_start)
+        .min(query_len);
+    alignment.identity * covered as f32 / query_len as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_for_result(job: &BackgroundJob) -> JobResult {
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        loop {
+            if let Some(result) = job.try_recv() {
+                return result;
+            }
+            if Instant::now() >= deadline {
+                panic!("job did not finish");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn pairwise_job_reports_the_dp_limit_instead_of_allocating() {
+        let job = BackgroundJob::start(JobRequest::Pairwise(PairwiseJob {
+            query: "A".repeat(3_000),
+            target: "A".repeat(3_000),
+            config: AlignmentConfig::default(),
+            query_doc_name: "large".to_owned(),
+            query_doc_tab: None,
+            query_offset: 0,
+        }));
+
+        match wait_for_result(&job) {
+            JobResult::Failed(message) => assert!(message.contains("límite")),
+            _ => panic!("expected a limit failure"),
+        }
+    }
+
+    #[test]
+    fn msa_job_reports_the_dp_cell_limit() {
+        let large = "A".repeat(3_000);
+        let inputs = vec![
+            MsaInput {
+                name: "a".to_owned(),
+                sequence: large.clone(),
+            },
+            MsaInput {
+                name: "b".to_owned(),
+                sequence: large,
+            },
+        ];
+
+        let job = BackgroundJob::start(JobRequest::Msa(MsaJob {
+            inputs,
+            config: AlignmentConfig::dna_global(),
+        }));
+
+        match wait_for_result(&job) {
+            JobResult::Msa(Err(message)) => assert!(message.contains("DP cells")),
+            _ => panic!("expected a cell-limit failure"),
+        }
+    }
+
+    #[test]
+    fn msa_job_rejects_too_many_sequences() {
+        let inputs = (0..=MAX_MSA_SEQUENCES)
+            .map(|index| MsaInput {
+                name: format!("seq{index}"),
+                sequence: "ACGT".to_owned(),
+            })
+            .collect();
+
+        let job = BackgroundJob::start(JobRequest::Msa(MsaJob {
+            inputs,
+            config: AlignmentConfig::dna_global(),
+        }));
+
+        match wait_for_result(&job) {
+            JobResult::Failed(message) => assert!(message.contains("límite")),
+            _ => panic!("expected a sequence-count limit failure"),
+        }
+    }
+}

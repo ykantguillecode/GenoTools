@@ -1,0 +1,328 @@
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::model::{Feature, Strand};
+
+const BUNDLED_LIBRARY: &str = include_str!("../../assets/features/common_features.json");
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeatureType {
+    Promoter,
+    Terminator,
+    RibosomeBindingSite,
+    OriginOfReplication,
+    AntibioticResistance,
+    SelectableMarker,
+    FusionTag,
+    SignalPeptide,
+    Enhancer,
+    Insulator,
+    Other(String),
+}
+
+impl FeatureType {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Promoter => "Promoter",
+            Self::Terminator => "Terminator",
+            Self::RibosomeBindingSite => "Ribosome binding site",
+            Self::OriginOfReplication => "Origin of replication",
+            Self::AntibioticResistance => "Antibiotic resistance",
+            Self::SelectableMarker => "Selectable marker",
+            Self::FusionTag => "Fusion tag",
+            Self::SignalPeptide => "Signal peptide",
+            Self::Enhancer => "Enhancer",
+            Self::Insulator => "Insulator",
+            Self::Other(value) => value,
+        }
+    }
+
+    pub fn genbank_kind(&self) -> &'static str {
+        match self {
+            Self::Promoter => "promoter",
+            Self::Terminator => "terminator",
+            Self::RibosomeBindingSite => "RBS",
+            Self::OriginOfReplication => "rep_origin",
+            Self::AntibioticResistance | Self::SelectableMarker | Self::FusionTag => "CDS",
+            Self::SignalPeptide => "sig_peptide",
+            Self::Enhancer | Self::Insulator => "regulatory",
+            Self::Other(_) => "misc_feature",
+        }
+    }
+
+    fn from_label(label: &str) -> Self {
+        match label {
+            "Promoter" => Self::Promoter,
+            "Terminator" => Self::Terminator,
+            "RibosomeBindingSite" | "Ribosome binding site" => Self::RibosomeBindingSite,
+            "OriginOfReplication" | "Origin of replication" => Self::OriginOfReplication,
+            "AntibioticResistance" | "Antibiotic resistance" => Self::AntibioticResistance,
+            "SelectableMarker" | "Selectable marker" => Self::SelectableMarker,
+            "FusionTag" | "Fusion tag" => Self::FusionTag,
+            "SignalPeptide" | "Signal peptide" => Self::SignalPeptide,
+            "Enhancer" => Self::Enhancer,
+            "Insulator" => Self::Insulator,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+impl Serialize for FeatureType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(match self {
+            Self::Promoter => "Promoter",
+            Self::Terminator => "Terminator",
+            Self::RibosomeBindingSite => "RibosomeBindingSite",
+            Self::OriginOfReplication => "OriginOfReplication",
+            Self::AntibioticResistance => "AntibioticResistance",
+            Self::SelectableMarker => "SelectableMarker",
+            Self::FusionTag => "FusionTag",
+            Self::SignalPeptide => "SignalPeptide",
+            Self::Enhancer => "Enhancer",
+            Self::Insulator => "Insulator",
+            Self::Other(value) => value,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for FeatureType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let label = String::deserialize(deserializer)?;
+        Ok(Self::from_label(&label))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureLibraryEntry {
+    pub name: String,
+
+    #[serde(rename = "type")]
+    pub feature_type: FeatureType,
+
+    pub sequence: String,
+
+    #[serde(default)]
+    pub description: String,
+
+    #[serde(default)]
+    pub source: String,
+
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl FeatureLibraryEntry {
+    pub fn normalized_sequence(&self) -> String {
+        normalize_sequence(&self.sequence)
+    }
+
+    pub fn annotation(&self, ranges: Vec<Range<usize>>, strand: Strand) -> Feature {
+        let mut qualifiers = vec![("label".to_owned(), self.name.clone())];
+
+        if !self.description.trim().is_empty() {
+            qualifiers.push(("note".to_owned(), self.description.clone()));
+        }
+
+        if !self.source.trim().is_empty() {
+            qualifiers.push(("source".to_owned(), self.source.clone()));
+        }
+
+        Feature {
+            name: self.name.clone(),
+            kind: self.feature_type.genbank_kind().to_owned(),
+            strand,
+            ranges,
+            qualifiers,
+        }
+    }
+}
+
+pub struct FeatureLibrary {
+    entries: Vec<FeatureLibraryEntry>,
+    warnings: Vec<String>,
+}
+
+impl FeatureLibrary {
+    pub fn load() -> Self {
+        let mut library = Self {
+            entries: Vec::new(),
+            warnings: Vec::new(),
+        };
+
+        match serde_json::from_str::<Vec<FeatureLibraryEntry>>(BUNDLED_LIBRARY) {
+            Ok(entries) => library.entries.extend(entries),
+            Err(error) => library
+                .warnings
+                .push(format!("No se pudo leer la biblioteca incluida: {error}")),
+        }
+
+        if let Some(directory) = dirs::config_dir().map(|path| path.join("gene-rs/features")) {
+            library.load_directory(&directory);
+        }
+
+        let mut seen = HashSet::new();
+        library.entries.retain_mut(|entry| {
+            entry.sequence = entry.normalized_sequence();
+            entry.name = entry.name.trim().to_owned();
+            entry.description = entry.description.trim().to_owned();
+            entry.source = entry.source.trim().to_owned();
+            entry.tags = entry
+                .tags
+                .iter()
+                .map(|tag| tag.trim().to_owned())
+                .filter(|tag| !tag.is_empty())
+                .collect();
+
+            if entry.name.is_empty() || entry.sequence.is_empty() {
+                return false;
+            }
+
+            seen.insert((entry.name.clone(), entry.sequence.clone()))
+        });
+
+        library.entries.sort_by(|left, right| {
+            left.feature_type
+                .label()
+                .cmp(right.feature_type.label())
+                .then_with(|| left.name.cmp(&right.name))
+        });
+
+        library
+    }
+
+    fn load_directory(&mut self, directory: &Path) {
+        let Ok(read_dir) = std::fs::read_dir(directory) else {
+            return;
+        };
+
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+
+            match std::fs::read_to_string(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| {
+                    serde_json::from_str::<Vec<FeatureLibraryEntry>>(&text)
+                        .map_err(|error| error.to_string())
+                }) {
+                Ok(entries) => self.entries.extend(entries),
+                Err(error) => self
+                    .warnings
+                    .push(format!("No se pudo leer {}: {error}", path.display())),
+            }
+        }
+    }
+
+    pub fn shared() -> &'static Self {
+        static LIBRARY: OnceLock<FeatureLibrary> = OnceLock::new();
+        LIBRARY.get_or_init(Self::load)
+    }
+
+    pub fn entries(&self) -> &[FeatureLibraryEntry] {
+        &self.entries
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    pub fn types(&self) -> Vec<String> {
+        let mut types: Vec<String> = self
+            .entries
+            .iter()
+            .map(|entry| entry.feature_type.label().to_owned())
+            .collect();
+
+        types.sort();
+        types.dedup();
+        types
+    }
+
+    pub fn tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = self
+            .entries
+            .iter()
+            .flat_map(|entry| entry.tags.iter().cloned())
+            .collect();
+
+        tags.sort();
+        tags.dedup();
+        tags
+    }
+}
+
+fn normalize_sequence(sequence: &str) -> String {
+    sequence
+        .chars()
+        .filter(|base| base.is_ascii_alphabetic())
+        .map(|base| base.to_ascii_uppercase())
+        .map(|base| if base == 'U' { 'T' } else { base })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_library_parses_and_has_core_features() {
+        let library = FeatureLibrary::load();
+
+        assert!(
+            !library.entries().is_empty(),
+            "la biblioteca no puede estar vacía"
+        );
+        assert!(
+            library
+                .entries()
+                .iter()
+                .any(|entry| entry.name == "T7 promoter")
+        );
+        assert!(
+            library
+                .entries()
+                .iter()
+                .all(|entry| !entry.sequence.is_empty())
+        );
+    }
+
+    #[test]
+    fn feature_type_accepts_json_names_and_unknown_values() {
+        let promoter: FeatureType = serde_json::from_str("\"Promoter\"").unwrap();
+        let other: FeatureType = serde_json::from_str("\"CRISPR guide\"").unwrap();
+
+        assert_eq!(promoter, FeatureType::Promoter);
+        assert_eq!(other, FeatureType::Other("CRISPR guide".to_owned()));
+    }
+
+    #[test]
+    fn library_entry_builds_annotation() {
+        let entry = FeatureLibraryEntry {
+            name: "T7 promoter".to_owned(),
+            feature_type: FeatureType::Promoter,
+            sequence: "taatacgactcactataggg".to_owned(),
+            description: "T7 RNA polymerase promoter".to_owned(),
+            source: "common".to_owned(),
+            tags: vec!["T7".to_owned()],
+        };
+
+        let feature = entry.annotation(crate::model::single_range(5..25), Strand::Forward);
+
+        assert_eq!(feature.kind, "promoter");
+        assert_eq!(feature.qualifier("label"), Some("T7 promoter"));
+        assert_eq!(entry.normalized_sequence(), "TAATACGACTCACTATAGGG");
+    }
+}

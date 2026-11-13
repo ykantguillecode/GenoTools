@@ -102,10 +102,10 @@ impl SessionManifest {
             }
         }
 
-        if let Some(active) = self.active_document {
-            if active >= self.documents.len() {
-                return Err(format!("El documento activo {} no existe.", active,));
-            }
+        if let Some(active) = self.active_document
+            && active >= self.documents.len()
+        {
+            return Err(format!("El documento activo {} no existe.", active,));
         }
 
         Ok(())

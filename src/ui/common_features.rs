@@ -1,0 +1,484 @@
+//! Panel, navegador y estado de la biblioteca de features comunes.
+
+use std::ops::Range;
+
+use eframe::egui::{self, Color32, RichText};
+
+use crate::features::{FeatureLibrary, FeatureLibraryEntry, FeatureMatch, FeatureType};
+use crate::model::{SeqKind, Sequence};
+use crate::ui::seqview::{DocumentDerived, SeqViewState};
+
+#[derive(Clone, Debug)]
+pub(crate) enum ScanScope {
+    Document,
+    Range(Range<usize>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BrowserAdd {
+    pub entry: usize,
+    pub ranges: Vec<Range<usize>>,
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AddPlacement {
+    pub range: Range<usize>,
+    pub warning: Option<String>,
+}
+
+/// Calcula un rango que tenga exactamente la longitud de la entrada.
+///
+/// Si la selección o el cursor no permiten colocar la entrada completa,
+/// se ajusta el rango y se devuelve un aviso para que la interfaz no
+/// recorte la feature en silencio.
+pub(crate) fn placement_for_add(
+    sequence_len: usize,
+    selection: Option<(usize, usize)>,
+    caret: usize,
+    entry_len: usize,
+) -> Result<AddPlacement, String> {
+    if entry_len == 0 {
+        return Err("La entrada de la biblioteca no tiene secuencia.".to_owned());
+    }
+
+    if sequence_len == 0 {
+        return Err("La secuencia del documento está vacía.".to_owned());
+    }
+
+    if entry_len > sequence_len {
+        return Err(format!(
+            "La entrada mide {entry_len} pb, pero la secuencia solo tiene {sequence_len} pb."
+        ));
+    }
+
+    let (start, warning) = match selection {
+        Some((lo, hi)) if hi > lo => {
+            let selected_len = hi.saturating_sub(lo);
+            let start = lo.min(sequence_len - entry_len);
+
+            if selected_len == entry_len {
+                (start, None)
+            } else {
+                (
+                    start,
+                    Some(format!(
+                        "La selección medía {selected_len} pb y la entrada mide {entry_len} pb; se anotó la entrada completa en {}..{}.",
+                        start + 1,
+                        start + entry_len
+                    )),
+                )
+            }
+        }
+        _ => {
+            let caret = caret.min(sequence_len);
+
+            if caret.saturating_add(entry_len) <= sequence_len {
+                (caret, None)
+            } else {
+                let start = sequence_len - entry_len;
+                (
+                    start,
+                    Some(format!(
+                        "No había {entry_len} pb desde el cursor; se anotó la entrada completa en {}..{}.",
+                        start + 1,
+                        start + entry_len
+                    )),
+                )
+            }
+        }
+    };
+
+    Ok(AddPlacement {
+        range: start..start + entry_len,
+        warning,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct CommonFeaturesUi {
+    pub panel_open: bool,
+    pub show_on_map: bool,
+    pub browser_open: bool,
+    pub browser_query: String,
+    pub browser_type: Option<String>,
+    pub browser_tag: Option<String>,
+    pub browser_selected: usize,
+    pub browser_notice: Option<String>,
+    pub pending_scan: Option<ScanScope>,
+    pub pending_annotate: Option<FeatureMatch>,
+    pub pending_add: Option<BrowserAdd>,
+    pub message: Option<String>,
+}
+
+impl CommonFeaturesUi {
+    pub(crate) fn request_scan(&mut self, scope: ScanScope) {
+        self.panel_open = true;
+        self.pending_scan = Some(scope);
+    }
+
+    pub(crate) fn take_scan(&mut self) -> Option<ScanScope> {
+        self.pending_scan.take()
+    }
+
+    pub(crate) fn take_annotate(&mut self) -> Option<FeatureMatch> {
+        self.pending_annotate.take()
+    }
+
+    pub(crate) fn take_add(&mut self) -> Option<BrowserAdd> {
+        self.pending_add.take()
+    }
+}
+
+pub(crate) fn match_color(feature_type: &FeatureType) -> Color32 {
+    match feature_type {
+        FeatureType::Promoter => Color32::from_rgb(238, 153, 64),
+        FeatureType::Terminator => Color32::from_rgb(220, 92, 92),
+        FeatureType::RibosomeBindingSite => Color32::from_rgb(98, 190, 120),
+        FeatureType::OriginOfReplication => Color32::from_rgb(92, 151, 232),
+        FeatureType::AntibioticResistance | FeatureType::SelectableMarker => {
+            Color32::from_rgb(174, 116, 220)
+        }
+        FeatureType::FusionTag => Color32::from_rgb(80, 195, 200),
+        FeatureType::SignalPeptide => Color32::from_rgb(225, 190, 80),
+        FeatureType::Enhancer | FeatureType::Insulator => Color32::from_rgb(190, 125, 160),
+        FeatureType::Other(_) => Color32::from_rgb(150, 150, 160),
+    }
+}
+
+pub(crate) fn panel(ui: &mut egui::Ui, view: &mut SeqViewState, derived: &DocumentDerived) {
+    let common = &mut view.feature_ui.common;
+    if !common.panel_open {
+        return;
+    }
+
+    let mut open = common.panel_open;
+    let mut scan = None;
+    let mut annotate = None;
+
+    egui::Panel::bottom("common_features_panel")
+        .resizable(true)
+        .show_separator_line(true)
+        .show_collapsible(ui, &mut open, |ui| {
+            ui.set_min_width(480.0);
+
+            ui.horizontal(|ui| {
+                ui.strong(format!(
+                    "Common features ({})",
+                    derived.common_feature_matches.len()
+                ));
+                ui.checkbox(&mut common.show_on_map, "Show on map");
+
+                if ui.button("Scan document").clicked() {
+                    scan = Some(ScanScope::Document);
+                }
+
+                if ui.button("Library…").clicked() {
+                    common.browser_open = true;
+                }
+            });
+
+            if let Some(message) = &common.message {
+                ui.weak(message);
+            }
+
+            ui.separator();
+
+            if derived.common_feature_matches.is_empty() {
+                ui.weak("No hay resultados. Escanea la secuencia para buscar features conocidas.");
+                return;
+            }
+
+            egui::ScrollArea::vertical()
+                .id_salt("common_features_results")
+                .max_height(180.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("common_features_results_grid")
+                        .num_columns(6)
+                        .spacing([12.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Name").weak());
+                            ui.label(RichText::new("Type").weak());
+                            ui.label(RichText::new("Position").weak());
+                            ui.label(RichText::new("Identity").weak());
+                            ui.label(RichText::new("Strand").weak());
+                            ui.label("");
+                            ui.end_row();
+
+                            for (index, hit) in derived.common_feature_matches.iter().enumerate() {
+                                let position = hit
+                                    .ranges
+                                    .first()
+                                    .map(|range| format!("{}..{}", range.start + 1, range.end))
+                                    .unwrap_or_else(|| "?".to_owned());
+
+                                ui.label(&hit.entry.name);
+                                ui.label(hit.entry.feature_type.label());
+                                ui.label(position);
+                                ui.label(format!("{:.1} %", hit.identity));
+                                ui.label(hit.strand.symbol());
+
+                                if ui.small_button("Annotate").clicked() {
+                                    annotate = Some(derived.common_feature_matches[index].clone());
+                                }
+
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+
+    common.panel_open = open;
+
+    if let Some(scope) = scan {
+        common.request_scan(scope);
+    }
+
+    if let Some(hit) = annotate {
+        common.pending_annotate = Some(hit);
+    }
+}
+
+pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqViewState) {
+    if !view.feature_ui.common.browser_open {
+        return;
+    }
+
+    let library = FeatureLibrary::shared();
+    let selection = view.selection();
+    let caret = view.caret.unwrap_or(0);
+    let common = &mut view.feature_ui.common;
+    let mut open = common.browser_open;
+    let mut selected = common.browser_selected;
+    let mut add = None;
+    let mut notice = common.browser_notice.take();
+
+    egui::Window::new("Feature Library")
+        .id(egui::Id::unique("common_features_library"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(760.0)
+        .default_height(560.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Search");
+                ui.add(
+                    egui::TextEdit::singleline(&mut common.browser_query)
+                        .hint_text("name, description, tag or organism")
+                        .desired_width(280.0),
+                );
+
+                egui::ComboBox::from_id_salt("common_features_type_filter")
+                    .selected_text(common.browser_type.as_deref().unwrap_or("All types"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut common.browser_type, None, "All types");
+                        for kind in library.types() {
+                            ui.selectable_value(&mut common.browser_type, Some(kind.clone()), kind);
+                        }
+                    });
+
+                egui::ComboBox::from_id_salt("common_features_tag_filter")
+                    .selected_text(common.browser_tag.as_deref().unwrap_or("All tags"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut common.browser_tag, None, "All tags");
+                        for tag in library.tags() {
+                            ui.selectable_value(&mut common.browser_tag, Some(tag.clone()), tag);
+                        }
+                    });
+            });
+
+            if let Some(notice) = &notice {
+                ui.colored_label(ui.visuals().warn_fg_color, notice);
+            }
+
+            let query = common.browser_query.trim().to_lowercase();
+            let filtered: Vec<usize> = library
+                .entries()
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    (query.is_empty()
+                        || entry.name.to_lowercase().contains(&query)
+                        || entry.description.to_lowercase().contains(&query)
+                        || entry.source.to_lowercase().contains(&query)
+                        || entry
+                            .tags
+                            .iter()
+                            .any(|tag| tag.to_lowercase().contains(&query)))
+                        && common
+                            .browser_type
+                            .as_ref()
+                            .is_none_or(|kind| entry.feature_type.label() == kind)
+                        && common
+                            .browser_tag
+                            .as_ref()
+                            .is_none_or(|tag| entry.tags.iter().any(|value| value == tag))
+                })
+                .map(|(index, _)| index)
+                .collect();
+
+            if !filtered.contains(&selected) {
+                selected = filtered.first().copied().unwrap_or(0);
+            }
+
+            ui.separator();
+
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.strong("Library");
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("common_features_library_list")
+                        .max_height(360.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let mut current_type = String::new();
+
+                            for index in &filtered {
+                                let entry = &library.entries()[*index];
+                                let kind = entry.feature_type.label();
+
+                                if kind != current_type {
+                                    current_type = kind.to_owned();
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(kind).strong());
+                                }
+
+                                if ui
+                                    .selectable_label(selected == *index, &entry.name)
+                                    .clicked()
+                                {
+                                    selected = *index;
+                                }
+                            }
+                        });
+                });
+
+                ui.separator();
+
+                ui.vertical(|ui| {
+                    ui.set_min_width(360.0);
+
+                    if !filtered.contains(&selected) {
+                        ui.weak("No feature selected.");
+                        return;
+                    }
+
+                    let Some(entry) = library.entries().get(selected) else {
+                        ui.weak("No feature selected.");
+                        return;
+                    };
+
+                    ui.heading(&entry.name);
+                    ui.weak(format!(
+                        "{} · {} · {} bp",
+                        entry.feature_type.label(),
+                        entry.source,
+                        entry.sequence.len()
+                    ));
+                    ui.label(&entry.description);
+
+                    if !entry.tags.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for tag in &entry.tags {
+                                ui.label(RichText::new(format!("#{tag}")).weak());
+                            }
+                        });
+                    }
+
+                    let preview = if entry.sequence.len() > 180 {
+                        format!("{}…", &entry.sequence[..180])
+                    } else {
+                        entry.sequence.clone()
+                    };
+
+                    ui.add(egui::Label::new(RichText::new(preview).monospace()).wrap());
+
+                    let can_add = sequence.kind != SeqKind::Protein && !sequence.is_empty();
+                    if ui
+                        .add_enabled(can_add, egui::Button::new("Add to Document"))
+                        .on_hover_text("Añade la feature en el cursor o en la selección actual")
+                        .clicked()
+                    {
+                        match placement_for_add(
+                            sequence.len(),
+                            selection,
+                            caret,
+                            entry.sequence.len(),
+                        ) {
+                            Ok(placement) => {
+                                add = Some(BrowserAdd {
+                                    entry: selected,
+                                    ranges: vec![placement.range],
+                                    warning: placement.warning,
+                                });
+                                notice = None;
+                            }
+                            Err(error) => notice = Some(error),
+                        }
+                    }
+                });
+            });
+        });
+
+    common.browser_selected = selected;
+    common.browser_notice = notice;
+    common.browser_open = open && add.is_none();
+
+    if let Some(add) = add {
+        common.pending_add = Some(add);
+    }
+}
+
+pub(crate) fn entry_for_add<'a>(
+    library: &'a FeatureLibrary,
+    add: &BrowserAdd,
+) -> Option<&'a FeatureLibraryEntry> {
+    library.entries().get(add.entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_uses_exact_selection() {
+        let placement = placement_for_add(100, Some((10, 30)), 0, 20).unwrap();
+
+        assert_eq!(placement.range, 10..30);
+        assert!(placement.warning.is_none());
+    }
+
+    #[test]
+    fn placement_adjusts_selection_with_warning() {
+        let placement = placement_for_add(100, Some((10, 40)), 0, 20).unwrap();
+
+        assert_eq!(placement.range, 10..30);
+        assert!(placement.warning.is_some());
+    }
+
+    #[test]
+    fn placement_expands_short_selection_with_warning() {
+        let placement = placement_for_add(100, Some((10, 15)), 0, 20).unwrap();
+
+        assert_eq!(placement.range, 10..30);
+        assert!(placement.warning.is_some());
+    }
+
+    #[test]
+    fn placement_keeps_cursor_entry_inside_sequence() {
+        let placement = placement_for_add(30, None, 25, 10).unwrap();
+
+        assert_eq!(placement.range, 20..30);
+        assert!(placement.warning.is_some());
+    }
+
+    #[test]
+    fn placement_rejects_entry_longer_than_sequence() {
+        let error = placement_for_add(5, None, 0, 6).unwrap_err();
+
+        assert!(error.contains("6 pb"));
+    }
+}

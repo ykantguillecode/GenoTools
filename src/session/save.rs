@@ -84,6 +84,23 @@ pub fn save_session(
     documents: &[&Document],
     active_document: Option<usize>,
 ) -> Result<(), SessionSaveError> {
+    let snapshots: Vec<StoredDocument> = documents
+        .iter()
+        .map(|document| StoredDocument::from_document(document))
+        .collect();
+
+    save_session_snapshots(path, &snapshots, active_document)
+}
+
+/// Guarda una sesión a partir de snapshots ya preparados.
+///
+/// El autoguardado construye los snapshots en el frame y deja aquí la
+/// serialización y la escritura, que son la parte lenta.
+pub fn save_session_snapshots(
+    path: impl Into<PathBuf>,
+    documents: &[StoredDocument],
+    active_document: Option<usize>,
+) -> Result<(), SessionSaveError> {
     let path = path.into();
 
     if documents.is_empty() {
@@ -93,13 +110,13 @@ pub fn save_session(
         });
     }
 
-    if let Some(active) = active_document {
-        if active >= documents.len() {
-            return Err(SessionSaveError::InvalidSession {
-                path: Some(path),
-                message: format!("El documento activo {active} no existe.",),
-            });
-        }
+    if let Some(active) = active_document
+        && active >= documents.len()
+    {
+        return Err(SessionSaveError::InvalidSession {
+            path: Some(path),
+            message: format!("El documento activo {active} no existe.",),
+        });
     }
 
     let temporary = temporary_path(&path)?;
@@ -143,16 +160,16 @@ impl SessionSaveError {
 
 fn write_session(
     temporary: &Path,
-    documents: &[&Document],
+    documents: &[StoredDocument],
     active_document: Option<usize>,
 ) -> Result<(), SessionSaveError> {
-    if let Some(parent) = temporary.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|source| SessionSaveError::Io {
-                path: temporary.to_path_buf(),
-                source,
-            })?;
-        }
+    if let Some(parent) = temporary.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|source| SessionSaveError::Io {
+            path: temporary.to_path_buf(),
+            source,
+        })?;
     }
 
     let file = File::create(temporary).map_err(|source| SessionSaveError::Io {
@@ -203,9 +220,7 @@ fn write_session(
     for (index, document) in documents.iter().enumerate() {
         let entry = SessionManifest::document_entry(index);
 
-        let stored = StoredDocument::from_document(document);
-
-        let json = stored
+        let json = document
             .to_json()
             .map_err(|source| SessionSaveError::Serialization {
                 path: temporary.to_path_buf(),

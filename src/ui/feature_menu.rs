@@ -1,6 +1,8 @@
 //! Menú contextual y propiedades.
 //! Compartido por Sequence y Map.
 
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -10,6 +12,9 @@ use crate::blast::{self, BlastJob, BlastKind};
 use crate::genetic_code::CODES;
 use crate::model::primer::Primer;
 use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand};
+use crate::ui::common_features::{CommonFeaturesUi, ScanScope};
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::feature_editor::{EditorOutcome, FeatureEdit, FeatureEditor};
 use crate::ui::seqview::{SeqViewState, complement, protein_kda, translation_of};
 
 const COPY_WITH_ENDS: bool = false;
@@ -18,9 +23,87 @@ const COPY_WITH_ENDS: bool = false;
 pub struct FeatureUi {
     menu: Option<MenuTarget>,
     props: Option<Feature>,
+    props_tab: PropsTab,
+    alignments: Option<FeatureAlignments>,
+    alignments_request: Option<Feature>,
+    alignments_computing: bool,
+    alignments_message: Option<String>,
+    blast_history: Vec<BlastSummary>,
+    pending: Option<FeatureRequest>,
     blast: Option<BlastJob>,
     blast_msg: Option<String>,
     last_blast: Option<Instant>,
+    drag: Option<FeatureDrag>,
+    pending_move: Option<FeatureMove>,
+    props_index: Option<usize>,
+    editor: Option<FeatureEditor>,
+    pending_edit: Option<FeatureEdit>,
+    pub(crate) common: CommonFeaturesUi,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PropsTab {
+    #[default]
+    Details,
+    Alignments,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FeatureAlignmentHit {
+    name: String,
+    start: usize,
+    end: usize,
+    identity: f32,
+    coverage: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FeatureAlignments {
+    self_hits: Vec<FeatureAlignmentHit>,
+    cross_hits: Vec<FeatureAlignmentHit>,
+}
+
+#[derive(Clone, Debug)]
+struct BlastSummary {
+    name: String,
+    program: &'static str,
+    rid: String,
+    query_len: usize,
+    submitted: Instant,
+}
+
+#[derive(Clone, Debug)]
+struct FeatureDrag {
+    index: usize,
+    start_base: usize,
+    ranges: Vec<Range<usize>>,
+    current: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FeatureMove {
+    pub index: usize,
+    pub ranges: Vec<Range<usize>>,
+}
+
+/// Acción de una feature que necesita coordinarse con la aplicación.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeatureRequest {
+    Align {
+        name: String,
+        sequence: String,
+        kind: SeqKind,
+    },
+    FindSimilar {
+        name: String,
+        sequence: String,
+        kind: SeqKind,
+    },
+    Extract {
+        name: String,
+        sequence: String,
+        kind: SeqKind,
+    },
 }
 
 struct MenuTarget {
@@ -38,6 +121,175 @@ impl FeatureUi {
             fresh: true,
         });
     }
+
+    pub(crate) fn take_request(&mut self) -> Option<FeatureRequest> {
+        self.pending.take()
+    }
+
+    pub(crate) fn open_properties(&mut self, feature: &Feature) {
+        self.open_properties_at(None, feature);
+    }
+
+    pub(crate) fn open_properties_at(&mut self, index: Option<usize>, feature: &Feature) {
+        self.props = Some(feature.clone());
+        self.props_index = index;
+        self.props_tab = PropsTab::Details;
+        self.alignments = None;
+        self.alignments_request = None;
+        self.alignments_computing = false;
+        self.alignments_message = None;
+    }
+
+    pub(crate) fn start_editor(&mut self, index: usize, feature: &Feature) {
+        self.editor = Some(FeatureEditor::new(Some(index), feature));
+    }
+
+    pub(crate) fn take_feature_edit(&mut self) -> Option<FeatureEdit> {
+        self.pending_edit.take()
+    }
+
+    pub(crate) fn properties_index(&self) -> Option<usize> {
+        self.props_index
+    }
+
+    pub(crate) fn set_properties(&mut self, index: Option<usize>, feature: &Feature) {
+        self.props = Some(feature.clone());
+        self.props_index = index;
+        self.alignments = None;
+        self.alignments_request = None;
+        self.alignments_computing = false;
+        self.alignments_message = None;
+    }
+
+    pub(crate) fn take_alignments_request(&mut self) -> Option<Feature> {
+        self.alignments_request.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_alignments_for_test(&mut self, feature: &Feature) {
+        self.alignments_request = Some(feature.clone());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_alignments_for_test(&self) -> bool {
+        self.alignments.is_some()
+    }
+
+    pub(crate) fn begin_alignments(&mut self, feature: &Feature) {
+        if self.props.as_ref() == Some(feature) {
+            self.alignments = None;
+            self.alignments_computing = true;
+            self.alignments_message = None;
+        }
+    }
+
+    pub(crate) fn finish_alignments(&mut self, feature: &Feature, alignments: FeatureAlignments) {
+        if self.props.as_ref() == Some(feature) {
+            self.alignments = Some(alignments);
+            self.alignments_computing = false;
+            self.alignments_message = None;
+        }
+    }
+
+    pub(crate) fn fail_alignments(&mut self, feature: &Feature, message: String) {
+        if self.props.as_ref() == Some(feature) {
+            self.alignments_computing = false;
+            self.alignments_message = Some(message);
+        }
+    }
+
+    /// Detiene el indicador tras cancelar o fallar un trabajo. El mensaje
+    /// evita que el panel vuelva a lanzar el cálculo automáticamente.
+    pub(crate) fn invalidate_alignments(&mut self) {
+        self.alignments = None;
+        self.alignments_request = None;
+        self.alignments_computing = false;
+        self.alignments_message = None;
+    }
+
+    pub(crate) fn cancel_alignments(&mut self) {
+        if self.alignments_computing {
+            self.alignments_computing = false;
+            self.alignments_request = None;
+            self.alignments_message =
+                Some("Cálculo cancelado. Pulsa Refresh para reintentar.".to_owned());
+        }
+    }
+
+    pub(crate) fn begin_feature_drag(
+        &mut self,
+        index: usize,
+        ranges: Vec<Range<usize>>,
+        base: usize,
+    ) {
+        self.drag = Some(FeatureDrag {
+            index,
+            start_base: base,
+            current: ranges.clone(),
+            ranges,
+        });
+        self.pending_move = None;
+    }
+
+    pub(crate) fn drag_feature_to(&mut self, base: usize, len: usize) -> bool {
+        let Some(drag) = self.drag.as_ref() else {
+            return false;
+        };
+
+        let min_start = drag
+            .ranges
+            .iter()
+            .map(|range| range.start)
+            .min()
+            .unwrap_or(0);
+        let max_end = drag.ranges.iter().map(|range| range.end).max().unwrap_or(0);
+        let delta = base as isize - drag.start_base as isize;
+        let min_delta = -(min_start as isize);
+        let max_delta = len as isize - max_end as isize;
+        let delta = delta.clamp(min_delta.min(max_delta), max_delta);
+
+        let ranges = drag
+            .ranges
+            .iter()
+            .map(|range| {
+                let start = (range.start as isize + delta) as usize;
+                let end = (range.end as isize + delta) as usize;
+                start..end
+            })
+            .collect();
+
+        if let Some(drag) = self.drag.as_mut() {
+            drag.current = ranges;
+        }
+        true
+    }
+
+    pub(crate) fn end_feature_drag(&mut self) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+
+        if drag.ranges != drag.current {
+            self.pending_move = Some(FeatureMove {
+                index: drag.index,
+                ranges: drag.current,
+            });
+        }
+    }
+
+    pub(crate) fn is_dragging_feature(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(crate) fn take_feature_move(&mut self) -> Option<FeatureMove> {
+        self.pending_move.take()
+    }
+
+    pub(crate) fn drag_preview(&self) -> Option<(usize, &[Range<usize>])> {
+        self.drag
+            .as_ref()
+            .map(|drag| (drag.index, drag.current.as_slice()))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -46,12 +298,21 @@ enum Action {
     CopyComplement,
     CopyReverseComplement,
     CopyAminoAcids,
+    CopyAnnotation,
 
     Select,
     Properties,
 
+    AlignFeature,
+    FindSimilar,
+    ExtractFeature,
+
     BlastDna,
     BlastProtein,
+
+    ScanCommonFeature,
+    ScanCommonDocument,
+    OpenFeatureLibrary,
 
     AddPrimerForward,
     AddPrimerReverse,
@@ -61,9 +322,26 @@ enum Action {
 pub fn show(ctx: &egui::Context, data: &DocumentData, display: &Sequence, view: &mut SeqViewState) {
     menu(ctx, data, display, view);
 
-    properties(ctx, display, view);
+    properties(ctx, display, &data.sequence, view);
+
+    editor(ctx, &data.sequence, view);
 
     blast_status(ctx, view);
+}
+
+fn editor(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqViewState) {
+    let Some(editor) = view.feature_ui.editor.as_mut() else {
+        return;
+    };
+
+    match editor.show(ctx, sequence.len()) {
+        EditorOutcome::None => {}
+        EditorOutcome::Cancel => view.feature_ui.editor = None,
+        EditorOutcome::Save(edit) => {
+            view.feature_ui.editor = None;
+            view.feature_ui.pending_edit = Some(*edit);
+        }
+    }
 }
 
 // ---------- Menú ----------
@@ -87,6 +365,8 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
 
     let can_design = design_target(&data.sequence, &feature).is_some();
 
+    let can_use_feature = feature_sequence(sequence, &feature).is_some();
+
     let _amino_acid_label = if is_selection {
         "Copy translation (frame +1)"
     } else {
@@ -108,7 +388,12 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     .iter()
                     .map(|range| range.end - range.start)
                     .sum();
-                ui.weak(format!("{} · {} · {} bp", feature.kind, feature.strand.symbol(), length));
+                ui.weak(format!(
+                    "{} · {} · {} bp",
+                    feature.kind,
+                    feature.strand.symbol(),
+                    length
+                ));
 
                 ui.separator();
 
@@ -136,12 +421,39 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     "Copy amino acids",
                     Action::CopyAminoAcids,
                 );
+                item(
+                    ui,
+                    true,
+                    "Copy as Feature Annotation",
+                    Action::CopyAnnotation,
+                );
 
                 ui.separator();
 
                 // Navigation - always available
                 item(ui, true, "Select region", Action::Select);
                 item(ui, true, "Properties…", Action::Properties);
+
+                ui.separator();
+
+                item(
+                    ui,
+                    can_use_feature,
+                    "Align with Another Sequence…",
+                    Action::AlignFeature,
+                );
+                item(
+                    ui,
+                    can_use_feature,
+                    "Find Similar in Document",
+                    Action::FindSimilar,
+                );
+                item(
+                    ui,
+                    can_use_feature,
+                    "Extract as New Document",
+                    Action::ExtractFeature,
+                );
 
                 ui.separator();
 
@@ -153,6 +465,22 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     "BLAST protein (blastp)",
                     Action::BlastProtein,
                 );
+
+                ui.separator();
+
+                item(
+                    ui,
+                    is_dna,
+                    "Find Common Features Here",
+                    Action::ScanCommonFeature,
+                );
+                item(
+                    ui,
+                    is_dna,
+                    "Scan Document for Common Features",
+                    Action::ScanCommonDocument,
+                );
+                item(ui, true, "Feature Library…", Action::OpenFeatureLibrary);
 
                 // Primer design - for DNA sequences (both features and selections)
                 if is_dna {
@@ -229,6 +557,10 @@ fn perform(
             }
         }
 
+        Action::CopyAnnotation => {
+            ctx.copy_text(crate::export::feature_annotation(feature));
+        }
+
         Action::Select => {
             view.anchor = Some(feature.start());
 
@@ -240,11 +572,60 @@ fn perform(
         }
 
         Action::Properties => {
-            view.feature_ui.props = Some(feature.clone());
+            let index = sequence
+                .features
+                .iter()
+                .position(|candidate| candidate == feature);
+            view.feature_ui.open_properties_at(index, feature);
+        }
+
+        Action::AlignFeature | Action::FindSimilar | Action::ExtractFeature => {
+            let Some(feature_seq) = feature_sequence(sequence, feature) else {
+                return;
+            };
+
+            let sequence_kind = sequence.kind;
+
+            let request = match action {
+                Action::AlignFeature => FeatureRequest::Align {
+                    name: feature.name.clone(),
+                    sequence: feature_seq,
+                    kind: sequence_kind,
+                },
+                Action::FindSimilar => FeatureRequest::FindSimilar {
+                    name: feature.name.clone(),
+                    sequence: feature_seq,
+                    kind: sequence_kind,
+                },
+                _ => FeatureRequest::Extract {
+                    name: feature.name.clone(),
+                    sequence: feature_seq,
+                    kind: sequence_kind,
+                },
+            };
+
+            view.feature_ui.pending = Some(request);
         }
 
         Action::BlastDna | Action::BlastProtein => {
             start_blast(action, feature, sequence, view);
+        }
+
+        Action::ScanCommonFeature => {
+            view.feature_ui
+                .common
+                .request_scan(ScanScope::Range(feature.start()..feature.end()));
+            view.tab = DocTab::Map;
+        }
+
+        Action::ScanCommonDocument => {
+            view.feature_ui.common.request_scan(ScanScope::Document);
+            view.tab = DocTab::Map;
+        }
+
+        Action::OpenFeatureLibrary => {
+            view.feature_ui.common.browser_open = true;
+            view.tab = DocTab::Map;
         }
 
         Action::AddPrimerForward => {
@@ -266,7 +647,7 @@ fn perform(
 // ---------- Primers ----------
 
 fn design_target(sequence: &Sequence, feature: &Feature) -> Option<std::ops::Range<usize>> {
-    if sequence.kind != SeqKind::Dna || feature.kind != "selection" || feature.ranges.len() != 1 {
+    if sequence.kind != SeqKind::Dna || feature.ranges.len() != 1 {
         return None;
     }
 
@@ -284,15 +665,11 @@ fn design_target(sequence: &Sequence, feature: &Feature) -> Option<std::ops::Ran
 fn add_primer(view: &mut SeqViewState, data: &DocumentData, feature: &Feature, forward: bool) {
     let sequence = &data.sequence;
 
-    if sequence.kind != SeqKind::Dna || feature.kind != "selection" {
+    if sequence.kind != SeqKind::Dna {
         return;
     }
 
-    let Some(range) = feature.ranges.first() else {
-        return;
-    };
-
-    let Some(selected) = sequence.residues.get(range.clone()) else {
+    let Some(selected) = feature_sequence(sequence, feature) else {
         return;
     };
 
@@ -339,6 +716,32 @@ fn top_strand(sequence: &Sequence, feature: &Feature) -> String {
         .collect()
 }
 
+/// Devuelve la secuencia de una feature en su orientación de lectura.
+pub fn feature_sequence(sequence: &Sequence, feature: &Feature) -> Option<String> {
+    if feature.ranges.is_empty() {
+        return None;
+    }
+
+    let mut residues = String::new();
+    for range in &feature.ranges {
+        if range.start >= range.end || range.end > sequence.len() {
+            return None;
+        }
+        residues.push_str(sequence.residues.get(range.clone())?);
+    }
+
+    if residues.is_empty() {
+        return None;
+    }
+
+    if sequence.kind != SeqKind::Protein && feature.strand == Strand::Reverse {
+        residues =
+            crate::analysis::iupac::reverse_complement(&residues, sequence.kind == SeqKind::Rna);
+    }
+
+    Some(residues)
+}
+
 fn amino_acids(sequence: &Sequence, feature: &Feature) -> Option<String> {
     if let Some(protein) = translation_of(feature) {
         return Some(protein.to_owned());
@@ -381,7 +784,7 @@ fn amino_acids(sequence: &Sequence, feature: &Feature) -> Option<String> {
 
     let mut protein = String::new();
 
-    for codon in nucleotides.get(skip..)?.chunks_exact(3) {
+    for codon in nucleotides.get(skip..)?.as_chunks::<3>().0 {
         match (index(codon[0]), index(codon[1]), index(codon[2])) {
             (Some(first), Some(second), Some(third)) => {
                 protein.push(code.aa(16 * first + 4 * second + third));
@@ -398,7 +801,12 @@ fn amino_acids(sequence: &Sequence, feature: &Feature) -> Option<String> {
 
 // ---------- Propiedades ----------
 
-fn properties(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqViewState) {
+fn properties(
+    ctx: &egui::Context,
+    sequence: &Sequence,
+    originals: &Sequence,
+    view: &mut SeqViewState,
+) {
     let Some(feature) = view.feature_ui.props.clone() else {
         return;
     };
@@ -413,107 +821,370 @@ fn properties(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqViewState)
         .pivot(Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
-            let length: usize = feature
-                .ranges
-                .iter()
-                .map(|range| range.end - range.start)
-                .sum();
+            let mut tab = view.feature_ui.props_tab;
 
-            let location = feature
-                .ranges
-                .iter()
-                .map(|range| format!("{}..{}", range.start + 1, range.end,))
-                .collect::<Vec<_>>()
-                .join(", ");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut tab, PropsTab::Details, "Details");
+                ui.selectable_value(&mut tab, PropsTab::Alignments, "Alignments");
+            });
+            ui.separator();
 
-            egui::Grid::new("props_grid")
-                .num_columns(2)
-                .spacing([14.0, 4.0])
-                .show(ui, |ui| {
-                    let row = |ui: &mut egui::Ui, key: &str, value: String| {
-                        ui.label(RichText::new(key).weak());
+            if tab == PropsTab::Details {
+                let length: usize = feature
+                    .ranges
+                    .iter()
+                    .map(|range| range.end - range.start)
+                    .sum();
 
-                        ui.label(value);
+                let location = feature
+                    .ranges
+                    .iter()
+                    .map(|range| format!("{}..{}", range.start + 1, range.end,))
+                    .collect::<Vec<_>>()
+                    .join(", ");
 
-                        ui.end_row();
-                    };
-
-                    row(ui, "Name", feature.name.clone());
-
-                    row(ui, "Type", feature.kind.clone());
-
-                    row(ui, "Strand", feature.strand.symbol().to_owned());
-
-                    row(ui, "Location", location);
-
-                    row(ui, "Length", format!("{length} bp"));
-
-                    let top = top_strand(sequence, &feature);
-
-                    if !top.is_empty() {
-                        let gc = top.chars().filter(|base| matches!(base, 'G' | 'C')).count();
-
-                        row(
-                            ui,
-                            "GC",
-                            format!("{:.1} %", gc as f32 * 100.0 / top.len() as f32,),
-                        );
-                    }
-
-                    if let Some(protein) = translation_of(&feature) {
-                        row(ui, "Amino acids", format!("{} aa", protein.len(),));
-
-                        row(ui, "Mass", format!("{:.1} kDa", protein_kda(protein),));
-                    }
-
-                    for (key, label) in [
-                        ("frame", "Frame"),
-                        ("start_signal", "Start signal"),
-                        ("chance_e", "Chance E"),
-                        ("orf_verdict", "Verdict"),
-                    ] {
-                        if let Some(value) = feature.qualifier(key) {
-                            row(ui, label, value.to_owned());
-                        }
-                    }
-
-                    for (key, value) in &feature.qualifiers {
-                        let shown = [
-                            "translation",
-                            "frame",
-                            "start_signal",
-                            "chance_e",
-                            "orf_verdict",
-                        ];
-
-                        if !shown.contains(&key.as_str()) {
-                            row(ui, key, value.clone());
-                        }
-                    }
-                });
-
-            if let Some(protein) = translation_of(&feature) {
-                ui.separator();
-
-                ui.horizontal(|ui| {
-                    ui.strong("Translation");
-
-                    if ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(protein.to_owned());
-                    }
-                });
-
-                egui::ScrollArea::vertical()
-                    .max_height(120.0)
+                egui::Grid::new("props_grid")
+                    .num_columns(2)
+                    .spacing([14.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new(protein).monospace());
+                        let row = |ui: &mut egui::Ui, key: &str, value: String| {
+                            ui.label(RichText::new(key).weak());
+
+                            ui.label(value);
+
+                            ui.end_row();
+                        };
+
+                        row(ui, "Name", feature.name.clone());
+
+                        row(ui, "Type", feature.kind.clone());
+
+                        row(ui, "Strand", feature.strand.symbol().to_owned());
+
+                        row(ui, "Location", location);
+
+                        row(ui, "Length", format!("{length} bp"));
+
+                        let top = top_strand(sequence, &feature);
+
+                        if !top.is_empty() {
+                            let gc = top.chars().filter(|base| matches!(base, 'G' | 'C')).count();
+
+                            row(
+                                ui,
+                                "GC",
+                                format!("{:.1} %", gc as f32 * 100.0 / top.len() as f32,),
+                            );
+                        }
+
+                        if let Some(protein) = translation_of(&feature) {
+                            row(ui, "Amino acids", format!("{} aa", protein.len(),));
+
+                            row(ui, "Mass", format!("{:.1} kDa", protein_kda(protein),));
+                        }
+
+                        for (key, label) in [
+                            ("frame", "Frame"),
+                            ("start_signal", "Start signal"),
+                            ("chance_e", "Chance E"),
+                            ("orf_verdict", "Verdict"),
+                        ] {
+                            if let Some(value) = feature.qualifier(key) {
+                                row(ui, label, value.to_owned());
+                            }
+                        }
+
+                        for (key, value) in &feature.qualifiers {
+                            let shown = [
+                                "translation",
+                                "frame",
+                                "start_signal",
+                                "chance_e",
+                                "orf_verdict",
+                            ];
+
+                            if !shown.contains(&key.as_str()) {
+                                row(ui, key, value.clone());
+                            }
+                        }
                     });
+
+                let index = view
+                    .feature_ui
+                    .props_index
+                    .filter(|index| originals.features.get(*index) == Some(&feature))
+                    .or_else(|| {
+                        originals
+                            .features
+                            .iter()
+                            .position(|candidate| candidate == &feature)
+                    });
+
+                if let Some(index) = index {
+                    ui.separator();
+
+                    if ui.button("Edit Feature…").clicked()
+                        && let Some(current) = originals.features.get(index)
+                    {
+                        view.feature_ui.start_editor(index, current);
+                    }
+                }
+
+                if let Some(protein) = translation_of(&feature) {
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
+                        ui.strong("Translation");
+
+                        if ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(protein.to_owned());
+                        }
+                    });
+
+                    egui::ScrollArea::vertical()
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(protein).monospace());
+                        });
+                }
+            } else {
+                render_alignments_tab(ui, &mut view.feature_ui, &feature);
             }
+
+            view.feature_ui.props_tab = tab;
         });
 
     if !open {
         view.feature_ui.props = None;
+        view.feature_ui.alignments = None;
+        view.feature_ui.alignments_request = None;
+        view.feature_ui.alignments_computing = false;
     }
+}
+
+fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Feature) {
+    if ui.small_button("Refresh").clicked() {
+        state.alignments = None;
+        state.alignments_computing = false;
+        state.alignments_message = None;
+        state.alignments_request = Some(feature.clone());
+    }
+
+    if state.alignments.is_none()
+        && !state.alignments_computing
+        && state.alignments_request.is_none()
+        && state.alignments_message.is_none()
+    {
+        state.alignments_request = Some(feature.clone());
+    }
+
+    if state.alignments_computing {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.weak("Calculating alignments in the background…");
+        });
+    }
+
+    if let Some(message) = &state.alignments_message {
+        ui.weak(message);
+    }
+
+    let Some(alignments) = state.alignments.as_ref() else {
+        return;
+    };
+
+    ui.strong(format!(
+        "Self-alignments ({} repeated match(es))",
+        alignments.self_hits.len()
+    ));
+    show_hit_list(
+        ui,
+        "feature_self_alignments",
+        &alignments.self_hits,
+        "No other occurrences of this feature were found in this document.",
+    );
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
+
+    ui.strong(format!(
+        "Cross-document alignments ({} match(es))",
+        alignments.cross_hits.len()
+    ));
+    show_hit_list(
+        ui,
+        "feature_cross_alignments",
+        &alignments.cross_hits,
+        "No significant matches in the other open documents.",
+    );
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
+
+    ui.strong("BLAST submissions");
+    if state.blast_history.is_empty() {
+        ui.weak("No BLAST submissions in this session. BLAST results open in the browser.");
+    } else {
+        for summary in &state.blast_history {
+            ui.horizontal(|ui| {
+                ui.label(&summary.name);
+                ui.weak(summary.program);
+                ui.monospace(format!("RID {}", summary.rid));
+                ui.weak(format!(
+                    "{} residues · {}s ago",
+                    summary.query_len,
+                    summary.submitted.elapsed().as_secs()
+                ));
+                if ui.small_button("Open").clicked() {
+                    let _ = open::that(blast::results_url(&summary.rid));
+                }
+            });
+        }
+        ui.add_space(2.0);
+        ui.weak("NCBI BLAST hits are shown on the external results page.");
+    }
+}
+
+fn show_hit_list(ui: &mut egui::Ui, id: &str, hits: &[FeatureAlignmentHit], empty_message: &str) {
+    if hits.is_empty() {
+        ui.weak(empty_message);
+        return;
+    }
+
+    egui::Grid::new(id)
+        .num_columns(4)
+        .striped(true)
+        .spacing([10.0, 3.0])
+        .show(ui, |ui| {
+            ui.weak("Document");
+            ui.weak("Range");
+            ui.weak("Identity");
+            ui.weak("Coverage");
+            ui.end_row();
+
+            for hit in hits {
+                ui.label(&hit.name);
+                ui.monospace(format!("{}..{}", hit.start + 1, hit.end));
+                ui.monospace(format!("{:.1}%", hit.identity));
+                ui.monospace(format!("{:.1}%", hit.coverage));
+                ui.end_row();
+            }
+        });
+}
+
+pub(crate) fn compute_feature_alignments(
+    sequence: &Sequence,
+    feature: &Feature,
+    docs: &[(usize, String, String, SeqKind)],
+) -> FeatureAlignments {
+    compute_feature_alignments_impl(sequence, feature, docs, None)
+        .expect("sin cancelación, el trabajo termina")
+}
+
+/// Variante cancelable usada por el job runner.
+pub(crate) fn compute_feature_alignments_cancellable(
+    sequence: &Sequence,
+    feature: &Feature,
+    docs: &[(usize, String, String, SeqKind)],
+    cancel: &AtomicBool,
+) -> Option<FeatureAlignments> {
+    compute_feature_alignments_impl(sequence, feature, docs, Some(cancel))
+}
+
+fn compute_feature_alignments_impl(
+    sequence: &Sequence,
+    feature: &Feature,
+    docs: &[(usize, String, String, SeqKind)],
+    cancel: Option<&AtomicBool>,
+) -> Option<FeatureAlignments> {
+    let Some(query) = feature_sequence(sequence, feature) else {
+        return Some(FeatureAlignments::default());
+    };
+
+    let config = match sequence.kind {
+        SeqKind::Protein => crate::analysis::alignment::AlignmentConfig::protein_local(),
+        SeqKind::Dna | SeqKind::Rna => crate::analysis::alignment::AlignmentConfig::dna_local(),
+    };
+    let query_len = query.len().max(1);
+
+    let self_matches = match cancel {
+        Some(cancel) => crate::analysis::alignment::find_local_matches_cancellable(
+            &query,
+            &sequence.residues,
+            &config,
+            cancel,
+        )?,
+        None => crate::analysis::alignment::find_local_matches(&query, &sequence.residues, &config),
+    };
+
+    let self_hits = self_matches
+        .into_iter()
+        .filter(|alignment| !overlaps_feature(alignment, feature))
+        .filter_map(|alignment| alignment_hit(alignment, "This document", query_len))
+        .take(20)
+        .collect();
+
+    let mut cross_hits: Vec<FeatureAlignmentHit> = Vec::new();
+
+    for (_, name, residues, _) in docs.iter().filter(|(_, name, residues, kind)| {
+        *kind == sequence.kind && !(name == &sequence.name && residues == &sequence.residues)
+    }) {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            return None;
+        }
+
+        let best = match cancel {
+            Some(cancel) => crate::analysis::alignment::find_best_local_match_cancellable(
+                &query, residues, &config, cancel,
+            )?,
+            None => crate::analysis::alignment::find_best_local_match(&query, residues, &config),
+        };
+
+        if let Some(hit) = best.and_then(|alignment| alignment_hit(alignment, name, query_len)) {
+            cross_hits.push(hit);
+        }
+    }
+
+    cross_hits.sort_by(|left, right| {
+        (right.identity * right.coverage)
+            .partial_cmp(&(left.identity * left.coverage))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    Some(FeatureAlignments {
+        self_hits,
+        cross_hits,
+    })
+}
+
+fn alignment_hit(
+    alignment: crate::analysis::alignment::Alignment,
+    name: &str,
+    query_len: usize,
+) -> Option<FeatureAlignmentHit> {
+    let covered = alignment.query_end.saturating_sub(alignment.query_start);
+    let coverage = covered as f32 * 100.0 / query_len.max(1) as f32;
+
+    if alignment.identity < 50.0 || coverage < 30.0 {
+        return None;
+    }
+
+    Some(FeatureAlignmentHit {
+        name: name.to_owned(),
+        start: alignment.target_start,
+        end: alignment.target_end,
+        identity: alignment.identity,
+        coverage: coverage.min(100.0),
+    })
+}
+
+fn overlaps_feature(alignment: &crate::analysis::alignment::Alignment, feature: &Feature) -> bool {
+    feature
+        .ranges
+        .iter()
+        .any(|range| alignment.target_start < range.end && alignment.target_end > range.start)
 }
 
 // ---------- BLAST ----------
@@ -585,6 +1256,17 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
             Ok(Ok(submission)) => {
                 let _ = open::that(blast::results_url(&submission.rid));
 
+                state.blast_history.push(BlastSummary {
+                    name: job.label.clone(),
+                    program: job.kind.label(),
+                    rid: submission.rid.clone(),
+                    query_len: job.query_len,
+                    submitted: Instant::now(),
+                });
+                if state.blast_history.len() > 10 {
+                    state.blast_history.remove(0);
+                }
+
                 state.blast_msg = Some(format!(
                     "BLAST enviado (RID {}). \
                          Resultados en el navegador; \
@@ -650,7 +1332,7 @@ pub fn selection_feature(lo: usize, hi: usize) -> Feature {
 
         strand: Strand::Forward,
 
-        ranges: vec![lo..hi + 1],
+        ranges: crate::model::single_range(lo..hi + 1),
 
         qualifiers: Vec::new(),
     }
@@ -698,14 +1380,118 @@ mod tests {
     }
 
     #[test]
-    fn design_rejects_regular_features() {
+    fn design_accepts_regular_features() {
         let sequence = template();
 
         let mut feature = selection_feature(20, 39);
 
         feature.kind = "gene".to_owned();
 
-        assert!(design_target(&sequence, &feature,).is_none());
+        assert_eq!(design_target(&sequence, &feature), Some(20..40));
+    }
+
+    #[test]
+    fn feature_sequence_uses_reading_orientation() {
+        let sequence = template();
+        let mut feature = selection_feature(0, 3);
+        feature.strand = Strand::Reverse;
+        feature.ranges = crate::model::single_range(0..3);
+
+        assert_eq!(
+            feature_sequence(&sequence, &feature).as_deref(),
+            Some("CGT")
+        );
+
+        feature.ranges = vec![0..2, 8..10];
+        assert_eq!(
+            feature_sequence(&sequence, &feature).as_deref(),
+            Some("GTGT")
+        );
+    }
+
+    #[test]
+    fn feature_sequence_rejects_invalid_ranges() {
+        let sequence = template();
+        let mut feature = selection_feature(0, 3);
+        feature.ranges = vec![0..4, 200..210];
+
+        assert!(feature_sequence(&sequence, &feature).is_none());
+    }
+
+    #[test]
+    fn computes_repeats_and_cross_document_alignments() {
+        let query = "ACGTACGT";
+        let mut sequence = template();
+        sequence.name = "source".to_owned();
+        sequence.residues = format!("{query}TTTT{query}");
+
+        let feature = selection_feature(0, 7);
+        let docs = vec![
+            (
+                1,
+                sequence.name.clone(),
+                sequence.residues.clone(),
+                sequence.kind,
+            ),
+            (
+                2,
+                "other".to_owned(),
+                format!("GGGG{query}CCCC"),
+                SeqKind::Dna,
+            ),
+        ];
+
+        let alignments = compute_feature_alignments(&sequence, &feature, &docs);
+
+        assert!(
+            alignments
+                .self_hits
+                .iter()
+                .any(|hit| hit.start == 12 && hit.end == 20),
+            "expected the repeat outside the source feature"
+        );
+
+        let cross = alignments
+            .cross_hits
+            .iter()
+            .find(|hit| hit.name == "other")
+            .expect("cross-document hit");
+        assert_eq!(cross.start, 4);
+        assert_eq!(cross.end, 12);
+        assert_eq!(cross.identity, 100.0);
+    }
+
+    #[test]
+    fn feature_drag_moves_and_clamps_ranges() {
+        let mut ui = FeatureUi::default();
+        ui.begin_feature_drag(2, vec![10..20, 30..35], 15);
+
+        assert!(ui.drag_feature_to(25, 100));
+        assert_eq!(ui.take_feature_move(), None);
+        assert_eq!(ui.drag_preview(), Some((2, &[20..30, 40..45][..])));
+        ui.end_feature_drag();
+        assert_eq!(
+            ui.take_feature_move(),
+            Some(FeatureMove {
+                index: 2,
+                ranges: vec![20..30, 40..45],
+            })
+        );
+
+        ui.begin_feature_drag(0, crate::model::single_range(5..10), 7);
+        assert!(ui.drag_feature_to(0, 100));
+        ui.end_feature_drag();
+        assert_eq!(
+            ui.take_feature_move(),
+            Some(FeatureMove {
+                index: 0,
+                ranges: crate::model::single_range(0..5),
+            })
+        );
+
+        ui.end_feature_drag();
+        assert!(!ui.is_dragging_feature());
+        assert!(!ui.drag_feature_to(50, 100));
     }
 
     #[test]
@@ -734,7 +1520,7 @@ mod tests {
 
         let mut feature = selection_feature(20, 39);
 
-        feature.ranges = vec![20..20];
+        feature.ranges = crate::model::single_range(20..20);
 
         assert!(design_target(&sequence, &feature,).is_none());
     }

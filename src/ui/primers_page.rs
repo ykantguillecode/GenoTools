@@ -459,10 +459,10 @@ pub(crate) fn show(
 
         let response = ui.add_enabled(target.is_some(), egui::Button::new("Diseñar pareja…"));
 
-        if response.clicked() {
-            if let Some(target) = target.clone() {
-                view.primers.begin_design(target, &data.primers);
-            }
+        if response.clicked()
+            && let Some(target) = target.clone()
+        {
+            view.primers.begin_design(target, &data.primers);
         }
 
         response.on_hover_text(
@@ -720,10 +720,10 @@ fn primer_list(
                                 }
                             });
 
-                        if response.clicked() {
-                            if let Some(hit) = sites.first() {
-                                jump = Some(hit.site.clone());
-                            }
+                        if response.clicked()
+                            && let Some(hit) = sites.first()
+                        {
+                            jump = Some(hit.site.clone());
                         }
 
                         ui.label(format!("{} nt", primer.sequence.len(),));

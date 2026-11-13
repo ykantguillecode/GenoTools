@@ -135,10 +135,10 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
         ui.ctx().request_repaint();
     }
 
-    if let Some(forward) = step {
-        if let Some(index) = document.search.step(forward) {
-            document.goto_hit(index);
-        }
+    if let Some(forward) = step
+        && let Some(index) = document.search.step(forward)
+    {
+        document.goto_hit(index);
     }
 
     if close {

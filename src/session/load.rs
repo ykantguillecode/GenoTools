@@ -1,6 +1,6 @@
 //! Lectura y validación de sesiones `.grsx`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::seqview::Document;
 
@@ -116,14 +116,14 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
 
     let container =
         SessionContainer::open(path.clone()).map_err(|source| SessionLoadError::Open {
-            path: path.clone(),
+            path: path.to_path_buf(),
             source,
         })?;
 
     let mut reader = container
         .reader()
         .map_err(|source| SessionLoadError::Open {
-            path: path.clone(),
+            path: path.to_path_buf(),
             source,
         })?;
 
@@ -132,7 +132,7 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
     manifest
         .validate()
         .map_err(|message| SessionLoadError::Invalid {
-            path: path.clone(),
+            path: path.to_path_buf(),
             message,
         })?;
 
@@ -144,7 +144,7 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
         let document = stored
             .to_document()
             .map_err(|message| SessionLoadError::Invalid {
-                path: path.clone(),
+                path: path.to_path_buf(),
                 message,
             })?;
 
@@ -162,11 +162,11 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
 
 fn read_manifest<R: std::io::Read + std::io::Seek>(
     reader: &mut SessionReader<R>,
-    path: &PathBuf,
+    path: &Path,
 ) -> Result<SessionManifest, SessionLoadError> {
     if !reader.contains(MANIFEST_ENTRY) {
         return Err(SessionLoadError::Invalid {
-            path: path.clone(),
+            path: path.to_path_buf(),
             message: format!("Falta «{MANIFEST_ENTRY}».",),
         });
     }
@@ -174,24 +174,24 @@ fn read_manifest<R: std::io::Read + std::io::Seek>(
     let text = reader
         .read_text(MANIFEST_ENTRY)
         .map_err(|source| SessionLoadError::Read {
-            path: path.clone(),
+            path: path.to_path_buf(),
             source,
         })?;
 
     SessionManifest::from_json(&text).map_err(|source| SessionLoadError::Manifest {
-        path: path.clone(),
+        path: path.to_path_buf(),
         source,
     })
 }
 
 fn read_document<R: std::io::Read + std::io::Seek>(
     reader: &mut SessionReader<R>,
-    path: &PathBuf,
+    path: &Path,
     entry: &str,
 ) -> Result<StoredDocument, SessionLoadError> {
     if !reader.contains(entry) {
         return Err(SessionLoadError::Invalid {
-            path: path.clone(),
+            path: path.to_path_buf(),
             message: format!("Falta el documento «{entry}».",),
         });
     }
@@ -199,12 +199,12 @@ fn read_document<R: std::io::Read + std::io::Seek>(
     let text = reader
         .read_text(entry)
         .map_err(|source| SessionLoadError::Read {
-            path: path.clone(),
+            path: path.to_path_buf(),
             source,
         })?;
 
     StoredDocument::from_json(&text).map_err(|source| SessionLoadError::Document {
-        path: path.clone(),
+        path: path.to_path_buf(),
         entry: entry.to_owned(),
         source,
     })

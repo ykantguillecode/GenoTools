@@ -2,6 +2,7 @@
 
 mod analysis;
 mod export;
+mod features;
 mod formats;
 mod model;
 mod report;
@@ -34,8 +35,14 @@ fn main() -> eframe::Result {
             fonts::setup(&cc.egui_ctx);
             theme::setup_text_styles(&cc.egui_ctx);
             // Install dark + light visuals, then let system preference decide.
-            cc.egui_ctx.set_visuals_of(egui::Theme::Dark, theme::visuals_for_theme(theme::Theme::Dark));
-            cc.egui_ctx.set_visuals_of(egui::Theme::Light, theme::visuals_for_theme(theme::Theme::Light));
+            cc.egui_ctx.set_visuals_of(
+                egui::Theme::Dark,
+                theme::visuals_for_theme(theme::Theme::Dark),
+            );
+            cc.egui_ctx.set_visuals_of(
+                egui::Theme::Light,
+                theme::visuals_for_theme(theme::Theme::Light),
+            );
             cc.egui_ctx.set_theme(egui::ThemePreference::System);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(app::GeneRs::default()))

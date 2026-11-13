@@ -194,7 +194,7 @@ mod tests {
         let std = &CODES[0];
         let vmt = CODES.iter().find(|c| c.id == 2).unwrap();
         // TGA: parada en la estándar, Trp en la mitocondrial de vertebrados
-        let tga = 0 * 16 + 3 * 4 + 2; // T=0, G=3, A=2
+        let tga = 3 * 4 + 2; // T=0, G=3, A=2
         assert!(std.is_stop(tga));
         assert_eq!(vmt.aa(tga), 'W');
         // AGA: Arg en la estándar, parada en la mitocondrial de vertebrados

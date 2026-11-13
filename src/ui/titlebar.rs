@@ -94,6 +94,10 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
     let mut quit = false;
 
     ui.menu_button("File", |ui| {
+        // Guardar actúa sobre la sesión completa, no solo sobre la
+        // pestaña activa; por eso también está disponible desde Home.
+        let can_save = st.sequence_docs >= 1;
+
         if item(ui, "New Sequence", "", true) {
             *action = HomeAction::NewSequence;
         }
@@ -107,22 +111,25 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
             *action = HomeAction::OpenFolder;
         }
         ui.separator();
-        if item(ui, "Save", "Ctrl+S", st.has_doc) {
+        if item(ui, "Save", "Ctrl+S", can_save) {
             *action = HomeAction::Save;
         }
-        if item(ui, "Save As…", "Ctrl+Shift+S", st.has_doc) {
+        if item(ui, "Save As…", "Ctrl+Shift+S", can_save) {
             *action = HomeAction::SaveAs;
         }
-        if item(ui, "Save All", "", st.has_doc) {
+        if item(ui, "Save All", "", can_save) {
             *action = HomeAction::SaveAll;
+        }
+        if item(ui, "Export Sequence…", "", st.has_doc) {
+            *action = HomeAction::Export;
         }
         ui.separator();
 
-        if item(ui, "Save Session", "Ctrl+Alt+S", st.has_doc) {
+        if item(ui, "Save Session", "Ctrl+Alt+S", can_save) {
             *action = HomeAction::SaveSession;
         }
 
-        if item(ui, "Save Session As…", "Ctrl+Alt+Shift+S", st.has_doc) {
+        if item(ui, "Save Session As…", "Ctrl+Alt+Shift+S", can_save) {
             *action = HomeAction::SaveSessionAs;
         }
         ui.separator();
@@ -179,9 +186,7 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
             (DocTab::Map, "Map"),
             (DocTab::Sequence, "Sequence"),
             (DocTab::Enzymes, "Enzymes"),
-            (DocTab::Features, "Features"),
             (DocTab::Primers, "Primers"),
-            (DocTab::History, "History"),
         ] {
             if check_item(ui, name, st.tab == Some(tab), st.has_doc) {
                 *action = HomeAction::SetDocTab(tab);
@@ -208,6 +213,16 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
     ui.menu_button("Tools", |ui| {
         if item(ui, "Align Sequences…", "", st.sequence_docs >= 1) {
             *action = HomeAction::OpenAlignmentDialog;
+        }
+        ui.separator();
+        if item(ui, "Common Features Panel", "", st.sequence_docs >= 1) {
+            *action = HomeAction::ToggleCommonFeaturesPanel;
+        }
+        if item(ui, "Scan for Common Features", "", st.sequence_docs >= 1) {
+            *action = HomeAction::ScanCommonFeatures;
+        }
+        if item(ui, "Feature Library…", "", st.sequence_docs >= 1) {
+            *action = HomeAction::OpenFeatureLibrary;
         }
     });
 
@@ -240,8 +255,16 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let group_hovered = ui.rect_contains_pointer(group);
 
     let colors = traffic_colors(&p);
+    let labels = ["Close", "Minimize", "Maximize"];
+    let glyphs = ["×", "–", "+"];
 
-    for (i, (color, glyph)) in colors.iter().zip(["×", "–", "+"]).enumerate() {
+    for (i, (color, label, glyph)) in colors
+        .iter()
+        .zip(labels)
+        .zip(glyphs)
+        .map(|((c, l), g)| (c, l, g))
+        .enumerate()
+    {
         let center = start + vec2(gap * i as f32, 0.0);
         let hit = Rect::from_center_size(center, vec2(16.0, 16.0));
         let resp = ui.interact(hit, ui.scope_id().with(("traffic", i)), Sense::click());
@@ -251,6 +274,9 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             *color
         };
         ui.painter().circle_filled(center, radius, fill);
+
+        // Accessibility: mark as button with label
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
 
         if group_hovered {
             ui.painter().text(
@@ -263,6 +289,19 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
         }
 
         if resp.clicked() {
+            let ctx = ui.ctx();
+            match i {
+                0 => close = true,
+                1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                _ => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+            }
+        }
+
+        // Keyboard activation: Enter/Space
+        if resp.has_focus()
+            && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                || ui.input(|i| i.key_pressed(egui::Key::Space)))
+        {
             let ctx = ui.ctx();
             match i {
                 0 => close = true,

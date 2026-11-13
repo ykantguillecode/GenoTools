@@ -1,0 +1,473 @@
+//! Editor modal de anotaciones tipo SnapGene.
+
+use crate::ui::theme::palette;
+use eframe::egui::{self, Align2, RichText, TextEdit};
+
+use crate::formats::genbank::{location_string, parse_location};
+use crate::model::{Feature, Strand};
+
+const COMMON_KINDS: &[&str] = &[
+    "CDS",
+    "gene",
+    "mRNA",
+    "tRNA",
+    "rRNA",
+    "ncRNA",
+    "promoter",
+    "terminator",
+    "regulatory",
+    "enhancer",
+    "silencer",
+    "rep_origin",
+    "primer_bind",
+    "protein_bind",
+    "misc_feature",
+    "misc_binding",
+    "source",
+    "5'UTR",
+    "3'UTR",
+];
+
+const COMMON_QUALIFIERS: &[&str] = &[
+    "label",
+    "note",
+    "gene",
+    "product",
+    "function",
+    "db_xref",
+    "citation",
+    "evidence",
+    "locus_tag",
+    "old_locus_tag",
+    "standard_name",
+    "pseudo",
+    "partial",
+    "regulatory",
+    "bound_moiety",
+    "artificial_location",
+];
+
+const CDS_QUALIFIERS: &[&str] = &[
+    "codon_start",
+    "transl_table",
+    "translation",
+    "protein_id",
+    "EC_number",
+    "exception",
+    "frameshift",
+    "function",
+];
+
+const SOURCE_QUALIFIERS: &[&str] = &[
+    "organism",
+    "strain",
+    "isolate",
+    "chromosome",
+    "plasmid",
+    "country",
+    "collection_date",
+    "collected_by",
+    "identified_by",
+    "culture_collection",
+    "specimen_voucher",
+    "mol_type",
+];
+
+const RNA_QUALIFIERS: &[&str] = &["anticodon", "product"];
+
+const REGULATORY_QUALIFIERS: &[&str] = &["regulatory", "bound_moiety"];
+
+#[derive(Clone, Debug)]
+pub(crate) struct FeatureEdit {
+    pub index: Option<usize>,
+    pub original: Feature,
+    pub updated: Feature,
+}
+
+pub(crate) struct FeatureEditor {
+    index: Option<usize>,
+    original: Feature,
+    name: String,
+    kind: String,
+    strand: Strand,
+    location: String,
+    qualifiers: Vec<(String, String)>,
+}
+
+pub(crate) enum EditorOutcome {
+    None,
+    Cancel,
+    Save(Box<FeatureEdit>),
+}
+
+impl FeatureEditor {
+    pub(crate) fn new(index: Option<usize>, feature: &Feature) -> Self {
+        Self {
+            index,
+            original: feature.clone(),
+            name: feature.name.clone(),
+            kind: feature.kind.clone(),
+            strand: feature.strand,
+            location: location_string(&feature.ranges, feature.strand),
+            qualifiers: feature.qualifiers.clone(),
+        }
+    }
+
+    pub(crate) fn show(&mut self, ctx: &egui::Context, sequence_len: usize) -> EditorOutcome {
+        let mut open = true;
+        let mut cancel = false;
+        let mut save = false;
+        let mut location_changed = false;
+
+        let validation = self.build(sequence_len);
+
+        egui::Window::new("Edit Feature")
+            .id(egui::Id::unique("feature_editor"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(600.0)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Las coordenadas usan el formato de localización GenBank.")
+                        .weak(),
+                );
+                ui.separator();
+
+                egui::Grid::new("feature_editor_fields")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Name");
+                        ui.add(TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
+                        ui.end_row();
+
+                        ui.label("Type");
+                        ui.horizontal(|ui| {
+                            ui.add(TextEdit::singleline(&mut self.kind).desired_width(160.0));
+
+                            egui::ComboBox::from_id_salt("feature_kind_preset")
+                                .selected_text("Common…")
+                                .show_ui(ui, |ui| {
+                                    for kind in COMMON_KINDS {
+                                        if ui.selectable_label(self.kind == *kind, *kind).clicked()
+                                        {
+                                            self.kind = (*kind).to_owned();
+                                        }
+                                    }
+                                });
+                        });
+                        ui.end_row();
+
+                        ui.label("Strand");
+                        let previous_strand = self.strand;
+                        egui::ComboBox::from_id_salt("feature_strand")
+                            .selected_text(match self.strand {
+                                Strand::Forward => "Forward (+)",
+                                Strand::Reverse => "Reverse (−)",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.strand,
+                                    Strand::Forward,
+                                    "Forward (+)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.strand,
+                                    Strand::Reverse,
+                                    "Reverse (−)",
+                                );
+                            });
+                        if self.strand != previous_strand {
+                            self.location = with_strand(&self.location, self.strand);
+                        }
+                        ui.end_row();
+
+                        ui.label("Location");
+                        location_changed = ui
+                            .add(
+                                TextEdit::singleline(&mut self.location)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("1..100, join(1..10,20..30), complement(...)"),
+                            )
+                            .changed();
+                        ui.end_row();
+                    });
+
+                if location_changed && let Ok((_, strand)) = parse_location(&self.location) {
+                    self.strand = strand;
+                }
+
+                ui.label("Qualifiers");
+
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("feature_qualifier_scroll")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("feature_qualifier_grid")
+                            .num_columns(3)
+                            .spacing([6.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Key").weak());
+                                ui.label(RichText::new("Value").weak());
+                                ui.label("");
+                                ui.end_row();
+
+                                for (index, (key, value)) in self.qualifiers.iter_mut().enumerate()
+                                {
+                                    ui.add(TextEdit::singleline(key).desired_width(150.0));
+                                    ui.add(TextEdit::singleline(value).desired_width(320.0));
+                                    if ui.small_button("−").clicked() {
+                                        remove = Some(index);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+
+                if let Some(index) = remove
+                    && index < self.qualifiers.len()
+                {
+                    self.qualifiers.remove(index);
+                }
+
+                let mut add = None;
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("feature_add_qualifier")
+                        .selected_text("Add qualifier…")
+                        .show_ui(ui, |ui| {
+                            for key in COMMON_QUALIFIERS {
+                                if ui.selectable_label(false, *key).clicked() {
+                                    add = Some((*key).to_owned());
+                                }
+                            }
+                        });
+
+                    if ui.button("Custom qualifier").clicked() {
+                        add = Some(String::new());
+                    }
+                });
+
+                if let Some(key) = add {
+                    self.qualifiers.push((key, String::new()));
+                }
+
+                ui.separator();
+
+                match &validation {
+                    Ok((_, warning)) => {
+                        if let Some(warning) = warning {
+                            let p = palette(ui);
+                            ui.colored_label(p.warning, warning);
+                        }
+                    }
+                    Err(error) => {
+                        let p = palette(ui);
+                        ui.colored_label(p.danger, error);
+                    }
+                }
+
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+
+                    if ui
+                        .add_enabled(validation.is_ok(), egui::Button::new("Save"))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+            });
+
+        if save {
+            return match self.build(sequence_len) {
+                Ok((updated, _)) => EditorOutcome::Save(Box::new(FeatureEdit {
+                    index: self.index,
+                    original: self.original.clone(),
+                    updated,
+                })),
+                Err(_) => EditorOutcome::None,
+            };
+        }
+
+        if cancel || !open {
+            return EditorOutcome::Cancel;
+        }
+
+        EditorOutcome::None
+    }
+
+    fn build(&self, sequence_len: usize) -> Result<(Feature, Option<String>), String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("El nombre no puede estar vacío".to_owned());
+        }
+
+        let kind = self.kind.trim();
+        if kind.is_empty() {
+            return Err("El tipo no puede estar vacío".to_owned());
+        }
+        if kind.chars().any(char::is_whitespace) {
+            return Err("El tipo no puede contener espacios".to_owned());
+        }
+
+        let (ranges, strand) = parse_location(&self.location)?;
+        if ranges.is_empty() {
+            return Err("La localización no contiene ningún intervalo".to_owned());
+        }
+        if ranges.iter().any(|range| range.start >= range.end) {
+            return Err("La localización contiene un intervalo vacío".to_owned());
+        }
+        if ranges.iter().any(|range| range.end > sequence_len) {
+            return Err(format!(
+                "La localización sale de la secuencia (longitud {sequence_len})"
+            ));
+        }
+
+        let mut qualifiers = Vec::with_capacity(self.qualifiers.len());
+        for (key, value) in &self.qualifiers {
+            let key = key.trim().trim_start_matches('/').trim();
+            if key.is_empty() {
+                return Err("Hay un qualifier sin nombre".to_owned());
+            }
+            let value = if name != self.original.name && key.eq_ignore_ascii_case("label") {
+                name.to_owned()
+            } else {
+                value.trim().to_owned()
+            };
+            qualifiers.push((key.to_owned(), value));
+        }
+
+        let mut warnings = Vec::new();
+        if !COMMON_KINDS.contains(&kind) {
+            warnings.push(format!("El tipo «{kind}» no es un tipo GenBank habitual"));
+        }
+
+        let unknown: Vec<&str> = qualifiers
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .filter(|key| !qualifier_allowed(kind, key))
+            .collect();
+        if !unknown.is_empty() {
+            warnings.push(format!(
+                "Qualifiers no habituales para {kind}: {}",
+                unknown.join(", ")
+            ));
+        }
+
+        Ok((
+            Feature {
+                name: name.to_owned(),
+                kind: kind.to_owned(),
+                strand,
+                ranges,
+                qualifiers,
+            },
+            (!warnings.is_empty()).then(|| warnings.join(". ")),
+        ))
+    }
+}
+
+fn qualifier_allowed(kind: &str, key: &str) -> bool {
+    if COMMON_QUALIFIERS.contains(&key) {
+        return true;
+    }
+
+    match kind {
+        "CDS" => CDS_QUALIFIERS.contains(&key),
+        "source" => SOURCE_QUALIFIERS.contains(&key),
+        "tRNA" | "rRNA" | "mRNA" | "ncRNA" => RNA_QUALIFIERS.contains(&key),
+        "promoter" | "regulatory" | "enhancer" | "silencer" | "terminator" => {
+            REGULATORY_QUALIFIERS.contains(&key)
+        }
+        _ => true,
+    }
+}
+
+fn with_strand(location: &str, strand: Strand) -> String {
+    let location = location.trim();
+
+    if strand == Strand::Reverse {
+        if strip_complement(location).is_some() {
+            location.to_owned()
+        } else {
+            format!("complement({location})")
+        }
+    } else {
+        strip_complement(location).unwrap_or(location).to_owned()
+    }
+}
+
+fn strip_complement(location: &str) -> Option<&str> {
+    let inner = location.strip_prefix("complement(")?;
+
+    inner.strip_suffix(')')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feature() -> Feature {
+        Feature {
+            name: "lacZ".to_owned(),
+            kind: "CDS".to_owned(),
+            strand: Strand::Reverse,
+            ranges: vec![10..20, 30..40],
+            qualifiers: vec![("gene".to_owned(), "lacZ".to_owned())],
+        }
+    }
+
+    #[test]
+    fn editor_round_trips_location_and_qualifiers() {
+        let editor = FeatureEditor::new(Some(2), &feature());
+        let (updated, warning) = editor.build(100).unwrap();
+
+        assert_eq!(updated.ranges, vec![10..20, 30..40]);
+        assert_eq!(updated.strand, Strand::Reverse);
+        assert_eq!(
+            updated.qualifiers,
+            vec![("gene".to_owned(), "lacZ".to_owned())]
+        );
+        assert!(warning.is_none());
+    }
+
+    #[test]
+    fn editor_rejects_out_of_bounds_and_empty_intervals() {
+        let mut editor = FeatureEditor::new(None, &feature());
+        editor.location = "1..101".to_owned();
+        assert!(editor.build(100).is_err());
+
+        editor.location = "50^51".to_owned();
+        assert!(editor.build(100).is_err());
+    }
+
+    #[test]
+    fn strand_toggle_updates_complement() {
+        let wrapped = with_strand("join(1..5,10..15)", Strand::Reverse);
+        assert_eq!(wrapped, "complement(join(1..5,10..15))");
+        assert_eq!(with_strand(&wrapped, Strand::Forward), "join(1..5,10..15)");
+    }
+
+    #[test]
+    fn renaming_updates_existing_label_qualifier() {
+        let mut source = feature();
+        source.qualifiers = vec![("label".to_owned(), "lacZ".to_owned())];
+        let mut editor = FeatureEditor::new(None, &source);
+        editor.name = "beta-gal".to_owned();
+
+        let (updated, _) = editor.build(100).unwrap();
+
+        assert_eq!(
+            updated.qualifier("label"),
+            Some("beta-gal"),
+            "el label debe seguir al nombre editado"
+        );
+    }
+}

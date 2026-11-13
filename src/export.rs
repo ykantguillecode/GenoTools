@@ -141,32 +141,7 @@ pub fn to_genbank(sequence: &Sequence) -> String {
         .iter()
         .filter(|feature| feature.ranges.iter().any(|range| range.end > range.start))
     {
-        chunked(
-            &format!("     {:<15} ", feature.kind,),
-            &location(feature),
-            &mut output,
-        );
-
-        let padding = " ".repeat(21);
-
-        let mut qualifiers = feature.qualifiers.clone();
-
-        if !feature.name.is_empty() && !qualifiers.iter().any(|(_, value)| value == &feature.name) {
-            qualifiers.push(("label".to_owned(), feature.name.clone()));
-        }
-
-        for (key, value) in &qualifiers {
-            let text = if value.is_empty() {
-                format!("/{key}")
-            } else {
-                format!(
-                    "/{key}=\"{}\"",
-                    value.replace('\n', " ").replace('"', "\"\""),
-                )
-            };
-
-            chunked(&padding, &text, &mut output);
-        }
+        output.push_str(&feature_annotation(feature));
     }
 
     output.push_str("ORIGIN\n");
@@ -215,6 +190,39 @@ fn location(feature: &Feature) -> String {
     } else {
         inner
     }
+}
+
+/// Formatea una feature como bloque GenBank, sin la cabecera del registro.
+pub fn feature_annotation(feature: &Feature) -> String {
+    let mut output = String::new();
+
+    chunked(
+        &format!("     {:<15} ", feature.kind),
+        &location(feature),
+        &mut output,
+    );
+
+    let padding = " ".repeat(21);
+    let mut qualifiers = feature.qualifiers.clone();
+
+    if !feature.name.is_empty() && !qualifiers.iter().any(|(_, value)| value == &feature.name) {
+        qualifiers.push(("label".to_owned(), feature.name.clone()));
+    }
+
+    for (key, value) in &qualifiers {
+        let text = if value.is_empty() {
+            format!("/{key}")
+        } else {
+            format!(
+                "/{key}=\"{}\"",
+                value.replace('\n', " ").replace('"', "\"\""),
+            )
+        };
+
+        chunked(&padding, &text, &mut output);
+    }
+
+    output
 }
 
 fn split_at_width(text: &str, width: usize) -> (&str, &str) {
@@ -420,7 +428,7 @@ mod tests {
             name: "Imported ORF".into(),
             kind: "ORF".into(),
             strand: Strand::Forward,
-            ranges: vec![0..9],
+            ranges: crate::model::single_range(0..9),
             qualifiers: Vec::new(),
         });
 
@@ -429,6 +437,16 @@ mod tests {
         assert!(text.contains("Imported ORF"));
 
         assert!(text.contains("     ORF"));
+    }
+
+    #[test]
+    fn feature_annotation_contains_location_and_qualifiers() {
+        let sequence = sample();
+        let text = feature_annotation(&sequence.features[0]);
+
+        assert!(text.contains("CDS"));
+        assert!(text.contains("complement(join(4..30,41..60))"));
+        assert!(text.contains("/label=\"gen1\""));
     }
 
     #[test]
