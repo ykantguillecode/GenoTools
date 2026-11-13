@@ -607,7 +607,7 @@ mod tests {
             name: name.to_owned(),
             kind: "misc_feature".to_owned(),
             strand,
-            ranges: vec![start..end],
+            ranges: crate::model::single_range(start..end),
             qualifiers: Vec::new(),
         }
     }
@@ -670,9 +670,18 @@ mod tests {
         );
 
         assert_eq!(assembly.features.len(), 3);
-        assert_eq!(assembly.features[0].ranges, vec![0..4]);
-        assert_eq!(assembly.features[1].ranges, vec![8..12]);
-        assert_eq!(assembly.features[2].ranges, vec![16..20]);
+        assert_eq!(
+            assembly.features[0].ranges,
+            crate::model::single_range(0..4)
+        );
+        assert_eq!(
+            assembly.features[1].ranges,
+            crate::model::single_range(8..12)
+        );
+        assert_eq!(
+            assembly.features[2].ranges,
+            crate::model::single_range(16..20)
+        );
     }
 
     #[test]
@@ -724,8 +733,14 @@ mod tests {
         );
 
         assert_eq!(assembly.features.len(), 2);
-        assert_eq!(assembly.features[0].ranges, vec![0..4]);
-        assert_eq!(assembly.features[1].ranges, vec![12..16]);
+        assert_eq!(
+            assembly.features[0].ranges,
+            crate::model::single_range(0..4)
+        );
+        assert_eq!(
+            assembly.features[1].ranges,
+            crate::model::single_range(12..16)
+        );
     }
 
     #[test]
@@ -749,7 +764,10 @@ mod tests {
 
         assert_eq!(assembly.residues, "AAAACCCCGGGGTTTTGGGG");
         assert_eq!(assembly.placements[1].orientation, Orientation::Reverse);
-        assert_eq!(assembly.features[0].ranges, vec![16..20]);
+        assert_eq!(
+            assembly.features[0].ranges,
+            crate::model::single_range(16..20)
+        );
         assert_eq!(assembly.features[0].strand, Strand::Reverse);
     }
 
@@ -918,7 +936,10 @@ mod tests {
 
         assert_eq!(assembly.residues, "AAAACCCCGGGGTTTTAAAA");
         assert_eq!(assembly.placements[1].orientation, Orientation::Reverse);
-        assert_eq!(assembly.features[0].ranges, vec![16..20]);
+        assert_eq!(
+            assembly.features[0].ranges,
+            crate::model::single_range(16..20)
+        );
         assert_eq!(assembly.features[0].strand, Strand::Reverse);
     }
 

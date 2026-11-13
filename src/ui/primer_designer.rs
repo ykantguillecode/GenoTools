@@ -14,7 +14,7 @@ use crate::model::{SeqKind, Sequence, Strand};
 use crate::titlebar;
 use crate::ui::primer_preview::PrimerPreview;
 use crate::ui::sequence_viewer::{
-    PrimerMark, SequenceBlock, base_x, draw_primers, draw_ruler, draw_strands,
+    PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_primers, draw_ruler, draw_strands,
 };
 use crate::ui::window_frame::WindowFrame;
 
@@ -808,13 +808,15 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
             let _ = draw_primers(
                 painter,
                 &marks,
-                &block,
-                seq.len(),
-                forward_top,
-                reverse_top,
-                lane_h,
-                &font,
-                &small,
+                PrimerLayout {
+                    block: &block,
+                    template_len: seq.len(),
+                    forward_top,
+                    reverse_top,
+                    lane_height: lane_h,
+                    base_font: &font,
+                    label_font: &small,
+                },
             );
         });
 }

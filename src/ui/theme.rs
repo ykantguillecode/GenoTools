@@ -16,17 +16,27 @@
 /// cc.egui_ctx.set_theme(eframe::egui::ThemePreference::System);
 /// setup_text_styles(&cc.egui_ctx);
 /// ```
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
 
-use eframe::egui::{self, Color32, CornerRadius, FontId, FontFamily, Stroke, Visuals, TextStyle};
+/// Equivalent to `Color32::from_rgba_unmultiplied`, which is not `const`
+/// in the egui version used by this project.
+const fn rgba_unmultiplied(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(
+        (r as u32 * a as u32 / 255) as u8,
+        (g as u32 * a as u32 / 255) as u8,
+        (b as u32 * a as u32 / 255) as u8,
+        a,
+    )
+}
 
 /// Spacing tokens — use these instead of raw numbers.
 /// Proximity: space INSIDE a group < space AROUND it.
 pub mod spacing {
-    pub const SP_XS: f32 = 4.0;   // Inside tight groups (icon + label)
-    pub const SP_SM: f32 = 8.0;   // Between related controls
-    pub const SP_MD: f32 = 12.0;  // Between groups in a section
-    pub const SP_LG: f32 = 16.0;  // Between sections
-    pub const SP_XL: f32 = 24.0;  // Major sections, panel padding
+    pub const SP_XS: f32 = 4.0; // Inside tight groups (icon + label)
+    pub const SP_SM: f32 = 8.0; // Between related controls
+    pub const SP_MD: f32 = 12.0; // Between groups in a section
+    pub const SP_LG: f32 = 16.0; // Between sections
+    pub const SP_XL: f32 = 24.0; // Major sections, panel padding
     pub const SP_2XL: f32 = 32.0; // Page-level spacing, modals
 }
 
@@ -46,38 +56,38 @@ impl Theme {
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     // Base surfaces
-    pub bg: Color32,           // Window/panel background
-    pub surface: Color32,      // Card/frame background
+    pub bg: Color32,      // Window/panel background
+    pub surface: Color32, // Card/frame background
     pub surface_hover: Color32,
     pub surface_active: Color32,
 
     // Text
-    pub fg: Color32,           // Primary text
-    pub fg_muted: Color32,     // Secondary/metadata text
-    pub fg_subtle: Color32,    // Placeholders, disabled
+    pub fg: Color32,        // Primary text
+    pub fg_muted: Color32,  // Secondary/metadata text
+    pub fg_subtle: Color32, // Placeholders, disabled
 
     // Brand / Accent
-    pub accent: Color32,       // Primary action, links, focus rings
+    pub accent: Color32, // Primary action, links, focus rings
     pub accent_hover: Color32,
     pub accent_active: Color32,
-    pub on_accent: Color32,    // Text on accent background
+    pub on_accent: Color32, // Text on accent background
 
     // Semantic states
-    pub danger: Color32,       // Errors, destructive actions
+    pub danger: Color32, // Errors, destructive actions
     pub danger_hover: Color32,
-    pub danger_bg: Color32,    // Error message background
-    pub success: Color32,      // Accepted, confirmed
+    pub danger_bg: Color32, // Error message background
+    pub success: Color32,   // Accepted, confirmed
     pub success_bg: Color32,
-    pub warning: Color32,      // Warnings, pending
+    pub warning: Color32, // Warnings, pending
     pub warning_bg: Color32,
 
     // Borders / dividers
-    pub border: Color32,       // Default border
-    pub border_strong: Color32,// Focused/selected border
-    pub divider: Color32,      // Subtle separators
+    pub border: Color32,        // Default border
+    pub border_strong: Color32, // Focused/selected border
+    pub divider: Color32,       // Subtle separators
 
     // Selection / highlights
-    pub selection: Color32,    // Text selection, row highlight
+    pub selection: Color32, // Text selection, row highlight
     pub selection_inactive: Color32,
 
     // Overlays (modals, tooltips, dropdowns)
@@ -117,8 +127,8 @@ impl Palette {
         border_strong: Color32::from_rgb(0x5a, 0x5a, 0x5a),
         divider: Color32::from_rgb(0x2d, 0x2d, 0x2d),
 
-        selection: Color32::from_rgba_premultiplied(0x00, 0x7a, 0xcc, 0x40),
-        selection_inactive: Color32::from_rgba_premultiplied(0x6a, 0x6a, 0x6a, 0x40),
+        selection: rgba_unmultiplied(0x00, 0x7a, 0xcc, 0x40),
+        selection_inactive: rgba_unmultiplied(0x6a, 0x6a, 0x6a, 0x40),
 
         overlay_bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
         overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x80),
@@ -154,8 +164,8 @@ impl Palette {
         border_strong: Color32::from_rgb(0xaa, 0xa8, 0xa4),
         divider: Color32::from_rgb(0xe8, 0xe6, 0xe2),
 
-        selection: Color32::from_rgba_premultiplied(0x00, 0x66, 0xaa, 0x33),
-        selection_inactive: Color32::from_rgba_premultiplied(0xaa, 0xa8, 0xa4, 0x33),
+        selection: rgba_unmultiplied(0x00, 0x66, 0xaa, 0x33),
+        selection_inactive: rgba_unmultiplied(0xaa, 0xa8, 0xa4, 0x33),
 
         overlay_bg: Color32::from_rgb(0xff, 0xff, 0xff),
         overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x40),
@@ -321,12 +331,25 @@ pub fn setup_text_styles(ctx: &egui::Context) {
 
         // Base size ~14px
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
+            (
+                TextStyle::Heading,
+                FontId::new(22.0, FontFamily::Proportional),
+            ),
             (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
-            (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
-        ].into();
+            (
+                TextStyle::Monospace,
+                FontId::new(13.0, FontFamily::Monospace),
+            ),
+            (
+                TextStyle::Button,
+                FontId::new(14.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Small,
+                FontId::new(11.0, FontFamily::Proportional),
+            ),
+        ]
+        .into();
 
         ctx.set_style_of(theme, style);
     }

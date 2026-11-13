@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
+use crate::ui::layout::{self, action_bar, divider, form_grid, section_header};
 use crate::ui::theme::{self, palette, spacing};
-use crate::ui::layout::{self, action_bar, divider, section_header, form_grid};
 use eframe::egui::{self, RichText};
 
 use crate::analysis::assembly_primers::{self, ExternalPrimerSites, InternalPrimer};
@@ -433,7 +433,7 @@ pub(crate) struct AssemblyPrimerAddition {
 }
 
 pub(crate) enum AssemblyAction {
-    Create(AssemblyOutput),
+    Create(Box<AssemblyOutput>),
 
     AddPrimer(AssemblyPrimerAddition),
 }
@@ -856,8 +856,8 @@ pub(crate) fn show(
 
                 if state.internal_primers.is_empty() {
                     ui.add_space(spacing::SP_SM);
-                    if layout::primary_action(ui, "Diseñar primers internos") {
-                        if let Ok(assembly) = &result {
+                    if layout::primary_action(ui, "Diseñar primers internos")
+                        && let Ok(assembly) = &result {
                             let fragments = state.fragments(candidates);
                             let reaction = state.reaction(candidates);
 
@@ -878,7 +878,6 @@ pub(crate) fn show(
                                 }
                             }
                         }
-                    }
                 } else {
                     ui.add_space(spacing::SP_SM);
                     egui::Grid::new("assembly_internal_primers")
@@ -927,8 +926,8 @@ pub(crate) fn show(
                                     internal.tm, internal.gc
                                 ));
 
-                                if layout::primary_action(ui, "Añadir a documento") {
-                                    if let Some(part) = state.parts.get(internal.fragment_index) {
+                                if layout::primary_action(ui, "Añadir a documento")
+                                    && let Some(part) = state.parts.get(internal.fragment_index) {
                                         assembly_action = Some(AssemblyAction::AddPrimer(
                                             AssemblyPrimerAddition {
                                                 tab: part.tab,
@@ -936,7 +935,6 @@ pub(crate) fn show(
                                             },
                                         ));
                                     }
-                                }
 
                                 ui.end_row();
                             }
@@ -976,8 +974,8 @@ pub(crate) fn show(
                 let (create_clicked, secondary_clicked) = action_bar(ui, "Crear documento", &["Cancelar"]);
                 let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
 
-                if create_clicked && can_create {
-                    if let (Ok(assembly), Ok(external)) = (&result, &external_pair) {
+                if create_clicked && can_create
+                    && let (Ok(assembly), Ok(external)) = (&result, &external_pair) {
                         let fragments = state.fragments(candidates);
                         let sources = state.sources(candidates);
 
@@ -1037,8 +1035,8 @@ pub(crate) fn show(
                                     state.name.trim().to_owned()
                                 };
 
-                                assembly_action =
-                                    Some(AssemblyAction::Create(AssemblyOutput {
+                                assembly_action = Some(AssemblyAction::Create(Box::new(
+                                    AssemblyOutput {
                                         name: name.clone(),
 
                                         data: product_document(
@@ -1047,13 +1045,13 @@ pub(crate) fn show(
                                             external_primers,
                                             name,
                                         ),
-                                    }));
+                                    },
+                                )));
                             }
 
                             Err(error) => create_error = Some(error),
                         }
                     }
-                }
 
                 if cancel_clicked {
                     state.open = false;
@@ -1062,9 +1060,7 @@ pub(crate) fn show(
             }); // end scroll area
         }); // end modal
 
-    if matches!(assembly_action, Some(AssemblyAction::Create(_))) {
-        state.open = false;
-    } else if modal.should_close() {
+    if matches!(assembly_action, Some(AssemblyAction::Create(_))) || modal.should_close() {
         state.open = false;
     }
 
@@ -1111,10 +1107,12 @@ mod tests {
         let right = dna("Right", "TTTTAAAA");
         let candidates = candidates(&left, &right);
 
-        let mut state = AssemblyState::default();
+        let mut state = AssemblyState {
+            mode: AssemblyMode::Designed,
+            designed_overlap: 4,
+            ..AssemblyState::default()
+        };
 
-        state.mode = AssemblyMode::Designed;
-        state.designed_overlap = 4;
         state.open();
         state.add(0);
         state.add(1);
@@ -1489,10 +1487,12 @@ mod tests {
         let right = dna("Right", "TTTTAAAA");
         let candidates = candidates(&left, &right);
 
-        let mut state = AssemblyState::default();
+        let mut state = AssemblyState {
+            mode: AssemblyMode::Designed,
+            designed_overlap: 4,
+            ..AssemblyState::default()
+        };
 
-        state.mode = AssemblyMode::Designed;
-        state.designed_overlap = 4;
         state.open();
         state.add(0);
         state.add(1);

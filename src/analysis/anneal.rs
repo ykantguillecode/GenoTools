@@ -239,11 +239,11 @@ pub fn find_matches(seq: &Sequence, primer: &str, options: &MatchOptions) -> Vec
                     break;
                 }
 
-                if let Some(maximum) = options.max_three_prime_mismatches {
-                    if three_prime_mismatches > maximum {
-                        rejected = true;
-                        break;
-                    }
+                if let Some(maximum) = options.max_three_prime_mismatches
+                    && three_prime_mismatches > maximum
+                {
+                    rejected = true;
+                    break;
                 }
             }
 

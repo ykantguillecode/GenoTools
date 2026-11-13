@@ -12,8 +12,8 @@ use crate::analysis::layout::{HIDDEN, LaneFilter, compute_lanes};
 use crate::analysis::tm::{self, TmParams};
 use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::ui::sequence_viewer::{
-    PrimerMark, SequenceBlock, base_x, draw_features, draw_primers_with_mismatches, draw_ruler,
-    draw_strands, primer_lane_counts, primer_tooltip,
+    PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_features, draw_primers_with_mismatches,
+    draw_ruler, draw_strands, primer_lane_counts, primer_tooltip,
 };
 
 const INFO_WIDTH: f32 = 220.0;
@@ -272,14 +272,13 @@ impl<'a> PrimerPreview<'a> {
             .ctx()
             .data_mut(|data| data.get_temp::<SearchCache>(cache_id));
 
-        if let Some(cache) = cached {
-            if cache.template.as_ref() == seq.residues.as_str()
-                && cache.topology == seq.topology
-                && cache.binding.as_ref() == self.binding
-                && cache.max_mismatches == max_mismatches
-            {
-                return cache.hits;
-            }
+        if let Some(cache) = cached
+            && cache.template.as_ref() == seq.residues.as_str()
+            && cache.topology == seq.topology
+            && cache.binding.as_ref() == self.binding
+            && cache.max_mismatches == max_mismatches
+        {
+            return cache.hits;
         }
 
         let options = MatchOptions {
@@ -489,13 +488,15 @@ impl<'a> PrimerPreview<'a> {
                     painter,
                     &marks,
                     &mismatch_sets,
-                    &block,
-                    seq.len(),
-                    top + forward_offset,
-                    top + reverse_offset,
-                    primer_lane_h,
-                    &font,
-                    &small,
+                    PrimerLayout {
+                        block: &block,
+                        template_len: seq.len(),
+                        forward_top: top + forward_offset,
+                        reverse_top: top + reverse_offset,
+                        lane_height: primer_lane_h,
+                        base_font: &font,
+                        label_font: &small,
+                    },
                 );
 
                 for fragment in fragments {
@@ -595,14 +596,14 @@ fn preview_ranges(seq: &Sequence, site: &BindingSite, flank: usize) -> Vec<Range
     }
 
     if seq.topology == Topology::Linear {
-        return vec![
+        return crate::model::single_range(
             site.start.saturating_sub(flank)
                 ..site
                     .start
                     .saturating_add(site.len)
                     .saturating_add(flank)
                     .min(n),
-        ];
+        );
     }
 
     let site_len = site.len.min(n);
@@ -620,7 +621,7 @@ fn preview_ranges(seq: &Sequence, site: &BindingSite, flank: usize) -> Vec<Range
     let until_end = n - start;
 
     if width <= until_end {
-        vec![start..start + width]
+        crate::model::single_range(start..start + width)
     } else {
         vec![start..n, 0..width - until_end]
     }
@@ -671,7 +672,10 @@ mod tests {
             direction: Strand::Forward,
         };
 
-        assert_eq!(preview_ranges(&seq, &site, 20), vec![0..14]);
+        assert_eq!(
+            preview_ranges(&seq, &site, 20),
+            crate::model::single_range(0..14)
+        );
     }
 
     #[test]
@@ -730,7 +734,7 @@ mod tests {
                 name: format!("gene{index}"),
                 kind: "gene".into(),
                 strand: Strand::Forward,
-                ranges: vec![40..60],
+                ranges: crate::model::single_range(40..60),
                 qualifiers: vec![],
             })
             .collect();

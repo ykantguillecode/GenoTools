@@ -5,7 +5,7 @@
 //! cachés de análisis ni los resultados derivados.
 
 mod container;
-mod grsx;
+pub(crate) mod grsx;
 mod load;
 mod manifest;
 mod save;
@@ -15,7 +15,8 @@ mod tests;
 
 pub use load::{LoadedSession, load_session};
 
-pub use save::{SessionSaveError, save_session};
+pub use grsx::StoredDocument;
+pub use save::{SessionSaveError, save_session, save_session_snapshots};
 
 /// Versión del formato de sesión.
 pub const SESSION_FORMAT_VERSION: u32 = 1;

@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use super::SeqKind;
 
+/// Construye un `Vec` con un único rango.
+///
+/// Evita `vec![inicio..fin]`, que Clippy interpreta como un vector de
+/// enteros y no como un vector de rangos.
+pub(crate) fn single_range(range: Range<usize>) -> Vec<Range<usize>> {
+    std::iter::once(range).collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Topology {
     Linear,
@@ -175,7 +183,7 @@ mod tests {
             name: "Feature".to_owned(),
             kind: "misc_feature".to_owned(),
             strand: Strand::Forward,
-            ranges: vec![0..4],
+            ranges: crate::model::single_range(0..4),
             qualifiers: Vec::new(),
         });
 

@@ -1,28 +1,59 @@
-use crate::ui::theme::spacing;
+use crate::ui::theme::{palette, spacing};
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::home::{self, HomeAction};
-use crate::model::{DocumentData, SeqKind, Sequence};
+use crate::model::{Feature, SeqKind, Sequence};
 use crate::report;
-use crate::seqview::{self, Document, DocumentDerived, SeqViewState};
+use crate::seqview::{self, Document};
 use crate::ui::alignment_dialog;
-use crate::ui::alignment_dialog::AlignmentDialogState;
+use crate::ui::alignment_dialog::{
+    AlignmentDialogState, DialogResult, MsaRequest, PairwiseRequest,
+};
 use crate::ui::alignment_results_page;
 use crate::ui::alignment_results_page::AlignmentResultsState;
 use crate::ui::assembly_page::{self, AssemblyAction, AssemblyPrimerAddition, AssemblyState};
 use crate::ui::doc_tabs::DocTab;
+use crate::ui::feature_menu::{FeatureAlignments, FeatureRequest};
+use crate::ui::job::{
+    AutosaveJobData, BackgroundJob, CommonScanJob, FeatureAlignmentsJob, FindSimilarJob,
+    JobRequest, JobResult, MsaJob, PairwiseJob,
+};
+use crate::ui::msa_results_page;
+use crate::ui::msa_results_page::MsaResultsState;
+use crate::ui::status_bar;
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
 
 use crate::session::{self, LoadedSession, SessionSaveError};
 
+/// Información ligera de los documentos de secuencia para diálogos y
+/// análisis entre documentos: índice de pestaña, nombre, residuos y tipo.
+type SequenceDocInfo = (usize, String, String, SeqKind);
+
+#[derive(Clone)]
+struct CachedFeatureAlignments {
+    doc_tab: usize,
+    revision: u64,
+    docs_revision: u64,
+    feature: Feature,
+    alignments: FeatureAlignments,
+}
+
 pub enum Tab {
     Home,
     NewSequence,
-    Sequence(Document),
+    Sequence(Box<Document>),
     AlignmentResults(AlignmentResultsState),
+    MsaResults(MsaResultsState),
+}
+
+impl Tab {
+    fn sequence(document: Document) -> Self {
+        Self::Sequence(Box::new(document))
+    }
 }
 
 enum Choice {
@@ -66,6 +97,16 @@ impl Tab {
                 let name = state.query_doc_name.clone();
                 format!("Alignment: {name}")
             }
+
+            Self::MsaResults(state) => {
+                let name = state
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.rows.first())
+                    .map(|row| row.name.clone())
+                    .unwrap_or_else(|| "Multiple".to_owned());
+                format!("MSA: {name}")
+            }
         }
     }
 }
@@ -76,6 +117,24 @@ pub struct GeneRs {
     pub recent_projects: Vec<PathBuf>,
     pub recent_sessions: Vec<PathBuf>,
 
+    /// Archivos del proyecto abierto, ordenados y sin ocultos. Se
+    /// refresca al abrir la carpeta o bajo petición, nunca por frame.
+    pub project_files: Vec<PathBuf>,
+
+    /// Cache de información de documentos de secuencia.
+    ///
+    /// Evita clonar todas las secuencias en cada frame. Las revisiones
+    /// permiten invalidarla solo cuando cambia el contenido.
+    sequence_doc_infos: Arc<Vec<SequenceDocInfo>>,
+    sequence_doc_revisions: Vec<u64>,
+
+    /// Trabajo largo en curso (alineamiento, MSA, escaneo o búsqueda).
+    background_job: Option<BackgroundJob>,
+
+    /// Resultados de alineamientos de features ya calculados para las
+    /// revisiones actuales de los documentos.
+    feature_alignment_cache: Vec<CachedFeatureAlignments>,
+
     pub tabs: Vec<Tab>,
     pub active: usize,
 
@@ -85,6 +144,11 @@ pub struct GeneRs {
     pub notice: Option<String>,
 
     pub pending_close: Option<usize>,
+
+    /// Sesión que se abrirá cuando el usuario decida qué hacer con los
+    /// documentos sin guardar.
+    pending_open_session: Option<PathBuf>,
+
     pub quit_pending: bool,
     pub allow_close: bool,
 
@@ -100,9 +164,62 @@ pub struct GeneRs {
 
     /// Último autoguardado realizado.
     last_autosave: Option<Instant>,
+    autosave_build: Option<AutosaveBuild>,
+    autosave_retry_at: Option<Instant>,
+    autosave_backoff: Duration,
+}
+
+/// Snapshots de autoguardado que se construyen de a un documento por frame,
+/// en lugar de clonar toda la sesión en un solo frame.
+///
+/// La lista de documentos se fija al empezar. Las ediciones que ocurren
+/// mientras se captura no reinician el build: cada documento se captura
+/// una vez y el progreso ya obtenido se conserva. Es una instantánea de
+/// recuperación best-effort, no un corte atómico de toda la sesión.
+struct AutosaveBuild {
+    path: PathBuf,
+    snapshots: Vec<session::StoredDocument>,
+    document_count: usize,
+    active_index: Option<usize>,
+    next: usize,
+}
+
+impl AutosaveBuild {
+    fn new(path: PathBuf, documents: &[&Document], active_index: Option<usize>) -> Self {
+        Self {
+            path,
+            snapshots: Vec::new(),
+            document_count: documents.len(),
+            active_index,
+            next: 0,
+        }
+    }
+
+    fn matches_session(&self, documents: &[&Document]) -> bool {
+        documents.len() == self.document_count
+    }
+
+    fn is_complete(&self) -> bool {
+        self.next == self.document_count
+    }
+
+    /// Captura como máximo un documento. Devuelve `false` si ya terminó.
+    fn capture_next(&mut self, documents: &[&Document]) -> bool {
+        let Some(document) = documents.get(self.next) else {
+            return false;
+        };
+
+        self.snapshots
+            .push(session::StoredDocument::from_document(document));
+        self.next += 1;
+
+        true
+    }
 }
 
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(120);
+const AUTOSAVE_BACKOFF_INITIAL: Duration = Duration::from_secs(30);
+const AUTOSAVE_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 impl Default for GeneRs {
     fn default() -> Self {
@@ -114,6 +231,15 @@ impl Default for GeneRs {
             recent_projects: load_list("recent_projects.txt"),
             recent_sessions: load_recent_sessions(),
 
+            project_files: Vec::new(),
+
+            sequence_doc_infos: Arc::new(Vec::new()),
+            sequence_doc_revisions: Vec::new(),
+
+            background_job: None,
+
+            feature_alignment_cache: Vec::new(),
+
             tabs: vec![Tab::Home],
 
             active: 0,
@@ -122,6 +248,7 @@ impl Default for GeneRs {
             notice: None,
 
             pending_close: None,
+            pending_open_session: None,
             quit_pending: false,
             allow_close: false,
 
@@ -133,11 +260,25 @@ impl Default for GeneRs {
             alignment_dialog: AlignmentDialogState::new(),
 
             last_autosave: None,
+            autosave_build: None,
+            autosave_retry_at: None,
+            autosave_backoff: AUTOSAVE_BACKOFF_INITIAL,
         }
     }
 }
 
 impl GeneRs {
+    fn sequence_file_dialog() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter(
+                "Secuencias",
+                &[
+                    "fa", "fasta", "fna", "faa", "fas", "gb", "gbk", "genbank", "gbff", "dna",
+                ],
+            )
+            .pick_file()
+    }
+
     pub fn open_sequence(&mut self, path: PathBuf) {
         match formats::read_imported_path(&path) {
             Ok(imported) => {
@@ -177,7 +318,7 @@ impl GeneRs {
                         Document::from_import(imported.sequence, path.clone())
                     };
 
-                    self.tabs.push(Tab::Sequence(document));
+                    self.tabs.push(Tab::sequence(document));
                 }
 
                 self.active = self.tabs.len() - 1;
@@ -206,18 +347,74 @@ impl GeneRs {
         save_list("recent_sessions.txt", &self.recent_sessions);
     }
 
-    fn autosave_if_needed(&mut self) {
+    fn autosave_if_needed(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+
+        // Check if autosave background job completed
+        if let Some(job) = self.background_job.take() {
+            match job.try_recv() {
+                Some(JobResult::Autosave { success, error }) => {
+                    if success {
+                        self.last_autosave = Some(now);
+                        self.autosave_retry_at = None;
+                        self.autosave_backoff = AUTOSAVE_BACKOFF_INITIAL;
+                    } else if let Some(error) = error {
+                        self.notice = Some(format!(
+                            "No se pudo autoguardar: {error}. Se reintentará en {} s.",
+                            self.autosave_backoff.as_secs(),
+                        ));
+                        self.autosave_retry_at = Some(now + self.autosave_backoff);
+                        self.autosave_backoff =
+                            (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
+                    }
+                }
+                Some(JobResult::Cancelled) => {
+                    // Worker was cancelled - treat as retry needed
+                    self.autosave_retry_at = Some(now + self.autosave_backoff);
+                    self.autosave_backoff = (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
+                }
+                Some(other) => {
+                    // Put back any unexpected result
+                    self.background_job = Some(job);
+                    self.handle_job_result(other);
+                }
+                None => {
+                    self.background_job = Some(job);
+                }
+            }
+        }
+
         if !self.has_unsaved() {
             self.last_autosave = None;
+            self.autosave_build = None;
+            self.autosave_retry_at = None;
+            return;
+        }
 
+        if self.background_job.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+
+        if let Some(retry_at) = self.autosave_retry_at
+            && retry_at > now
+        {
+            ctx.request_repaint_after(retry_at - now);
             return;
         }
 
         let due = self
             .last_autosave
-            .map_or(true, |started| started.elapsed() >= AUTOSAVE_INTERVAL);
+            .is_none_or(|started| started.elapsed() >= AUTOSAVE_INTERVAL);
 
         if !due {
+            if let Some(started) = self.last_autosave {
+                ctx.request_repaint_after(
+                    AUTOSAVE_INTERVAL
+                        .saturating_sub(started.elapsed())
+                        .max(Duration::from_secs(1)),
+                );
+            }
             return;
         }
 
@@ -225,24 +422,42 @@ impl GeneRs {
             return;
         };
 
-        let documents: Vec<&Document> = self.session_documents();
+        if let Some(mut build) = self.autosave_build.take() {
+            let docs = self.session_documents();
 
-        if documents.is_empty() {
+            if build.matches_session(&docs) {
+                if !build.is_complete() {
+                    build.active_index = self.active_session_index();
+                    build.capture_next(&docs);
+
+                    self.autosave_build = Some(build);
+                    ctx.request_repaint();
+                    return;
+                }
+
+                if !build.snapshots.is_empty() {
+                    let active_index = self.active_session_index();
+                    self.background_job = Some(BackgroundJob::start(JobRequest::Autosave(
+                        AutosaveJobData {
+                            path: build.path,
+                            documents: build.snapshots,
+                            active_index,
+                        },
+                    )));
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                    return;
+                }
+            }
+        }
+
+        let docs = self.session_documents();
+        if docs.is_empty() {
             return;
         }
 
         let active_index = self.active_session_index();
-
-        match session::save_session(&path, &documents, active_index) {
-            Ok(()) => {
-                self.last_autosave = Some(Instant::now());
-            }
-
-            Err(_) => {
-                // No interrumpimos el trabajo por un
-                // fallo transitorio de autoguardado.
-            }
-        }
+        self.autosave_build = Some(AutosaveBuild::new(path, &docs, active_index));
+        ctx.request_repaint();
     }
 
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
@@ -296,7 +511,7 @@ impl GeneRs {
                         self.tabs.retain(|tab| matches!(tab, Tab::Home));
 
                         for document in documents {
-                            self.tabs.push(Tab::Sequence(document));
+                            self.tabs.push(Tab::sequence(document));
                         }
 
                         self.active = active_document.map(|index| index + 1).unwrap_or(1);
@@ -332,7 +547,19 @@ impl GeneRs {
         }
     }
 
+    /// Solicita abrir una sesión.
+    ///
+    /// Si hay documentos sin guardar no se descarta nada: la apertura
+    /// queda pendiente hasta que el usuario confirme en el diálogo.
     pub fn open_session(&mut self, path: PathBuf) {
+        if self.has_unsaved() {
+            self.pending_open_session = Some(path);
+        } else {
+            self.open_session_now(path);
+        }
+    }
+
+    fn open_session_now(&mut self, path: PathBuf) {
         match session::load_session(&path) {
             Ok(LoadedSession {
                 documents,
@@ -347,13 +574,14 @@ impl GeneRs {
 
                 self.error = None;
                 self.notice = None;
+                self.feature_alignment_cache.clear();
 
                 // Conservamos Home y sustituimos los documentos abiertos
                 // por los contenidos en la sesión.
                 self.tabs.retain(|tab| matches!(tab, Tab::Home));
 
                 for document in documents {
-                    self.tabs.push(Tab::Sequence(document));
+                    self.tabs.push(Tab::sequence(document));
                 }
 
                 self.active = active_document.map(|index| index + 1).unwrap_or(1);
@@ -371,11 +599,49 @@ impl GeneRs {
         }
     }
 
+    /// Aplica la decisión del diálogo que protege documentos sucios al
+    /// abrir otra sesión. Está separado de egui para poder probar las tres
+    /// decisiones sin simular un modal.
+    fn resolve_pending_open_session(&mut self, choice: Choice) {
+        let Some(path) = self.pending_open_session.clone() else {
+            return;
+        };
+
+        match choice {
+            Choice::SaveSession => match self.save_session_active(false) {
+                Ok(()) => {
+                    self.pending_open_session = None;
+                    self.open_session_now(path);
+                }
+
+                // El usuario canceló el diálogo de guardado: la apertura
+                // sigue pendiente para que pueda elegir otra opción.
+                Err(SessionSaveError::InvalidSession { .. }) => {}
+
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    self.pending_open_session = None;
+                }
+            },
+
+            Choice::Discard => {
+                self.pending_open_session = None;
+                self.open_session_now(path);
+            }
+
+            Choice::Cancel => {
+                self.pending_open_session = None;
+            }
+
+            _ => {}
+        }
+    }
+
     fn session_documents(&self) -> Vec<&Document> {
         self.tabs
             .iter()
             .filter_map(|tab| match tab {
-                Tab::Sequence(document) => Some(document),
+                Tab::Sequence(document) => Some(document.as_ref()),
 
                 _ => None,
             })
@@ -386,10 +652,8 @@ impl GeneRs {
         let mut index = None;
 
         for (position, tab) in self.tabs.iter().enumerate() {
-            if matches!(tab, Tab::Sequence(_)) {
-                if position == self.active {
-                    index = Some(self.session_documents().len() - 1);
-                }
+            if matches!(tab, Tab::Sequence(_)) && position == self.active {
+                index = Some(self.session_documents().len() - 1);
             }
         }
 
@@ -439,8 +703,13 @@ impl GeneRs {
         let target = {
             let active_document = active_index.and_then(|index| documents.get(index)).copied();
 
-            let existing_path =
-                active_document.and_then(|document| document.storage.save_path.clone());
+            let existing_path = active_document
+                .and_then(|document| document.storage.save_path.clone())
+                .or_else(|| {
+                    documents
+                        .iter()
+                        .find_map(|document| document.storage.save_path.clone())
+                });
 
             if !choose_new_path {
                 existing_path.or_else(|| self.session_dialog(active_document))
@@ -465,10 +734,25 @@ impl GeneRs {
             path.set_extension("grsx");
         }
 
+        self.write_session(path.clone())?;
+        self.remember_session(&path);
+
+        self.error = None;
+
+        self.notice = Some(format!("Sesión guardada en {}.", path.display(),));
+
+        Ok(())
+    }
+
+    /// Guarda todos los documentos en una ruta `.grsx` ya decidida.
+    ///
+    /// No actualiza la lista de sesiones recientes; las pruebas lo usan
+    /// para no tocar la configuración del usuario.
+    fn write_session(&mut self, path: PathBuf) -> Result<(), SessionSaveError> {
+        let active_index = self.active_session_index();
         let document_refs: Vec<&Document> = self.session_documents();
 
         session::save_session(&path, &document_refs, active_index)?;
-        self.remember_session(&path);
 
         for document in self.tabs.iter_mut().filter_map(|tab| match tab {
             Tab::Sequence(document) => Some(document),
@@ -480,11 +764,27 @@ impl GeneRs {
             document.mark_saved();
         }
 
-        self.error = None;
-
-        self.notice = Some(format!("Sesión guardada en {}.", path.display(),));
-
         Ok(())
+    }
+
+    /// Guardado nativo usado por Ctrl+S y por el menú File.
+    fn save_native_active(&mut self, choose_new_path: bool) {
+        if let Err(error) = self.try_save_native(choose_new_path) {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    /// Variante que distingue cancelación, éxito y error para los
+    /// diálogos de cierre: solo se cierra si el guardado terminó bien.
+    fn try_save_native(&mut self, choose_new_path: bool) -> Result<bool, SessionSaveError> {
+        match self.save_session_active(choose_new_path) {
+            Ok(()) => Ok(true),
+
+            // Cancelar o no tener documentos no es un error visible.
+            Err(SessionSaveError::InvalidSession { .. }) => Ok(false),
+
+            Err(error) => Err(error),
+        }
     }
 
     fn save_all(&mut self) {
@@ -507,6 +807,7 @@ impl GeneRs {
         let mut groups: Vec<(PathBuf, Vec<usize>)> = Vec::new();
         let mut failures = Vec::new();
         let mut saved_count = 0;
+        let mut cancelled_count = 0;
 
         for index in dirty_indices {
             let path = match self.tabs.get(index) {
@@ -527,13 +828,7 @@ impl GeneRs {
             };
 
             let Some(mut path) = path else {
-                if let Some(Tab::Sequence(document)) = self.tabs.get(index) {
-                    failures.push(SaveAllFailure {
-                        name: document.data.sequence.name.clone(),
-                        path: PathBuf::from("(sin destino)"),
-                        reason: "guardado cancelado por el usuario".to_owned(),
-                    });
-                }
+                cancelled_count += 1;
                 continue;
             };
 
@@ -579,7 +874,7 @@ impl GeneRs {
             let documents: Vec<&Document> = all_indices
                 .iter()
                 .filter_map(|&index| match self.tabs.get(index) {
-                    Some(Tab::Sequence(document)) => Some(document),
+                    Some(Tab::Sequence(document)) => Some(document.as_ref()),
                     _ => None,
                 })
                 .collect();
@@ -611,8 +906,17 @@ impl GeneRs {
 
         self.error = None;
         if failures.is_empty() {
-            self.notice =
-                Some("Todos los documentos modificados se guardaron correctamente.".to_owned());
+            if cancelled_count == 0 {
+                self.notice =
+                    Some("Todos los documentos modificados se guardaron correctamente.".to_owned());
+            } else if saved_count == 0 {
+                self.notice = Some("Guardado cancelado.".to_owned());
+            } else {
+                self.notice = Some(format!(
+                    "Se guardaron {saved_count} documento(s); se canceló el guardado de \
+                     {cancelled_count}."
+                ));
+            }
         } else {
             let details = failures
                 .iter()
@@ -672,7 +976,7 @@ impl GeneRs {
         let name = self.unique_document_name(&document.data.sequence.name);
         let mut duplicate = document.duplicate();
         duplicate.data.sequence.name = name;
-        self.tabs.push(Tab::Sequence(duplicate));
+        self.tabs.push(Tab::sequence(duplicate));
         self.active = self.tabs.len() - 1;
     }
 
@@ -681,10 +985,10 @@ impl GeneRs {
             return;
         };
         let name = self.unique_document_name(&format!("{} selection", document.data.sequence.name));
-        let Some(selection) = document.from_selection(name) else {
+        let Some(selection) = document.selection_copy(name) else {
             return;
         };
-        self.tabs.push(Tab::Sequence(selection));
+        self.tabs.push(Tab::sequence(selection));
         self.active = self.tabs.len() - 1;
     }
 
@@ -696,7 +1000,7 @@ impl GeneRs {
         let name = self.unique_versioned_name(&base);
         let mut copy = document.duplicate();
         copy.data.sequence.name = name;
-        self.tabs.push(Tab::Sequence(copy));
+        self.tabs.push(Tab::sequence(copy));
         self.active = self.tabs.len() - 1;
     }
 
@@ -826,9 +1130,9 @@ impl GeneRs {
             ui.label(format!("«{name}» contiene cambios sin guardar.",));
 
             ui.weak(
-                "El guardado completo del documento todavía \
-                 no está implementado. Exportar FASTA o GenBank \
-                 no conserva los primers ni las condiciones de PCR.",
+                "Guardar conserva la secuencia, las anotaciones, los primers \
+                 y las condiciones de PCR en un archivo .grsx. Exportar a \
+                 FASTA o GenBank no conserva todos esos datos.",
             );
 
             ui.add_space(spacing::SP_MD);
@@ -838,7 +1142,7 @@ impl GeneRs {
                     choice = Some(Choice::Export);
                 }
 
-                if ui.button("Guardar sesión…").clicked() {
+                if ui.button("Guardar").clicked() {
                     choice = Some(Choice::SaveSession);
                 }
 
@@ -879,15 +1183,15 @@ impl GeneRs {
             Some(Choice::SaveSession) => {
                 self.active = index;
 
-                match self.save_session_active(true) {
-                    Ok(()) => {
+                match self.try_save_native(false) {
+                    Ok(true) => {
                         self.close_tab(index);
                         self.pending_close = None;
                     }
 
-                    Err(SessionSaveError::InvalidSession { .. }) => {
-                        self.pending_close = None;
-                    }
+                    // El usuario canceló el guardado: seguirá abierto
+                    // el diálogo para que pueda elegir otra opción.
+                    Ok(false) => {}
 
                     Err(error) => {
                         self.error = Some(error.to_string());
@@ -902,6 +1206,80 @@ impl GeneRs {
             }
 
             None => {}
+        }
+    }
+
+    fn pending_open_session_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.pending_open_session.clone() else {
+            return;
+        };
+
+        let names: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Sequence(document) if document.is_dirty() => {
+                    Some(document.data.sequence.name.clone())
+                }
+
+                _ => None,
+            })
+            .collect();
+
+        if names.is_empty() {
+            self.pending_open_session = None;
+            self.open_session_now(path);
+            return;
+        }
+
+        let mut choice = None;
+
+        let modal = egui::Modal::new(egui::Id::NULL.with("open_session_modal")).show(ctx, |ui| {
+            ui.set_width(460.0);
+
+            ui.heading("Cambios pendientes");
+
+            ui.add_space(spacing::SP_XS);
+
+            ui.label(format!(
+                "Vas a abrir «{}». Estos documentos contienen cambios sin guardar:",
+                home::file_name(&path),
+            ));
+
+            for name in &names {
+                ui.label(format!("• {name}",));
+            }
+
+            ui.add_space(spacing::SP_SM);
+
+            ui.weak(
+                "Guardar escribe la sesión completa en un archivo .grsx. \
+                 Descartar perderá los cambios de los documentos actuales.",
+            );
+
+            ui.add_space(spacing::SP_MD);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Guardar y abrir").clicked() {
+                    choice = Some(Choice::SaveSession);
+                }
+
+                if ui.button("Descartar y abrir").clicked() {
+                    choice = Some(Choice::Discard);
+                }
+
+                if ui.button("Cancelar").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+
+        if let Some(choice) = choice {
+            self.resolve_pending_open_session(choice);
         }
     }
 
@@ -939,7 +1317,7 @@ impl GeneRs {
 
                 document.data.sequence.name = name;
 
-                self.tabs.push(Tab::Sequence(document));
+                self.tabs.push(Tab::sequence(document));
 
                 self.active = self.tabs.len() - 1;
 
@@ -959,46 +1337,472 @@ impl GeneRs {
             return;
         }
 
-        // Collect sequence document info (tab index, name, sequence, kind)
-        let seq_doc_infos: Vec<(usize, String, String, SeqKind)> = self.tabs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, tab)| {
-                if let Tab::Sequence(doc) = tab {
-                    Some((i, doc.data.sequence.name.clone(), doc.data.sequence.residues.clone(), doc.data.sequence.kind))
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        let output = alignment_dialog::show(ctx, &mut self.alignment_dialog, &seq_doc_infos);
+        let seq_doc_infos = Arc::clone(&self.sequence_doc_infos);
+        let output =
+            alignment_dialog::show(ctx, &mut self.alignment_dialog, seq_doc_infos.as_slice());
 
         if let Some(result) = output {
-            // Run the alignment
-            let alignment = crate::analysis::alignment::align_pairwise(&result.query, &result.target, &result.config);
+            if self.background_job.is_some() {
+                self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                return;
+            }
 
-            // Get query document name and tab index for "Save as Feature"
-            let query_doc_name = if self.alignment_dialog.use_manual_query {
-                "Manual Sequence".to_string()
-            } else if let Some(idx) = self.alignment_dialog.query_doc {
-                self.tabs.get(idx).and_then(|tab| match tab {
+            match result {
+                DialogResult::Pairwise(request) => self.start_pairwise_job(request),
+                DialogResult::Multiple(request) => self.start_msa_job(request),
+            }
+        }
+    }
+
+    fn start_pairwise_job(&mut self, request: PairwiseRequest) {
+        let query_doc_name = if self.alignment_dialog.use_manual_query {
+            self.alignment_dialog
+                .manual_query_name
+                .clone()
+                .unwrap_or_else(|| "Manual Sequence".to_string())
+        } else if let Some(idx) = self.alignment_dialog.query_doc {
+            self.tabs
+                .get(idx)
+                .and_then(|tab| match tab {
                     Tab::Sequence(doc) => Some(doc.data.sequence.name.clone()),
                     _ => None,
-                }).unwrap_or_else(|| "Unknown".to_string())
-            } else {
-                "Unknown".to_string()
-            };
+                })
+                .unwrap_or_else(|| "Unknown".to_string())
+        } else {
+            "Unknown".to_string()
+        };
 
-            let query_doc_tab = self.alignment_dialog.query_doc;
+        let job = PairwiseJob {
+            query: request.query,
+            target: request.target,
+            config: request.config,
+            query_doc_name,
+            query_doc_tab: self.alignment_dialog.query_doc,
+            query_offset: request.query_offset,
+        };
 
-            // Create new alignment results tab
-            let results_state = AlignmentResultsState::new(alignment, query_doc_name, query_doc_tab);
-            self.tabs.push(Tab::AlignmentResults(results_state));
-            self.active = self.tabs.len() - 1;
+        self.background_job = Some(BackgroundJob::start(JobRequest::Pairwise(job)));
+        self.error = None;
+        self.notice = Some("Alineamiento iniciado en segundo plano.".to_owned());
+    }
 
-            self.error = None;
-            self.notice = Some("Alineamiento completado. Resultados abiertos en una pestaña nueva.".to_owned());
+    fn start_msa_job(&mut self, request: MsaRequest) {
+        let job = MsaJob {
+            inputs: request.sequences,
+            config: request.config,
+        };
+
+        self.background_job = Some(BackgroundJob::start(JobRequest::Msa(job)));
+        self.error = None;
+        self.notice = Some("Alineamiento múltiple iniciado en segundo plano.".to_owned());
+    }
+
+    /// Inicia el escaneo pendiente del documento, si no hay otro trabajo.
+    fn start_pending_common_scan(&mut self, tab_index: usize) {
+        if self.background_job.is_some() {
+            return;
+        }
+
+        let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) else {
+            return;
+        };
+
+        let Some(scope) = document.view.feature_ui.common.take_scan() else {
+            return;
+        };
+
+        let len = document.data.sequence.len();
+        let (start, end) = match scope {
+            crate::ui::common_features::ScanScope::Document => (0, len),
+            crate::ui::common_features::ScanScope::Range(range) => {
+                (range.start.min(len), range.end.min(len))
+            }
+        };
+
+        if start >= end {
+            document.view.feature_ui.common.message =
+                Some("El rango de búsqueda está vacío.".to_owned());
+            return;
+        }
+
+        if document.data.sequence.kind == SeqKind::Protein {
+            document.view.feature_ui.common.message =
+                Some("La biblioteca de features comunes es de nucleótidos.".to_owned());
+            return;
+        }
+
+        let job = CommonScanJob {
+            doc_tab: tab_index,
+            revision: document.history.version,
+            kind: document.data.sequence.kind,
+            sequence: document.data.sequence.residues.clone(),
+            start,
+            end,
+        };
+
+        document.view.feature_ui.common.panel_open = true;
+        document.view.feature_ui.common.show_on_map = true;
+        document.view.feature_ui.common.message = Some("Buscando features comunes…".to_owned());
+        self.background_job = Some(BackgroundJob::start(JobRequest::CommonScan(job)));
+        self.error = None;
+    }
+
+    /// Inicia los alineamientos de la pestaña de propiedades, si hay
+    /// una petición pendiente y no hay otro trabajo en curso.
+    fn start_pending_feature_alignments(&mut self, tab_index: usize) {
+        if self.background_job.is_some() {
+            return;
+        }
+
+        // La petición puede nacer en este mismo frame después de una edición;
+        // refrescamos antes de copiar `docs` y calcular la revisión global.
+        self.refresh_sequence_doc_infos();
+
+        let Some((feature, sequence, revision)) =
+            self.tabs.get_mut(tab_index).and_then(|tab| match tab {
+                Tab::Sequence(document) => {
+                    document
+                        .view
+                        .feature_ui
+                        .take_alignments_request()
+                        .map(|feature| {
+                            (
+                                feature,
+                                document.data.sequence.clone(),
+                                document.history.version,
+                            )
+                        })
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+
+        let docs_revision = self.docs_revision_hash();
+        let cached = self
+            .feature_alignment_cache
+            .iter()
+            .find(|cached| {
+                cached.doc_tab == tab_index
+                    && cached.revision == revision
+                    && cached.docs_revision == docs_revision
+                    && cached.feature == feature
+            })
+            .cloned();
+
+        if let Some(cached) = cached {
+            if let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) {
+                document
+                    .view
+                    .feature_ui
+                    .finish_alignments(&feature, cached.alignments);
+            }
+            return;
+        }
+
+        let docs: Vec<(usize, String, String, SeqKind)> =
+            self.sequence_doc_infos.iter().cloned().collect();
+
+        if let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) {
+            document.view.feature_ui.begin_alignments(&feature);
+        }
+
+        let job = FeatureAlignmentsJob {
+            doc_tab: tab_index,
+            revision,
+            docs_revision,
+            feature,
+            sequence,
+            docs,
+        };
+        self.background_job = Some(BackgroundJob::start(JobRequest::FeatureAlignments(job)));
+        self.error = None;
+    }
+
+    fn handle_job_result(&mut self, result: JobResult) {
+        match result {
+            JobResult::Pairwise {
+                alignment,
+                query_doc_name,
+                query_doc_tab,
+                query_offset,
+            } => {
+                self.tabs
+                    .push(Tab::AlignmentResults(AlignmentResultsState::new(
+                        alignment,
+                        query_doc_name,
+                        query_doc_tab,
+                        query_offset,
+                    )));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(
+                    "Alineamiento completado. Resultados abiertos en una pestaña nueva.".to_owned(),
+                );
+            }
+            JobResult::Msa(Ok(result)) => {
+                self.tabs
+                    .push(Tab::MsaResults(MsaResultsState::new(result)));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(
+                    "Alineamiento múltiple completado. Resultados abiertos en una pestaña nueva."
+                        .to_owned(),
+                );
+            }
+            JobResult::Msa(Err(error)) => {
+                self.notice = None;
+                self.error = Some(format!("No se pudo alinear: {error}"));
+            }
+            JobResult::CommonScan {
+                doc_tab,
+                revision,
+                start,
+                end,
+                matches,
+            } => {
+                let Some(Tab::Sequence(document)) = self.tabs.get_mut(doc_tab) else {
+                    return;
+                };
+
+                if document.history.version != revision {
+                    document.view.feature_ui.common.message =
+                        Some("El documento cambió; descarta el resultado del escaneo.".to_owned());
+                    return;
+                }
+
+                let count = matches.len();
+                document.derived.common_feature_matches = matches;
+                document.view.feature_ui.common.panel_open = true;
+                document.view.feature_ui.common.show_on_map = true;
+                document.view.feature_ui.common.message = Some(format!(
+                    "{count} coincidencia(s) en el rango {}..{}.",
+                    start + 1,
+                    end
+                ));
+                let name = document.data.sequence.name.clone();
+                self.notice = Some(format!(
+                    "{count} coincidencia(s) de features comunes en «{name}»."
+                ));
+                self.error = None;
+            }
+            JobResult::FeatureAlignments {
+                doc_tab,
+                revision,
+                docs_revision,
+                feature,
+                alignments,
+            } => {
+                let docs_changed = self.docs_revision_hash() != docs_revision;
+                let Some(Tab::Sequence(document)) = self.tabs.get_mut(doc_tab) else {
+                    return;
+                };
+
+                if docs_changed || document.history.version != revision {
+                    document.view.feature_ui.fail_alignments(
+                        &feature,
+                        "El documento cambió; vuelve a calcular los alineamientos.".to_owned(),
+                    );
+                    return;
+                }
+
+                let cached_alignments = alignments.clone();
+                document
+                    .view
+                    .feature_ui
+                    .finish_alignments(&feature, alignments);
+
+                self.feature_alignment_cache.retain(|cached| {
+                    !(cached.doc_tab == doc_tab
+                        && cached.revision == revision
+                        && cached.docs_revision == docs_revision
+                        && cached.feature == feature)
+                });
+                self.feature_alignment_cache.push(CachedFeatureAlignments {
+                    doc_tab,
+                    revision,
+                    docs_revision,
+                    feature,
+                    alignments: cached_alignments,
+                });
+            }
+            JobResult::FindSimilar {
+                name,
+                target_name,
+                best,
+            } => {
+                let Some((alignment, reversed)) = best else {
+                    self.notice = None;
+                    self.error = Some(format!(
+                        "No se encontró una coincidencia local para «{name}» en «{target_name}»."
+                    ));
+                    return;
+                };
+
+                let label = if reversed {
+                    format!("{name} (reverse complement)")
+                } else {
+                    name.clone()
+                };
+                let target_start = alignment.target_start + 1;
+                let target_end = alignment.target_end;
+                self.tabs
+                    .push(Tab::AlignmentResults(AlignmentResultsState::new(
+                        alignment,
+                        format!("Feature: {label}"),
+                        None,
+                        0,
+                    )));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(format!(
+                    "Mejor coincidencia local de «{name}» en «{target_name}»: {target_start}..{target_end}."
+                ));
+            }
+            JobResult::Failed(error) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.feature_ui.cancel_alignments();
+                }
+                self.notice = None;
+                self.error = Some(error);
+            }
+            JobResult::Cancelled => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.feature_ui.cancel_alignments();
+                }
+                self.notice = Some("Trabajo cancelado.".to_owned());
+            }
+            JobResult::Autosave { success, error } => {
+                if success {
+                    self.last_autosave = Some(Instant::now());
+                    self.autosave_retry_at = None;
+                    self.autosave_backoff = AUTOSAVE_BACKOFF_INITIAL;
+                } else if let Some(error) = error {
+                    self.notice = Some(format!(
+                        "No se pudo autoguardar: {error}. Se reintentará en {} s.",
+                        self.autosave_backoff.as_secs()
+                    ));
+                    self.autosave_retry_at = Some(Instant::now() + self.autosave_backoff);
+                    self.autosave_backoff = (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
+                }
+            }
+        }
+    }
+
+    fn background_job_ui(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &self.background_job {
+            let mut cancel = false;
+
+            egui::Window::new("Trabajo en curso")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(job.label());
+                    });
+                    ui.weak(format!("{:.1}s", job.elapsed().as_secs_f32()));
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+
+            ctx.request_repaint_after(Duration::from_millis(100));
+
+            if cancel {
+                job.cancel();
+                self.background_job = None;
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.feature_ui.cancel_alignments();
+                }
+                self.notice = Some("Trabajo cancelado.".to_owned());
+                return;
+            }
+        }
+
+        let Some(job) = self.background_job.take() else {
+            return;
+        };
+
+        match job.try_recv() {
+            Some(result) => self.handle_job_result(result),
+            None => self.background_job = Some(job),
+        }
+    }
+
+    fn handle_feature_request(&mut self, request: FeatureRequest) {
+        match request {
+            FeatureRequest::Align {
+                name,
+                sequence,
+                kind,
+            } => {
+                self.alignment_dialog
+                    .open_with_query(&name, &sequence, kind);
+            }
+            FeatureRequest::FindSimilar {
+                name,
+                sequence,
+                kind,
+            } => {
+                let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+                    return;
+                };
+                let target = document.data.sequence.residues.clone();
+                let target_name = document.data.sequence.name.clone();
+
+                if target.is_empty() {
+                    self.error = Some("El documento no contiene una secuencia.".to_owned());
+                    return;
+                }
+
+                if self.background_job.is_some() {
+                    self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                    return;
+                }
+
+                let job = FindSimilarJob {
+                    name,
+                    query: sequence,
+                    target,
+                    target_name,
+                    kind,
+                };
+                self.background_job = Some(BackgroundJob::start(JobRequest::FindSimilar(job)));
+                self.error = None;
+                self.notice = Some("Buscando coincidencia en segundo plano…".to_owned());
+            }
+            FeatureRequest::Extract {
+                name,
+                sequence,
+                kind,
+            } => {
+                let source_name = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|tab| match tab {
+                        Tab::Sequence(document) => Some(document.data.sequence.name.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "document".to_owned());
+                let name = self.available_document_name(&format!("{name} extract"));
+                let sequence = Sequence {
+                    name: name.clone(),
+                    description: format!("Extracted from {source_name}"),
+                    kind,
+                    topology: crate::model::Topology::Linear,
+                    residues: sequence,
+                    features: Vec::new(),
+                    warnings: Vec::new(),
+                };
+
+                self.tabs.push(Tab::sequence(Document::new(sequence)));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(format!("Feature extraída en el documento «{name}»."));
+            }
         }
     }
 
@@ -1052,6 +1856,153 @@ impl GeneRs {
         }
     }
 
+    /// Reconstruye la cache de documentos solo si cambió alguno.
+    ///
+    /// La comprobación es barata: nombre, longitud, tipo y revisión del
+    /// historial. Al editar solo se reemplaza la entrada del documento
+    /// afectado; los documentos sin cambios conservan sus residuos.
+    fn refresh_sequence_doc_infos(&mut self) {
+        if self.sequence_doc_infos_are_current() {
+            return;
+        }
+
+        let documents: Vec<(usize, &Document)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| match tab {
+                Tab::Sequence(document) => Some((index, document.as_ref())),
+                _ => None,
+            })
+            .collect();
+
+        let same_structure = self.sequence_doc_infos.len() == documents.len()
+            && self.sequence_doc_revisions.len() == documents.len()
+            && self
+                .sequence_doc_infos
+                .iter()
+                .zip(&documents)
+                .all(|((cached_index, ..), (index, _))| cached_index == index);
+
+        if !same_structure {
+            let mut infos = Vec::with_capacity(documents.len());
+            let mut revisions = Vec::with_capacity(documents.len());
+
+            for (index, document) in documents {
+                infos.push((
+                    index,
+                    document.data.sequence.name.clone(),
+                    document.data.sequence.residues.clone(),
+                    document.data.sequence.kind,
+                ));
+                revisions.push(document.history.version);
+            }
+
+            self.sequence_doc_infos = Arc::new(infos);
+            self.sequence_doc_revisions = revisions;
+            self.feature_alignment_cache.clear();
+            return;
+        }
+
+        // Solo la entrada del documento que cambió necesita una copia nueva.
+        // Las demás conservan sus `String`, de modo que editar un documento
+        // no vuelve a copiar los residuos de toda la sesión.
+        let mut updates = Vec::new();
+
+        for (position, ((index, document), revision)) in documents
+            .iter()
+            .zip(&self.sequence_doc_revisions)
+            .enumerate()
+        {
+            let (_, name, residues, kind) = &self.sequence_doc_infos[position];
+
+            if *name != document.data.sequence.name
+                || residues.len() != document.data.sequence.residues.len()
+                || *kind != document.data.sequence.kind
+                || *revision != document.history.version
+            {
+                updates.push((
+                    position,
+                    (
+                        *index,
+                        document.data.sequence.name.clone(),
+                        document.data.sequence.residues.clone(),
+                        document.data.sequence.kind,
+                    ),
+                    document.history.version,
+                ));
+            }
+        }
+
+        drop(documents);
+
+        if updates.is_empty() {
+            return;
+        }
+
+        let infos = Arc::make_mut(&mut self.sequence_doc_infos);
+
+        for (position, info, revision) in updates {
+            infos[position] = info;
+            self.sequence_doc_revisions[position] = revision;
+        }
+    }
+
+    fn docs_revision_hash(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = DefaultHasher::new();
+        self.sequence_doc_revisions.hash(&mut hasher);
+
+        // La dirección de la cache distingue una sesión/documento sustituido
+        // aunque las revisiones vuelvan a empezar en cero.
+        (Arc::as_ptr(&self.sequence_doc_infos) as usize).hash(&mut hasher);
+
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if matches!(tab, Tab::Sequence(_)) {
+                index.hash(&mut hasher);
+            }
+        }
+
+        hasher.finish()
+    }
+
+    fn sequence_doc_infos_are_current(&self) -> bool {
+        if self.sequence_doc_infos.len() != self.sequence_doc_revisions.len() {
+            return false;
+        }
+
+        let mut documents = self.tabs.iter().enumerate().filter_map(|(index, tab)| {
+            if let Tab::Sequence(document) = tab {
+                Some((index, document))
+            } else {
+                None
+            }
+        });
+
+        for ((tab, name, residues, kind), revision) in self
+            .sequence_doc_infos
+            .iter()
+            .zip(&self.sequence_doc_revisions)
+        {
+            let Some((index, document)) = documents.next() else {
+                return false;
+            };
+
+            if *tab != index
+                || *name != document.data.sequence.name
+                || residues.len() != document.data.sequence.residues.len()
+                || *kind != document.data.sequence.kind
+                || *revision != document.history.version
+            {
+                return false;
+            }
+        }
+
+        documents.next().is_none()
+    }
+
     pub fn open_project(&mut self, path: PathBuf) {
         self.recent_projects.retain(|candidate| candidate != &path);
 
@@ -1061,7 +2012,18 @@ impl GeneRs {
 
         save_list("recent_projects.txt", &self.recent_projects);
 
-        self.project_folder = Some(path);
+        self.project_folder = Some(path.clone());
+
+        match read_project_files(&path) {
+            Ok(files) => {
+                self.project_files = files;
+                self.error = None;
+            }
+            Err(error) => {
+                self.project_files.clear();
+                self.error = Some(error);
+            }
+        }
     }
 
     fn open_new_tab(&mut self) {
@@ -1094,7 +2056,7 @@ impl GeneRs {
         let document = Document::new(Sequence::new_empty(kind));
 
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            *tab = Tab::Sequence(document);
+            *tab = Tab::sequence(document);
         }
     }
 
@@ -1335,9 +2297,9 @@ impl GeneRs {
             ui.add_space(spacing::SP_SM);
 
             ui.weak(
-                "El guardado completo todavía no está implementado. \
-                 Puedes exportar las secuencias, pero eso no \
-                 conserva todos los datos de los documentos.",
+                "Guardar escribe la sesión completa en un archivo .grsx, \
+                 incluyendo anotaciones, primers y condiciones de PCR. \
+                 Exportar las secuencias no conserva todos esos datos.",
             );
 
             ui.add_space(spacing::SP_MD);
@@ -1347,7 +2309,7 @@ impl GeneRs {
                     choice = Some(Choice::Export);
                 }
 
-                if ui.button("Guardar sesión…").clicked() {
+                if ui.button("Guardar").clicked() {
                     choice = Some(Choice::SaveSession);
                 }
 
@@ -1397,14 +2359,14 @@ impl GeneRs {
                 self.quit_pending = false;
             }
 
-            Some(Choice::SaveSession) => match self.save_session_active(true) {
-                Ok(()) => {
+            Some(Choice::SaveSession) => match self.try_save_native(false) {
+                Ok(true) => {
                     self.quit(ctx);
                 }
 
-                Err(SessionSaveError::InvalidSession { .. }) => {
-                    self.quit_pending = false;
-                }
+                // El usuario canceló el guardado: seguirá abierto el
+                // diálogo para que pueda elegir otra opción.
+                Ok(false) => {}
 
                 Err(error) => {
                     self.error = Some(error.to_string());
@@ -1449,6 +2411,8 @@ impl eframe::App for GeneRs {
 
         self.active = self.active.min(self.tabs.len() - 1);
 
+        self.refresh_sequence_doc_infos();
+
         let menu_state = self.menu_state();
 
         let close_clicked = titlebar::show(ui, "gene-rs", &menu_state, &mut action);
@@ -1482,14 +2446,20 @@ impl eframe::App for GeneRs {
         });
 
         if save {
-            self.export_active(false);
+            self.save_native_active(false);
         } else if save_as {
-            self.export_active(true);
+            self.save_native_active(true);
         } else if save_session {
-            let _ = self.save_session_active(false);
+            self.save_native_active(false);
         } else if save_session_as {
-            let _ = self.save_session_active(true);
+            self.save_native_active(true);
         }
+
+        // Root panel: Tab bar (above toolbar)
+        tabs::show_contents(ui, self, &mut action);
+
+        // Root panel: Toolbar
+        home::toolbar_contents(ui, &mut action);
 
         egui::Panel::left("project_panel")
             .default_size(220.0)
@@ -1500,16 +2470,14 @@ impl eframe::App for GeneRs {
 
         let mut new_document: Option<Document> = None;
 
+        // Central panel: Document content only
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
             .show(ui, |ui| {
-                tabs::show(ui, self, &mut action);
-
-                home::toolbar(ui, &mut action);
-
                 if let Some(error) = &self.error {
                     ui.horizontal(|ui| {
-                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        let p = palette(ui);
+                        ui.colored_label(p.danger, error);
 
                         if ui.small_button("×").clicked() {
                             dismiss_error = true;
@@ -1534,21 +2502,10 @@ impl eframe::App for GeneRs {
                 let is_newseq = matches!(self.tabs.get(index), Some(Tab::NewSequence));
                 let is_sequence = matches!(self.tabs.get(index), Some(Tab::Sequence(_)));
 
-                // Collect sequence document info for alignment dialog (names, indices, sequences)
-                let seq_doc_infos: Vec<(usize, String, String, SeqKind)> = self.tabs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, tab)| {
-                        if let Tab::Sequence(doc) = tab {
-                            Some((i, doc.data.sequence.name.clone(), doc.data.sequence.residues.clone(), doc.data.sequence.kind))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-
                 // Check for alignment results tab
-                let is_alignment_results = matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
+                let is_alignment_results =
+                    matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
+                let is_msa_results = matches!(self.tabs.get(index), Some(Tab::MsaResults(_)));
 
                 if is_home {
                     home::content(ui, self, &mut action);
@@ -1556,38 +2513,39 @@ impl eframe::App for GeneRs {
                     newseq::show(ui, &mut action);
                 } else if is_sequence {
                     // Now mutably borrow the specific document
+                    let mut feature_request = None;
                     if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
-                        new_document = seqview::show(ui, document, &seq_doc_infos);
+                        new_document = seqview::show(ui, document);
+                        feature_request = document.view.feature_ui.take_request();
+                    }
+                    if let Some(request) = feature_request {
+                        self.handle_feature_request(request);
+                    }
+
+                    if new_document.is_none() {
+                        self.start_pending_common_scan(index);
+                        self.start_pending_feature_alignments(index);
                     }
                 } else if is_alignment_results {
                     // Handle alignment results tab - extract data first to avoid borrow conflicts
-                    let (query_doc_tab, _alignment_clone, _close_requested) = {
+                    let (query_doc_tab, query_offset, _close_requested) = {
                         if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
                             let query_doc_tab = state.query_doc_tab;
-                            let alignment_clone = state.alignment.clone();
-                            (query_doc_tab, alignment_clone, false)
+                            let query_offset = state.query_offset;
+                            (query_doc_tab, query_offset, false)
                         } else {
-                            (None, None, false)
+                            (None, 0, false)
                         }
                     };
 
-                    // Need a dummy document for the alignment results page
-                    let mut dummy_data = DocumentData::new(Sequence::new_empty(SeqKind::Dna));
-                    let mut dummy_view = SeqViewState::new(&dummy_data.sequence);
-                    let mut dummy_derived = DocumentDerived::new(&dummy_data.sequence);
-                    let marks = crate::search::Marks::empty();
-
                     let mut close_tab = false;
-                    let mut save_feature_alignment: Option<crate::analysis::alignment::Alignment> = None;
+                    let mut save_feature_alignment: Option<crate::analysis::alignment::Alignment> =
+                        None;
 
                     if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
                         alignment_results_page::show(
                             ui,
                             state,
-                            &mut dummy_data,
-                            &mut dummy_view,
-                            &mut dummy_derived,
-                            &marks,
                             &mut |alignment, _| {
                                 save_feature_alignment = Some(alignment.clone());
                             },
@@ -1598,24 +2556,48 @@ impl eframe::App for GeneRs {
                     }
 
                     // Handle save as feature after the UI call to avoid borrow conflicts
-                    if let Some(alignment) = save_feature_alignment {
-                        if let Some(tab_idx) = query_doc_tab {
-                            if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(tab_idx) {
-                                let feature = crate::model::Feature {
-                                    name: format!("Alignment: {}", alignment.target),
-                                    kind: "alignment".to_owned(),
-                                    strand: crate::model::Strand::Forward,
-                                    ranges: vec![alignment.query_start..alignment.query_end],
-                                    qualifiers: vec![
-                                        ("target".to_owned(), alignment.target.clone()),
-                                        ("identity".to_owned(), format!("{:.1}%", alignment.identity)),
-                                        ("score".to_owned(), alignment.score.to_string()),
-                                    ],
-                                };
-                                doc.data.sequence.features.push(feature);
-                                self.notice = Some("Feature añadida al documento query.".to_owned());
-                            }
+                    if let Some(alignment) = save_feature_alignment
+                        && let Some(tab_idx) = query_doc_tab
+                        && let Some(Tab::Sequence(doc)) = self.tabs.get_mut(tab_idx)
+                    {
+                        let len = doc.data.sequence.len();
+                        let start = alignment.query_start.saturating_add(query_offset).min(len);
+                        let end = alignment.query_end.saturating_add(query_offset).min(len);
+
+                        if start >= end {
+                            self.error = Some(
+                                "El alineamiento no cubre una región válida del documento query."
+                                    .to_owned(),
+                            );
+                        } else {
+                            let feature = crate::model::Feature {
+                                name: format!("Alignment: {}", alignment.target),
+                                kind: "alignment".to_owned(),
+                                strand: crate::model::Strand::Forward,
+                                ranges: crate::model::single_range(start..end),
+                                qualifiers: vec![
+                                    ("target".to_owned(), alignment.target.clone()),
+                                    ("identity".to_owned(), format!("{:.1}%", alignment.identity)),
+                                    ("score".to_owned(), alignment.score.to_string()),
+                                ],
+                            };
+                            doc.data.sequence.features.push(feature);
+                            self.notice = Some("Feature añadida al documento query.".to_owned());
                         }
+                    }
+
+                    if close_tab {
+                        self.tabs.remove(index);
+                        if index < self.active || self.active >= self.tabs.len() {
+                            self.active = self.active.saturating_sub(1);
+                        }
+                    }
+                } else if is_msa_results {
+                    let mut close_tab = false;
+                    if let Some(Tab::MsaResults(state)) = self.tabs.get_mut(index) {
+                        msa_results_page::show(ui, state, &mut || {
+                            close_tab = true;
+                        });
                     }
 
                     if close_tab {
@@ -1627,12 +2609,26 @@ impl eframe::App for GeneRs {
                 }
             });
 
+        // Root panel: Status bar (extract data before central panel ends)
+        if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
+            egui::Panel::bottom("seq_status")
+                .frame(egui::Frame::side_top_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
+                .show(ui, |ui| {
+                    status_bar::show_contents(
+                        ui,
+                        &document.data.sequence,
+                        &document.view,
+                        &document.data.reaction,
+                    );
+                });
+        }
+
         // Check for pending PCR document from the PCR panel
         let mut pcr_document: Option<Document> = None;
-        if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(self.active) {
-            if let Some(doc_data) = doc.derived.pending_pcr_document.take() {
-                pcr_document = Some(Document::from_data(doc_data));
-            }
+        if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(self.active)
+            && let Some(doc_data) = doc.derived.pending_pcr_document.take()
+        {
+            pcr_document = Some(Document::from_data(doc_data));
         }
 
         if let Some(mut document) = new_document.or(pcr_document) {
@@ -1640,7 +2636,7 @@ impl eframe::App for GeneRs {
 
             document.data.sequence.name = name;
 
-            self.tabs.push(Tab::Sequence(document));
+            self.tabs.push(Tab::sequence(document));
 
             self.active = self.tabs.len() - 1;
 
@@ -1660,7 +2656,8 @@ impl eframe::App for GeneRs {
 
         self.handle_dropped_files(&ctx);
         self.export_warning_dialog(&ctx);
-        self.autosave_if_needed();
+        self.pending_open_session_dialog(&ctx);
+        self.autosave_if_needed(&ctx);
 
         self.recovery_dialog(&ctx);
 
@@ -1675,16 +2672,7 @@ impl eframe::App for GeneRs {
             }
 
             HomeAction::OpenFile => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter(
-                        "Secuencias",
-                        &[
-                            "fa", "fasta", "fna", "faa", "fas", "gb", "gbk", "genbank", "gbff",
-                            "dna",
-                        ],
-                    )
-                    .pick_file()
-                {
+                if let Some(path) = Self::sequence_file_dialog() {
                     self.open_sequence(path);
                 }
             }
@@ -1704,6 +2692,21 @@ impl eframe::App for GeneRs {
             HomeAction::RemoveRecentSession(path) => {
                 self.recent_sessions.retain(|candidate| candidate != &path);
                 save_list("recent_sessions.txt", &self.recent_sessions);
+            }
+
+            HomeAction::RefreshProjectFiles => {
+                if let Some(folder) = self.project_folder.clone() {
+                    match read_project_files(&folder) {
+                        Ok(files) => {
+                            self.project_files = files;
+                            self.error = None;
+                        }
+                        Err(error) => {
+                            self.project_files.clear();
+                            self.error = Some(error);
+                        }
+                    }
+                }
             }
 
             HomeAction::NewSequence => {
@@ -1732,18 +2735,18 @@ impl eframe::App for GeneRs {
                 self.request_close(index);
             }
 
-            HomeAction::Import => {}
-
             HomeAction::None => {}
 
-            // Compatibilidad con los comandos actuales.
-            // El guardado completo llegará en la siguiente fase.
-            HomeAction::Save => {
+            HomeAction::Export => {
                 self.export_active(false);
             }
 
+            HomeAction::Save => {
+                self.save_native_active(false);
+            }
+
             HomeAction::SaveAs => {
-                self.export_active(true);
+                self.save_native_active(true);
             }
 
             HomeAction::SaveAll => {
@@ -1802,18 +2805,11 @@ impl eframe::App for GeneRs {
             }
 
             HomeAction::SaveSession => {
-                if let Err(SessionSaveError::InvalidSession { .. }) =
-                    self.save_session_active(false)
-                {
-                    // El usuario canceló o no hay documentos.
-                }
+                self.save_native_active(false);
             }
 
             HomeAction::SaveSessionAs => {
-                if let Err(SessionSaveError::InvalidSession { .. }) = self.save_session_active(true)
-                {
-                    // El usuario canceló o no hay documentos.
-                }
+                self.save_native_active(true);
             }
 
             HomeAction::DuplicateDocument => {
@@ -1853,13 +2849,74 @@ impl eframe::App for GeneRs {
                     }
                 }
             }
+
+            HomeAction::ToggleCommonFeaturesPanel => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    let open = !document.view.feature_ui.common.panel_open;
+                    document.view.feature_ui.common.panel_open = open;
+                    if open {
+                        document.view.tab = DocTab::Map;
+                        if document.derived.common_feature_matches.is_empty() {
+                            document
+                                .view
+                                .feature_ui
+                                .common
+                                .request_scan(crate::ui::common_features::ScanScope::Document);
+                        }
+                    }
+                }
+            }
+
+            HomeAction::ScanCommonFeatures => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.tab = DocTab::Map;
+                    document.view.feature_ui.common.panel_open = true;
+                    document
+                        .view
+                        .feature_ui
+                        .common
+                        .request_scan(crate::ui::common_features::ScanScope::Document);
+                }
+                self.start_pending_common_scan(self.active);
+            }
+
+            HomeAction::OpenFeatureLibrary => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.tab = DocTab::Map;
+                    document.view.feature_ui.common.browser_open = true;
+                }
+            }
         }
 
         self.assembly_dialog(&ctx);
         self.alignment_dialog(&ctx);
+        self.background_job_ui(&ctx);
 
         window_frame.finish(ui);
     }
+}
+
+fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(folder)
+        .map_err(|error| format!("No se pudo leer {}: {error}", folder.display()))?;
+    let mut files = Vec::new();
+
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "No se pudo leer una entrada de {}: {error}",
+                folder.display()
+            )
+        })?;
+        let path = entry.path();
+
+        if path.is_file() && !home::file_name(&path).starts_with('.') {
+            files.push(path);
+        }
+    }
+
+    files.sort_by_key(|path| home::file_name(path).to_lowercase());
+    Ok(files)
 }
 
 fn config_path(name: &str) -> Option<PathBuf> {
@@ -1945,7 +3002,7 @@ mod tests {
 
         sequence.name = "Product".to_owned();
 
-        app.tabs.push(Tab::Sequence(Document::from_data(
+        app.tabs.push(Tab::sequence(Document::from_data(
             crate::model::DocumentData::new(sequence),
         )));
 
@@ -1955,7 +3012,7 @@ mod tests {
 
         sequence.name = "Other".to_owned();
 
-        app.tabs.push(Tab::Sequence(Document::from_data(
+        app.tabs.push(Tab::sequence(Document::from_data(
             crate::model::DocumentData::new(sequence),
         )));
 
@@ -1981,6 +3038,615 @@ mod tests {
         let version_three = next_versioned_path(&source);
 
         assert_eq!(version_three, directory.join("session-v3.grsx"));
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "gene-rs-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&directory).expect("temporary test directory");
+        directory
+    }
+
+    fn test_document(name: &str) -> Document {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.name = name.to_owned();
+        sequence.residues = "ATGCGTAC".to_owned();
+        Document::new(sequence)
+    }
+
+    #[test]
+    fn native_session_save_writes_grsx_and_clears_dirty_state() {
+        let directory = temp_dir("native-save");
+        let path = directory.join("working.grsx");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.tabs.push(Tab::sequence(test_document("Working")));
+        app.active = 0;
+
+        assert!(app.has_unsaved());
+
+        app.write_session(path.clone())
+            .expect("native session save");
+
+        assert!(path.exists());
+        assert!(!app.has_unsaved());
+
+        let loaded = session::load_session(&path).expect("reload saved session");
+        assert_eq!(loaded.documents.len(), 1);
+        assert_eq!(loaded.documents[0].data.sequence.name, "Working");
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn opening_a_session_does_not_discard_dirty_documents() {
+        let directory = temp_dir("open-session");
+        let path = directory.join("incoming.grsx");
+
+        let mut source = GeneRs::default();
+        source.tabs.clear();
+        source.tabs.push(Tab::sequence(test_document("Incoming")));
+        source.active = 0;
+        source
+            .write_session(path.clone())
+            .expect("incoming session fixture");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.tabs.push(Tab::sequence(test_document("Working")));
+        app.active = 0;
+
+        assert!(app.has_unsaved());
+
+        app.open_session(path.clone());
+
+        assert_eq!(app.tabs.len(), 1);
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("the working document must remain open");
+        };
+        assert_eq!(document.data.sequence.name, "Working");
+        assert_eq!(app.pending_open_session.as_deref(), Some(path.as_path()));
+
+        app.pending_open_session = None;
+        app.open_session_now(path.clone());
+
+        assert_eq!(app.tabs.len(), 1);
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("the incoming session must be loaded");
+        };
+        assert_eq!(document.data.sequence.name, "Incoming");
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
+        let directory = temp_dir("open-session-save");
+        let working = directory.join("working.grsx");
+        let incoming = directory.join("incoming.grsx");
+
+        let mut source = GeneRs::default();
+        source.tabs.clear();
+        source.tabs.push(Tab::sequence(test_document("Incoming")));
+        source.active = 0;
+        source
+            .write_session(incoming.clone())
+            .expect("incoming session fixture");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        let mut document = test_document("Working");
+        document.storage.save_path = Some(working.clone());
+        app.tabs.push(Tab::sequence(document));
+        app.active = 0;
+
+        app.open_session(incoming.clone());
+        app.resolve_pending_open_session(Choice::SaveSession);
+
+        assert!(working.exists());
+        assert_eq!(app.tabs.len(), 1);
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("the incoming session must be loaded");
+        };
+        assert_eq!(document.data.sequence.name, "Incoming");
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn opening_session_discard_choice_loads_incoming_without_saving() {
+        let directory = temp_dir("open-session-discard");
+        let working = directory.join("working.grsx");
+        let incoming = directory.join("incoming.grsx");
+
+        let mut source = GeneRs::default();
+        source.tabs.clear();
+        source.tabs.push(Tab::sequence(test_document("Incoming")));
+        source.active = 0;
+        source
+            .write_session(incoming.clone())
+            .expect("incoming session fixture");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        let mut document = test_document("Working");
+        document.storage.save_path = Some(working.clone());
+        app.tabs.push(Tab::sequence(document));
+        app.active = 0;
+
+        app.open_session(incoming.clone());
+        app.resolve_pending_open_session(Choice::Discard);
+
+        assert!(!working.exists());
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("the incoming session must be loaded");
+        };
+        assert_eq!(document.data.sequence.name, "Incoming");
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn opening_session_cancel_choice_keeps_working_document() {
+        let directory = temp_dir("open-session-cancel");
+        let incoming = directory.join("incoming.grsx");
+
+        let mut source = GeneRs::default();
+        source.tabs.clear();
+        source.tabs.push(Tab::sequence(test_document("Incoming")));
+        source.active = 0;
+        source
+            .write_session(incoming.clone())
+            .expect("incoming session fixture");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.tabs.push(Tab::sequence(test_document("Working")));
+        app.active = 0;
+
+        app.open_session(incoming);
+        assert!(app.pending_open_session.is_some());
+
+        app.resolve_pending_open_session(Choice::Cancel);
+
+        assert!(app.pending_open_session.is_none());
+        assert!(app.has_unsaved());
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("the working document must remain open");
+        };
+        assert_eq!(document.data.sequence.name, "Working");
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn save_all_writes_every_dirty_document_to_the_session() {
+        let directory = temp_dir("save-all");
+        let path = directory.join("session.grsx");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+
+        let mut first = test_document("First");
+        first.storage.save_path = Some(path.clone());
+        app.tabs.push(Tab::sequence(first));
+
+        let mut second = test_document("Second");
+        second.storage.save_path = Some(path.clone());
+        app.tabs.push(Tab::sequence(second));
+
+        app.active = 1;
+        assert!(app.has_unsaved());
+
+        app.save_all();
+
+        assert!(path.exists());
+        assert!(!app.has_unsaved());
+
+        let loaded = session::load_session(&path).expect("reload saved session");
+        assert_eq!(loaded.documents.len(), 2);
+        assert_eq!(loaded.active_document, Some(1));
+        assert_eq!(loaded.documents[0].data.sequence.name, "First");
+        assert_eq!(loaded.documents[1].data.sequence.name, "Second");
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn autosave_failure_is_reported_without_setting_an_error() {
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.tabs.push(Tab::sequence(test_document("Working")));
+        app.active = 0;
+
+        // Un guardado sin documentos falla de inmediato en el worker.
+        let active_index = app.active_session_index();
+        app.background_job = Some(BackgroundJob::start(JobRequest::Autosave(
+            AutosaveJobData {
+                path: PathBuf::from("unused-autosave.grsx"),
+                documents: Vec::new(),
+                active_index,
+            },
+        )));
+
+        let ctx = egui::Context::default();
+        for _ in 0..100 {
+            app.autosave_if_needed(&ctx);
+            if app
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("No se pudo autoguardar"))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(
+            app.notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("No se pudo autoguardar"))
+        );
+        assert!(app.error.is_none());
+    }
+
+    #[test]
+    fn autosave_build_keeps_progress_while_documents_are_edited() {
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+
+        let mut first = test_document("First");
+        first.data.sequence.residues = "AAAA".to_owned();
+        app.tabs.push(Tab::sequence(first));
+
+        let mut second = test_document("Second");
+        second.data.sequence.residues = "CCCC".to_owned();
+        app.tabs.push(Tab::sequence(second));
+
+        app.active = 0;
+
+        let docs = app.session_documents();
+        let mut build = AutosaveBuild::new(PathBuf::from("autosave.grsx"), &docs, Some(0));
+
+        assert!(build.capture_next(&docs));
+        drop(docs);
+
+        // El primer documento cambia después de haber sido capturado y el
+        // segundo cambia antes de serlo. Ninguno de los dos debe reiniciar
+        // el build ni descartar el snapshot ya obtenido.
+        let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+            panic!("first sequence document");
+        };
+        document.data.sequence.residues = "GGGG".to_owned();
+        document.history.version = document.history.version.wrapping_add(1);
+
+        let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
+            panic!("second sequence document");
+        };
+        document.data.sequence.residues = "TTTT".to_owned();
+        document.history.version = document.history.version.wrapping_add(1);
+
+        let docs = app.session_documents();
+
+        assert!(build.matches_session(&docs));
+        assert!(!build.is_complete());
+        assert!(build.capture_next(&docs));
+        assert!(build.is_complete());
+
+        assert_eq!(build.snapshots.len(), 2);
+        assert_eq!(build.snapshots[0].data.sequence.residues, "AAAA");
+        assert_eq!(build.snapshots[1].data.sequence.residues, "TTTT");
+    }
+
+    #[test]
+    fn sequence_info_cache_stays_put_until_a_document_changes() {
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+
+        let mut document = test_document("Cached");
+        document.data.sequence.residues = "ATGC".repeat(1024);
+        app.tabs.push(Tab::sequence(document));
+        app.active = 0;
+
+        app.refresh_sequence_doc_infos();
+        let first = Arc::clone(&app.sequence_doc_infos);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1, "Cached");
+
+        app.refresh_sequence_doc_infos();
+        assert!(Arc::ptr_eq(&first, &app.sequence_doc_infos));
+
+        let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+            panic!("sequence document");
+        };
+        document.data.sequence.name = "Renamed".to_owned();
+        document.history.version = document.history.version.wrapping_add(1);
+
+        app.refresh_sequence_doc_infos();
+        assert!(!Arc::ptr_eq(&first, &app.sequence_doc_infos));
+        assert_eq!(app.sequence_doc_infos[0].1, "Renamed");
+    }
+
+    #[test]
+    fn native_save_uses_existing_grsx_path_without_exporting() {
+        let directory = temp_dir("native-existing-path");
+        let path = directory.join("working.grsx");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        let mut document = test_document("Working");
+        document.storage.save_path = Some(path.clone());
+        app.tabs.push(Tab::sequence(document));
+        app.active = 0;
+
+        app.save_native_active(false);
+
+        assert!(path.exists());
+        assert!(!app.has_unsaved());
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("saved document");
+        };
+        assert!(document.storage.export_path.is_none());
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn export_writes_sequence_without_clearing_dirty_state() {
+        let directory = temp_dir("export-not-save");
+        let path = directory.join("working.fa");
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.tabs.push(Tab::sequence(test_document("Working")));
+        app.active = 0;
+
+        let outcome = app.perform_export(path.clone());
+
+        assert!(matches!(outcome, ExportOutcome::Exported));
+        assert!(path.exists());
+        assert!(app.has_unsaved());
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("exported document");
+        };
+        assert!(document.storage.save_path.is_none());
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn imported_sequence_opens_as_a_document() {
+        let directory = temp_dir("import-sequence");
+        let path = directory.join("incoming.fa");
+        std::fs::write(&path, ">Imported\nACGT\n").unwrap();
+
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.open_sequence(path);
+
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("imported sequence must open in a document");
+        };
+        assert_eq!(document.data.sequence.name, "Imported");
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn sequence_info_cache_keeps_unchanged_documents_untouched() {
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+
+        let mut first = test_document("First");
+        first.data.sequence.residues = "AAAA".to_owned();
+        app.tabs.push(Tab::sequence(first));
+
+        let mut second = test_document("Second");
+        second.data.sequence.residues = "CCCC".to_owned();
+        app.tabs.push(Tab::sequence(second));
+
+        app.active = 0;
+        app.refresh_sequence_doc_infos();
+        let untouched = app.sequence_doc_infos[1].2.as_ptr();
+
+        let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+            panic!("first document");
+        };
+        document.data.sequence.residues = "GGGG".to_owned();
+        document.history.version = document.history.version.wrapping_add(1);
+
+        app.refresh_sequence_doc_infos();
+
+        assert_eq!(app.sequence_doc_infos[0].2, "GGGG");
+        assert_eq!(app.sequence_doc_infos[1].2, "CCCC");
+        assert_eq!(app.sequence_doc_infos[1].2.as_ptr(), untouched);
+    }
+
+    fn cached_feature_alignment_fixture() -> (GeneRs, Feature, u64) {
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.tabs.push(Tab::sequence(test_document("Cached")));
+        app.active = 0;
+        app.refresh_sequence_doc_infos();
+
+        let feature = Feature {
+            name: "cached".to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: crate::model::Strand::Forward,
+            ranges: crate::model::single_range(0..4),
+            qualifiers: Vec::new(),
+        };
+
+        let (revision, docs_revision) = {
+            let Some(Tab::Sequence(document)) = app.tabs.first() else {
+                panic!("cached document");
+            };
+            (document.history.version, app.docs_revision_hash())
+        };
+
+        app.feature_alignment_cache.push(CachedFeatureAlignments {
+            doc_tab: 0,
+            revision,
+            docs_revision,
+            feature: feature.clone(),
+            alignments: FeatureAlignments::default(),
+        });
+
+        (app, feature, docs_revision)
+    }
+
+    #[test]
+    fn feature_alignment_cache_reuses_results_without_starting_a_job() {
+        let (mut app, feature, _) = cached_feature_alignment_fixture();
+
+        let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+            panic!("cached document");
+        };
+        document.view.feature_ui.open_properties(&feature);
+        document
+            .view
+            .feature_ui
+            .request_alignments_for_test(&feature);
+
+        app.start_pending_feature_alignments(0);
+
+        assert!(app.background_job.is_none());
+
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("cached document");
+        };
+        assert!(document.view.feature_ui.has_alignments_for_test());
+    }
+
+    #[test]
+    fn feature_alignment_cache_invalidates_after_document_edit() {
+        let (mut app, feature, docs_before) = cached_feature_alignment_fixture();
+
+        let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+            panic!("cached document");
+        };
+        document.data.sequence.residues.push('A');
+        document.history.version = document.history.version.wrapping_add(1);
+        document.view.feature_ui.open_properties(&feature);
+        document
+            .view
+            .feature_ui
+            .request_alignments_for_test(&feature);
+
+        app.refresh_sequence_doc_infos();
+        assert_ne!(docs_before, app.docs_revision_hash());
+
+        app.start_pending_feature_alignments(0);
+
+        assert!(app.background_job.is_some());
+
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("cached document");
+        };
+        assert!(!document.view.feature_ui.has_alignments_for_test());
+    }
+
+    #[test]
+    fn feature_alignment_cache_key_tracks_document_revisions() {
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+        app.tabs.push(Tab::sequence(test_document("First")));
+        app.tabs.push(Tab::sequence(test_document("Second")));
+        app.active = 0;
+        app.refresh_sequence_doc_infos();
+
+        let before = app.docs_revision_hash();
+
+        let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
+            panic!("second document");
+        };
+        document.data.sequence.residues.push('A');
+        document.history.version = document.history.version.wrapping_add(1);
+        app.refresh_sequence_doc_infos();
+
+        assert_ne!(before, app.docs_revision_hash());
+    }
+
+    #[test]
+    fn project_files_are_sorted_and_hide_dotfiles() {
+        let directory = temp_dir("project-files");
+        std::fs::write(directory.join("zeta.fa"), ">z").unwrap();
+        std::fs::write(directory.join("Alpha.fa"), ">a").unwrap();
+        std::fs::write(directory.join(".hidden.fa"), ">h").unwrap();
+        std::fs::create_dir(directory.join("subfolder")).unwrap();
+
+        let files = read_project_files(&directory).expect("project files");
+        let names: Vec<String> = files.iter().map(|path| home::file_name(path)).collect();
+
+        assert_eq!(names, vec!["Alpha.fa".to_owned(), "zeta.fa".to_owned()]);
+
+        std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    }
+
+    #[test]
+    fn missing_project_folder_is_reported() {
+        let directory = temp_dir("missing-project");
+        std::fs::remove_dir_all(&directory).expect("remove temporary directory");
+
+        assert!(read_project_files(&directory).is_err());
+    }
+
+    #[test]
+    #[ignore = "benchmark manual"]
+    fn benchmark_sequence_info_cache_1mb_and_10mb() {
+        for size in [1_000_000_usize, 10_000_000] {
+            let mut app = GeneRs::default();
+            app.tabs.clear();
+
+            let mut sequence = Sequence::new_empty(SeqKind::Dna);
+            sequence.name = format!("Benchmark {size}");
+            sequence.residues = "ACGT".repeat(size / 4);
+            app.tabs.push(Tab::sequence(Document::new(sequence)));
+            app.active = 0;
+
+            let first_started = Instant::now();
+            app.refresh_sequence_doc_infos();
+            let first = first_started.elapsed();
+
+            let idle_started = Instant::now();
+            for _ in 0..100 {
+                app.refresh_sequence_doc_infos();
+            }
+            let idle = idle_started.elapsed() / 100;
+
+            println!(
+                "cache {size} residuos: primera reconstrucción {first:?}, refresco sin cambios {idle:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark manual"]
+    fn benchmark_project_folder_5000_files() {
+        let directory = temp_dir("bench-5000");
+        for index in 0..5_000 {
+            std::fs::write(
+                directory.join(format!("sequence-{index:05}.fa")),
+                ">x\nACGT\n",
+            )
+            .unwrap();
+        }
+
+        let started = Instant::now();
+        let files = read_project_files(&directory).expect("project files");
+        let elapsed = started.elapsed();
+
+        assert_eq!(files.len(), 5_000);
+        println!("lectura y orden de 5000 archivos: {elapsed:?}");
+
         std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
     }
 }

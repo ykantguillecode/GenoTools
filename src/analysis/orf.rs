@@ -179,7 +179,7 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
                     for s in starts.drain(..) {
                         let len = i + 3 - s;
                         let fits = !circular || len <= n;
-                        if fits && len / 3 - 1 >= o.min_aa {
+                        if fits && len / 3 > o.min_aa {
                             complete.push(Raw {
                                 start: s,
                                 len,
@@ -191,7 +191,7 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
                 } else if o.truncated && !circular && first_stretch {
                     // Marco abierto desde el principio de la secuencia, sin inicio, hasta la parada.
                     let len = i + 3 - frame;
-                    if len / 3 - 1 >= o.min_aa {
+                    if len / 3 > o.min_aa {
                         partial.push(Raw {
                             start: frame,
                             len,
@@ -265,7 +265,7 @@ fn translate(codes: &[u8], raw: &Raw, o: &OrfOptions) -> String {
 
 fn to_ranges(start: usize, len: usize, n: usize) -> Vec<Range<usize>> {
     if start + len <= n {
-        vec![start..start + len]
+        crate::model::single_range(start..start + len)
     } else {
         vec![start..n, 0..start + len - n]
     }
@@ -319,6 +319,36 @@ pub fn find_orfs(seq: &Sequence, o: &OrfOptions) -> Vec<Orf> {
     out
 }
 
+/// Entre los ORFs que comparten hebra y parada (mismo marco), conserva solo el más largo.
+/// Los truncados en 3' no tienen parada: se agrupan por hebra y marco.
+fn keep_longest(orfs: Vec<Orf>, n: usize) -> Vec<Orf> {
+    use std::collections::{HashMap, HashSet};
+    let mut best: HashMap<(bool, usize, bool), usize> = HashMap::new();
+    for (i, o) in orfs.iter().enumerate() {
+        let key = (
+            o.strand == Strand::Reverse,
+            if o.trunc3 {
+                n + o.frame.unsigned_abs() as usize
+            } else {
+                o.stop_edge(n)
+            },
+            o.trunc3,
+        );
+        match best.get(&key) {
+            Some(&j) if orfs[j].aa >= o.aa => {}
+            _ => {
+                best.insert(key, i);
+            }
+        }
+    }
+    let keep: HashSet<usize> = best.into_values().collect();
+    orfs.into_iter()
+        .enumerate()
+        .filter(|(i, _)| keep.contains(i))
+        .map(|(_, o)| o)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,7 +379,7 @@ mod tests {
         let s = seq("ATGAAATAG", false);
         let o = find_orfs(&s, &opts(2, 1, false));
         assert_eq!(o.len(), 1);
-        assert_eq!(o[0].ranges, vec![0..9]);
+        assert_eq!(o[0].ranges, crate::model::single_range(0..9));
         assert_eq!(o[0].protein, "MK");
         assert_eq!(o[0].aa, 2);
         assert!(!o[0].is_partial());
@@ -361,7 +391,7 @@ mod tests {
         let o = find_orfs(&seq("CTATTTCAT", false), &opts(2, 1, false));
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].strand, Strand::Reverse);
-        assert_eq!(o[0].ranges, vec![0..9]);
+        assert_eq!(o[0].ranges, crate::model::single_range(0..9));
         assert_eq!(o[0].protein, "MK");
     }
 
@@ -395,7 +425,7 @@ mod tests {
         assert!(t.iter().any(|o| o.strand == Strand::Forward
             && o.trunc3
             && !o.trunc5
-            && o.ranges == vec![0..9]
+            && o.ranges == crate::model::single_range(0..9)
             && o.protein == "MKK"
             && o.aa == 3));
     }
@@ -408,7 +438,7 @@ mod tests {
         assert!(t.iter().any(|o| o.strand == Strand::Forward
             && o.trunc5
             && !o.trunc3
-            && o.ranges == vec![0..9]
+            && o.ranges == crate::model::single_range(0..9)
             && o.protein == "KF"));
     }
 
@@ -417,7 +447,7 @@ mod tests {
         let o = find_orfs(&seq("ATGATGAAATAA", false), &opts(1, 1, false));
         let fwd: Vec<_> = o.iter().filter(|o| o.strand == Strand::Forward).collect();
         assert_eq!(fwd.len(), 1);
-        assert_eq!(fwd[0].ranges, vec![0..12]);
+        assert_eq!(fwd[0].ranges, crate::model::single_range(0..12));
         assert_eq!(fwd[0].protein, "MMK");
     }
 
@@ -445,34 +475,4 @@ mod tests {
         // Sin anotaciones (FASTA): no se comprueba nada.
         assert_eq!(drop_annotated(found(), &[], 9).len(), 1);
     }
-}
-
-/// Entre los ORFs que comparten hebra y parada (mismo marco), conserva solo el más largo.
-/// Los truncados en 3' no tienen parada: se agrupan por hebra y marco.
-fn keep_longest(orfs: Vec<Orf>, n: usize) -> Vec<Orf> {
-    use std::collections::{HashMap, HashSet};
-    let mut best: HashMap<(bool, usize, bool), usize> = HashMap::new();
-    for (i, o) in orfs.iter().enumerate() {
-        let key = (
-            o.strand == Strand::Reverse,
-            if o.trunc3 {
-                n + o.frame.unsigned_abs() as usize
-            } else {
-                o.stop_edge(n)
-            },
-            o.trunc3,
-        );
-        match best.get(&key) {
-            Some(&j) if orfs[j].aa >= o.aa => {}
-            _ => {
-                best.insert(key, i);
-            }
-        }
-    }
-    let keep: HashSet<usize> = best.into_values().collect();
-    orfs.into_iter()
-        .enumerate()
-        .filter(|(i, _)| keep.contains(i))
-        .map(|(_, o)| o)
-        .collect()
 }

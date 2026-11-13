@@ -45,7 +45,7 @@ fn sequence(name: &str) -> crate::model::Sequence {
         name: "CDS".to_owned(),
         kind: "CDS".to_owned(),
         strand: Strand::Forward,
-        ranges: vec![0..9],
+        ranges: crate::model::single_range(0..9),
         qualifiers: vec![
             ("label".to_owned(), "CDS".to_owned()),
             ("gene".to_owned(), "test_gene".to_owned()),
@@ -358,7 +358,7 @@ fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
         name: "Amplicon feature".to_owned(),
         kind: "misc_feature".to_owned(),
         strand: Strand::Forward,
-        ranges: vec![4..12],
+        ranges: crate::model::single_range(4..12),
         qualifiers: vec![("label".to_owned(), "Amplicon feature".to_owned())],
     });
 
@@ -595,7 +595,7 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
         name: "Left feature".to_owned(),
         kind: "misc_feature".to_owned(),
         strand: Strand::Forward,
-        ranges: vec![0..4],
+        ranges: crate::model::single_range(0..4),
         qualifiers: Vec::new(),
     });
 
@@ -608,7 +608,7 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
         name: "Right feature".to_owned(),
         kind: "misc_feature".to_owned(),
         strand: Strand::Forward,
-        ranges: vec![8..12],
+        ranges: crate::model::single_range(8..12),
         qualifiers: Vec::new(),
     });
 

@@ -168,7 +168,7 @@ mod tests {
             name: name.to_owned(),
             kind: kind.to_owned(),
             strand: Strand::Forward,
-            ranges: vec![start..end],
+            ranges: crate::model::single_range(start..end),
             qualifiers: Vec::new(),
         }
     }

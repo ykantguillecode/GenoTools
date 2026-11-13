@@ -1,5 +1,6 @@
 //! Editor compacto de primers en ventana independiente.
 
+use crate::ui::theme::palette;
 use std::ops::Range;
 
 use eframe::egui;
@@ -65,10 +66,10 @@ impl PrimerEditor {
     }
 
     pub fn removed_before(&mut self, index: usize) {
-        if let Some(current) = self.index {
-            if index < current {
-                self.index = Some(current - 1);
-            }
+        if let Some(current) = self.index
+            && index < current
+        {
+            self.index = Some(current - 1);
         }
     }
 
@@ -241,11 +242,9 @@ impl PrimerEditor {
 
         ui.horizontal(|ui| {
             if let Some(error) = &self.error {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(error).color(egui::Color32::YELLOW))
-                        .truncate(),
-                )
-                .on_hover_text(error);
+                let p = palette(ui);
+                ui.add(egui::Label::new(egui::RichText::new(error).color(p.warning)).truncate())
+                    .on_hover_text(error);
             } else {
                 ui.label(" ");
             }
@@ -430,7 +429,7 @@ mod tests {
     fn preserves_existing_tail_and_binding() {
         let original = existing_primer();
         let editor = PrimerEditor::new(original.clone(), Some(0), 0);
-        let saved = editor.build(&[original.clone()]).unwrap();
+        let saved = editor.build(std::slice::from_ref(&original)).unwrap();
         assert_eq!(saved, original);
     }
 

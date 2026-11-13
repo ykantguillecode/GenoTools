@@ -6,6 +6,7 @@ mod sequence;
 
 pub use document::DocumentData;
 pub use provenance::Provenance;
+pub(crate) use sequence::single_range;
 pub use sequence::{Feature, Sequence, Strand, Topology};
 
 use serde::{Deserialize, Serialize};

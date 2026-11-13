@@ -9,7 +9,7 @@ use crate::analysis::layout::HIDDEN;
 use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
 use crate::ui::colors::display_color;
-use crate::ui::feature_draw::draw_codon_letters;
+use crate::ui::feature_draw::{CodonStyle, draw_codon_letters};
 
 pub(crate) const GROUP_SIZE: usize = 10;
 
@@ -254,11 +254,13 @@ pub(crate) fn draw_features(
                 feature,
                 block.start,
                 block.end,
-                &|position| block.x_of(position) + block.cell_width / 2.0,
-                middle_y,
-                (y1 - y0) / 2.0,
-                font,
-                block.cell_width,
+                CodonStyle {
+                    cx_of: &|position| block.x_of(position) + block.cell_width / 2.0,
+                    ym: middle_y,
+                    half_h: (y1 - y0) / 2.0,
+                    font,
+                    cw: block.cell_width,
+                },
             );
         }
     }
@@ -348,21 +350,31 @@ pub(crate) struct PrimerFragment {
     pub part_index: usize,
 }
 
+pub(crate) struct PrimerLayout<'a> {
+    pub block: &'a SequenceBlock,
+    pub template_len: usize,
+    pub forward_top: f32,
+    pub reverse_top: f32,
+    pub lane_height: f32,
+    pub base_font: &'a FontId,
+    pub label_font: &'a FontId,
+}
+
 pub(crate) fn draw_primers(
     painter: &Painter,
     marks: &[PrimerMark],
-    block: &SequenceBlock,
-    template_len: usize,
-    forward_top: f32,
-    reverse_top: f32,
-    lane_height: f32,
-    base_font: &FontId,
-    label_font: &FontId,
+    layout: PrimerLayout<'_>,
 ) -> Vec<PrimerFragment> {
-    draw_primers_with_mismatches(
-        painter,
-        marks,
-        &[],
+    draw_primers_with_mismatches(painter, marks, &[], layout)
+}
+
+pub(crate) fn draw_primers_with_mismatches(
+    painter: &Painter,
+    marks: &[PrimerMark],
+    mismatch_sets: &[Vec<Mismatch>],
+    layout: PrimerLayout<'_>,
+) -> Vec<PrimerFragment> {
+    let PrimerLayout {
         block,
         template_len,
         forward_top,
@@ -370,21 +382,8 @@ pub(crate) fn draw_primers(
         lane_height,
         base_font,
         label_font,
-    )
-}
+    } = layout;
 
-pub(crate) fn draw_primers_with_mismatches(
-    painter: &Painter,
-    marks: &[PrimerMark],
-    mismatch_sets: &[Vec<Mismatch>],
-    block: &SequenceBlock,
-    template_len: usize,
-    forward_top: f32,
-    reverse_top: f32,
-    lane_height: f32,
-    base_font: &FontId,
-    label_font: &FontId,
-) -> Vec<PrimerFragment> {
     let mut fragments = Vec::new();
 
     if template_len == 0 || block.start >= block.end {
@@ -458,14 +457,16 @@ pub(crate) fn draw_primers_with_mismatches(
                 .collect();
 
             let outline = extended_primer_outline(
-                block,
-                start,
-                end,
-                arrow_top,
-                arrow_height,
-                &shifts,
-                left_tip,
-                right_tip,
+                PrimerOutline {
+                    block,
+                    start,
+                    end,
+                    top: arrow_top,
+                    height: arrow_height,
+                    shifts: &shifts,
+                    left_tip,
+                    right_tip,
+                },
                 left_tail,
                 right_tail,
                 tail_shift,
@@ -652,16 +653,29 @@ fn close_primer_outline(
     outline
 }
 
-fn stepped_outline(
-    block: &SequenceBlock,
+struct PrimerOutline<'a> {
+    block: &'a SequenceBlock,
     start: usize,
     end: usize,
     top: f32,
     height: f32,
-    shifts: &[f32],
+    shifts: &'a [f32],
     left_tip: bool,
     right_tip: bool,
-) -> Vec<Pos2> {
+}
+
+fn stepped_outline(outline: PrimerOutline<'_>) -> Vec<Pos2> {
+    let PrimerOutline {
+        block,
+        start,
+        end,
+        top,
+        height,
+        shifts,
+        left_tip,
+        right_tip,
+    } = outline;
+
     close_primer_outline(
         stepped_upper_edge(block, start, end, top, shifts),
         height,
@@ -671,20 +685,33 @@ fn stepped_outline(
 }
 
 fn extended_primer_outline(
-    block: &SequenceBlock,
-    start: usize,
-    end: usize,
-    top: f32,
-    height: f32,
-    shifts: &[f32],
-    left_tip: bool,
-    right_tip: bool,
+    outline: PrimerOutline<'_>,
     left_tail: usize,
     right_tail: usize,
     tail_shift: f32,
 ) -> Vec<Pos2> {
+    let PrimerOutline {
+        block,
+        start,
+        end,
+        top,
+        height,
+        shifts,
+        left_tip,
+        right_tip,
+    } = outline;
+
     if left_tail == 0 && right_tail == 0 {
-        return stepped_outline(block, start, end, top, height, shifts, left_tip, right_tip);
+        return stepped_outline(PrimerOutline {
+            block,
+            start,
+            end,
+            top,
+            height,
+            shifts,
+            left_tip,
+            right_tip,
+        });
     }
 
     let binding_upper = stepped_upper_edge(block, start, end, top, shifts);
@@ -991,16 +1018,16 @@ mod tests {
 
     #[test]
     fn adjacent_mismatches_form_one_plateau() {
-        let points = stepped_outline(
-            &block(),
-            0,
-            4,
-            30.0,
-            20.0,
-            &[0.0, -8.0, -8.0, 0.0],
-            false,
-            false,
-        );
+        let points = stepped_outline(PrimerOutline {
+            block: &block(),
+            start: 0,
+            end: 4,
+            top: 30.0,
+            height: 20.0,
+            shifts: &[0.0, -8.0, -8.0, 0.0],
+            left_tip: false,
+            right_tip: false,
+        });
 
         assert_eq!(points.len(), 12);
         assert_eq!(points[2].y, 22.0);
@@ -1022,10 +1049,32 @@ mod tests {
     fn forward_extension_expands_outline_to_the_left() {
         let block = block();
 
-        let normal = stepped_outline(&block, 2, 6, 30.0, 20.0, &[0.0; 4], false, true);
+        let normal = stepped_outline(PrimerOutline {
+            block: &block,
+            start: 2,
+            end: 6,
+            top: 30.0,
+            height: 20.0,
+            shifts: &[0.0; 4],
+            left_tip: false,
+            right_tip: true,
+        });
 
-        let extended =
-            extended_primer_outline(&block, 2, 6, 30.0, 20.0, &[0.0; 4], false, true, 3, 0, -8.0);
+        let extended = extended_primer_outline(
+            PrimerOutline {
+                block: &block,
+                start: 2,
+                end: 6,
+                top: 30.0,
+                height: 20.0,
+                shifts: &[0.0; 4],
+                left_tip: false,
+                right_tip: true,
+            },
+            3,
+            0,
+            -8.0,
+        );
 
         assert_eq!(extended[0].x, normal[0].x - 3.0 * block.cell_width,);
 
@@ -1036,8 +1085,21 @@ mod tests {
     fn reverse_extension_expands_outline_to_the_right() {
         let block = block();
 
-        let extended =
-            extended_primer_outline(&block, 2, 6, 30.0, 20.0, &[0.0; 4], true, false, 0, 3, 8.0);
+        let extended = extended_primer_outline(
+            PrimerOutline {
+                block: &block,
+                start: 2,
+                end: 6,
+                top: 30.0,
+                height: 20.0,
+                shifts: &[0.0; 4],
+                left_tip: true,
+                right_tip: false,
+            },
+            0,
+            3,
+            8.0,
+        );
 
         let rightmost = extended
             .iter()

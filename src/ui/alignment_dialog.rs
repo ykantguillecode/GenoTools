@@ -63,6 +63,7 @@ pub enum MatrixChoice {
     Nuc44,
     DnaSimple,
     Blosum62,
+    Blosum62Full,
 }
 
 impl MatrixChoice {
@@ -71,7 +72,8 @@ impl MatrixChoice {
             Self::Auto => "Auto (from sequence type)",
             Self::Nuc44 => "NUC.4.4 (DNA)",
             Self::DnaSimple => "DNA Simple (match=1, mismatch=-1)",
-            Self::Blosum62 => "BLOSUM62-like (Protein)",
+            Self::Blosum62 => "BLOSUM62 (Protein, conservative substitutions)",
+            Self::Blosum62Full => "BLOSUM62 Full (Protein, all substitutions)",
         }
     }
 
@@ -79,11 +81,12 @@ impl MatrixChoice {
         match self {
             Self::Auto => match seq_type {
                 SeqType::Nucleotides => SubstitutionMatrix::NUC_4_4,
-                SeqType::AminoAcids => SubstitutionMatrix::BLOSUM62_SIMPLE,
+                SeqType::AminoAcids => SubstitutionMatrix::BLOSUM62_FULL,
             },
             Self::Nuc44 => SubstitutionMatrix::NUC_4_4,
             Self::DnaSimple => SubstitutionMatrix::DNA_SIMPLE,
             Self::Blosum62 => SubstitutionMatrix::BLOSUM62_SIMPLE,
+            Self::Blosum62Full => SubstitutionMatrix::BLOSUM62_FULL,
         }
     }
 }
@@ -896,7 +899,7 @@ fn matrix_choices_for_type(seq_type: SeqType) -> Vec<MatrixChoice> {
             MatrixChoice::Nuc44,
             MatrixChoice::DnaSimple,
         ],
-        SeqType::AminoAcids => vec![MatrixChoice::Auto, MatrixChoice::Blosum62],
+        SeqType::AminoAcids => vec![MatrixChoice::Auto, MatrixChoice::Blosum62, MatrixChoice::Blosum62Full],
     }
 }
 
@@ -945,7 +948,7 @@ mod tests {
         );
         assert_eq!(
             MatrixChoice::Auto.matrix(SeqType::AminoAcids),
-            SubstitutionMatrix::BLOSUM62_SIMPLE
+            SubstitutionMatrix::BLOSUM62_FULL
         );
         assert_eq!(
             MatrixChoice::Nuc44.matrix(SeqType::AminoAcids),

@@ -333,7 +333,7 @@ mod tests {
             name: "gene".into(),
             kind: "CDS".into(),
             strand: Strand::Forward,
-            ranges: vec![0..4],
+            ranges: crate::model::single_range(0..4),
             qualifiers: Vec::new(),
         });
         let mut data = DocumentData::new(sequence);
