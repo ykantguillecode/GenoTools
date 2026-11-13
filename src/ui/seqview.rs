@@ -25,7 +25,7 @@ use crate::restriction::{Digest, ENZYMES};
 use crate::search::{Marks, SearchState};
 use crate::ui::digest_ui;
 use crate::ui::edit_input::EditCmd;
-use crate::ui::pcr_page::{self, PcrDerived, PcrState};
+use crate::ui::pcr_page::{PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
 use crate::ui::status_bar;
@@ -158,10 +158,16 @@ pub(crate) struct DocumentDerived {
     pub primer_sites: PrimerDerived,
 
     pub pcr: PcrDerived,
+
+    /// PCR panel UI state (primers, options, lanes)
+    pub pcr_state: PcrState,
+
+    /// Pending PCR document to be opened as new tab
+    pub pending_pcr_document: Option<DocumentData>,
 }
 
 impl DocumentDerived {
-    fn new(sequence: &Sequence) -> Self {
+    pub fn new(sequence: &Sequence) -> Self {
         Self {
             digest: empty_digest(),
             predicted_orfs: Vec::new(),
@@ -176,6 +182,10 @@ impl DocumentDerived {
             primer_sites: PrimerDerived::default(),
 
             pcr: PcrDerived::default(),
+
+            pcr_state: PcrState::default(),
+
+            pending_pcr_document: None,
         }
     }
 
@@ -443,6 +453,10 @@ impl Document {
             alt_starts: self.view.alt_starts,
 
             show_truncated: self.view.show_truncated,
+
+            pcr_panel_open: self.view.pcr_panel_open,
+
+            gel_panel_open: self.view.gel_panel_open,
         }
     }
 
@@ -484,6 +498,9 @@ impl Document {
         self.view.alt_starts = workspace.alt_starts;
 
         self.view.show_truncated = workspace.show_truncated;
+
+        self.view.pcr_panel_open = workspace.pcr_panel_open;
+        self.view.gel_panel_open = workspace.gel_panel_open;
 
         self.rebuild();
     }
@@ -610,6 +627,10 @@ pub struct SeqViewState {
 
     pub(crate) display_open: bool,
 
+    /// Panel toggles for SnapGene-style layout
+    pub(crate) pcr_panel_open: bool,
+    pub(crate) gel_panel_open: bool,
+
     pub zoom: f32,
     pub view_start: f32,
 
@@ -623,14 +644,11 @@ pub struct SeqViewState {
     /// La lista de oligos pertenece a DocumentData.
     pub(crate) primers: PrimersState,
 
-    /// Controles y simulación de PCR.
-    pub(crate) pcr: PcrState,
-
     pub request_tab: Option<DocTab>,
 }
 
 impl SeqViewState {
-    fn new(sequence: &Sequence) -> Self {
+    pub fn new(sequence: &Sequence) -> Self {
         let code_idx = sequence
             .features
             .iter()
@@ -667,6 +685,10 @@ impl SeqViewState {
 
             display_open: false,
 
+            // Panel toggles for SnapGene-style layout
+            pcr_panel_open: false,
+            gel_panel_open: false,
+
             zoom: 1.0,
             view_start: 0.0,
 
@@ -676,8 +698,6 @@ impl SeqViewState {
             feature_ui: FeatureUi::default(),
 
             primers: PrimersState::default(),
-
-            pcr: PcrState::default(),
 
             request_tab: None,
         }
@@ -751,6 +771,13 @@ pub struct WorkspaceState {
 
     #[serde(default)]
     pub show_truncated: bool,
+
+    /// Panel toggles for SnapGene-style layout
+    #[serde(default)]
+    pub pcr_panel_open: bool,
+
+    #[serde(default)]
+    pub gel_panel_open: bool,
 }
 
 // ---------- Reconstrucción de análisis ----------
@@ -837,7 +864,11 @@ pub(crate) fn refresh_orfs(
 
 // ---------- Punto de entrada ----------
 
-pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
+pub fn show(
+    ui: &mut egui::Ui,
+    document: &mut Document,
+    _seq_doc_infos: &[(usize, String, String, SeqKind)],
+) -> Option<Document> {
     document.flush_analysis(ui.ctx());
 
     let changes = display_panel::header(
@@ -863,10 +894,10 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
 
     let origin = ui.next_widget_position();
 
-    let template_source = document.storage.source.clone();
+    let _template_source = document.storage.source.clone();
 
     let mut command = None;
-    let mut new_document = None;
+    let new_document = None;
 
     {
         let Document {
@@ -876,7 +907,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
             search,
             pending,
             ..
-        } = document;
+        } = &mut *document;
 
         let marks = if pending.is_some() {
             Marks::empty()
@@ -895,7 +926,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                 if data.sequence.is_empty() {
                     map_placeholder(ui, &data.sequence);
                 } else {
-                    mapview::show(ui, &display, view, derived, &marks);
+                    mapview::show(ui, &display, view, derived, &marks, &data.primers, &data.reaction);
                 }
             }
 
@@ -904,7 +935,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
             }
 
             DocTab::Enzymes => {
-                digest_ui::enzymes_page(ui, &data.sequence, view, derived);
+                digest_ui::enzymes_page(ui, &data.sequence, view, &derived);
             }
 
             DocTab::Digest => {
@@ -915,9 +946,19 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                 primers_page::show(ui, data, view, &mut derived.primer_sites);
             }
 
-            DocTab::Pcr => {
-                new_document =
-                    pcr_page::show(ui, data, view, &mut derived.pcr, template_source.clone());
+            DocTab::Features => {
+                // Features tab - placeholder for now
+                ui.weak("Features view not yet implemented");
+            }
+
+            DocTab::History => {
+                // History tab - placeholder for now
+                ui.weak("History view not yet implemented");
+            }
+
+            DocTab::Alignment | DocTab::AlignmentResults => {
+                // These tabs are handled at the app level, not in seqview
+                ui.weak("Use the Tools menu to open alignment results.");
             }
         }
 

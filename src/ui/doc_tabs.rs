@@ -8,18 +8,34 @@ pub enum DocTab {
     Sequence,
     Enzymes,
     Digest,
+    Features,
     Primers,
-    Pcr,
+    History,
+    Alignment,
+    AlignmentResults,
 }
 
 impl DocTab {
-    const ALL: [DocTab; 6] = [
+    const ALL: [DocTab; 9] = [
         DocTab::Map,
         DocTab::Sequence,
         DocTab::Enzymes,
         DocTab::Digest,
+        DocTab::Features,
         DocTab::Primers,
-        DocTab::Pcr,
+        DocTab::History,
+        DocTab::Alignment,
+        DocTab::AlignmentResults,
+    ];
+
+    /// Tabs shown in the floating selector (excludes Digest per design)
+    const SELECTOR: [DocTab; 6] = [
+        DocTab::Map,
+        DocTab::Sequence,
+        DocTab::Enzymes,
+        DocTab::Features,
+        DocTab::Primers,
+        DocTab::History,
     ];
 
     fn label(self) -> &'static str {
@@ -28,8 +44,11 @@ impl DocTab {
             DocTab::Sequence => "Sequence",
             DocTab::Enzymes => "Enzymes",
             DocTab::Digest => "Digest",
+            DocTab::Features => "Features",
             DocTab::Primers => "Primers",
-            DocTab::Pcr => "PCR",
+            DocTab::History => "History",
+            DocTab::Alignment => "Alignment",
+            DocTab::AlignmentResults => "Alignment",
         }
     }
 }
@@ -47,7 +66,7 @@ pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
     let text = v.text_color();
     let accent = v.selection.stroke.color;
 
-    let widths: Vec<f32> = DocTab::ALL
+    let widths: Vec<f32> = DocTab::SELECTOR
         .iter()
         .map(|t| {
             ui.painter()
@@ -71,7 +90,7 @@ pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
     painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
 
     let mut x = rect.left();
-    for (t, w) in DocTab::ALL.into_iter().zip(widths) {
+    for (t, w) in DocTab::SELECTOR.into_iter().zip(widths) {
         let item = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(w, h));
         let resp = ui.interact(
             item,

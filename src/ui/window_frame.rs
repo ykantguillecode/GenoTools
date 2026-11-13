@@ -15,7 +15,8 @@ impl WindowFrame {
             i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
         });
 
-        let radius = if maximized { 0 } else { 10 };
+        // Theme uses 4px radius (0 when maximized)
+        let radius = if maximized { 0 } else { 4 };
         let rect = ui.max_rect();
 
         ui.painter().rect_filled(

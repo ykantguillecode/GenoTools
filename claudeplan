@@ -1,0 +1,280 @@
+# Alignment Engines & SnapGene-like Feature Dynamics - Implementation Plan
+
+## Context
+The user wants to replicate SnapGene's alignment engines and feature dynamics before implementing the Common Features Finder. Currently, the codebase has:
+- **No pairwise alignment** (no Smith-Waterman, Needleman-Wunsch)
+- **No multiple sequence alignment** (no MSA)
+- **External BLAST only** (NCBI web API)
+- **Strong feature system** (GenBank import/export, remapping, contextual menus)
+- **Primer binding** via custom approximate matching (`anneal.rs`)
+
+The plan adds local alignment engines and SnapGene-style feature interactions.
+
+---
+
+## Phase 1: Core Alignment Engine (Week 1) ✅ COMPLETE
+
+Core alignment engine implemented in `src/analysis/alignment.rs` with:
+- Needleman-Wunsch (global) + Smith-Waterman (local)
+- Affine gap penalties
+- Substitution matrices: NUC.4.4, DNA Simple, BLOSUM62-like
+- 338 tests passing
+
+---
+
+## Phase 2: Redesigned Pairwise Alignment UI (Week 1-2)
+
+### 2.1 Remove Alignment from floating tab selector
+- Remove `DocTab::Alignment` from `SELECTOR` array in `doc_tabs.rs` (keep in `ALL`)
+
+### 2.2 Add "Align Sequences" to Tools menu
+- Add new `Tools` menu in `titlebar.rs` after "Actions"
+- Add `HomeAction::OpenAlignmentDialog` variant in `home.rs`
+- Handle in `app.rs` to open alignment dialog (modal)
+
+### 2.3 Alignment Dialog (Popup Window)
+Create new `src/ui/alignment_dialog.rs`:
+```
+┌─ Align Sequences ────────────────────────────────────┐
+│ Query: [Document A ▼]  [Range: 1..5000 ▼]            │
+│ Target: [Document B ▼] [Range: 1..4500 ▼]            │
+│                                                       │
+│ [ ] Paste sequences instead of using documents       │
+│                                                       │
+│ Algorithm: [Local (Smith-Waterman) ▼]                │
+│ Matrix: [Auto ▼]  Gap open: [10] Extend: [1]        │
+│                                                       │
+│ Type: [Nucleotides ▼] [Amino Acids ▼]               │
+│                                                       │
+│ [Align]  [Cancel]                                    │
+└──────────────────────────────────────────────────────┘
+```
+- Document selectors for query/target (from open sequence tabs, using tab indices)
+- Range inputs for sub-sequence selection (1-based, defaults to full length)
+- Algorithm selector (Global/Local)
+- Matrix selector (Auto, NUC.4.4, DNA Simple, BLOSUM62, etc.)
+- Gap open/extend penalties
+- Sequence type selector (Nucleotides / Amino Acids) for auto matrix selection
+- Paste sequence option (checkbox to switch to manual text input)
+- "Align" button runs alignment and opens new results tab
+- "Cancel" closes dialog
+
+### 2.4 Alignment Results Tab
+Create new `src/ui/alignment_results_page.rs`:
+- New document tab type `DocTab::AlignmentResults` 
+- Side-by-side aligned sequences with midline
+- Color coding: match=green, mismatch=red, gap=gray
+- Statistics: score, identity %, similarity %, length, matches/mismatches/gaps
+- "Save as Feature" → creates annotation on query document (feature with alignment info)
+- Export: FASTA, Clustal
+- "Close" button to close tab
+- Store alignment data in the results tab (separate from SeqViewState)
+
+### 2.5 Remove alignment_state from SeqViewState
+- Remove `alignment_state: Option<AlignmentState>` from `SeqViewState` in `seqview.rs`
+- Remove `Alignment` match arm from `seqview::show()`
+- Remove `alignment_page` module from `ui/mod.rs` (keep for now if reused, or remove)
+
+---
+
+## Phase 3: Multiple Sequence Alignment (Week 2)
+
+### 3.1 Progressive MSA (guide tree + pairwise)
+- UPGMA/Neighbor-Joining guide tree from pairwise distances
+- Profile-profile alignment using same engine
+- Output: `Vec<Alignment>` + consensus
+
+### 3.2 MSA Dialog (Popup Window)
+Extend alignment dialog with "Multiple Sequences" mode:
+- Add multiple sequences from open documents or paste
+- Same algorithm/matrix/gap settings
+- Run MSA → opens MSA results tab
+
+### 3.3 MSA Results Tab
+- Multi-sequence alignment view (like Jalview)
+- Consensus row
+- Conservation histogram
+- Tree view (dendrogram)
+- Export: FASTA, Clustal, PHYLIP, Newick
+
+---
+
+## Phase 4: SnapGene-like Feature Dynamics (Week 2-3)
+
+### 4.1 Feature Context Menu Enhancements (feature_menu.rs)
+Add to **both feature and selection menus**:
+
+| New Entry | Action |
+|-----------|--------|
+| **"Align with Another Sequence…"** | Opens pairwise dialog with this feature pre-loaded as query |
+| **"Find Similar in Document"** | Local alignment scan against whole sequence |
+| **"BLAST this Feature"** | Already exists (blastn/blastp) |
+| **"Extract as New Document"** | Creates new tab with feature sequence |
+| **"Design Primers for Feature"** | Already exists for selections, extend to features |
+| **"Copy as Feature Annotation"** | Clipboard with GenBank-format feature |
+
+### 4.2 Feature Properties Window Enhancements
+- Add **"Alignments"** tab showing:
+  - Self-alignments (repeats)
+  - Cross-document alignments
+  - BLAST hit summaries
+
+### 4.3 Map View Feature Interactions
+- **Hover**: Show tooltip with feature info (exists)
+- **Click**: Select feature, show in Properties
+- **Right-click**: Context menu (exists)
+- **Drag**: Move feature? (SnapGene allows editing coordinates)
+- **Double-click**: Open Properties or "Edit Feature"
+
+### 4.4 Feature Editing (SnapGene parity)
+```
+Properties Window → [Edit] button → Feature Editor Modal
+┌─ Edit Feature ─────────────────────────────────────┐
+│ Name: [lacZ____________________]                   │
+│ Type: [CDS ▼]    Strand: [→ ▼]                     │
+│ Location: [complement(join(100..500, 600..800))]  │
+│ Qualifiers:                                        │
+│   /gene="lacZ"        [+] [-]                      │
+│   /product="β-gal"    [+] [-]                      │
+│   /translation="M..." [+] [-]                      │
+│   [Add Qualifier ▼]                                │
+│                                                     │
+│ [Cancel]              [Save]                       │
+└────────────────────────────────────────────────────┘
+```
+- GenBank location string parser/editor
+- Qualifier table with add/remove
+- Validation (valid types, valid qualifiers per type)
+
+---
+
+## Phase 5: Common Features Library (Week 3-4)
+*(This was the original request - now has foundation)*
+
+### 5.1 Feature Library Data
+```
+assets/features/
+├── common_features.json      # ~200 curated features
+├── promoters.json
+├── terminators.json
+├── resistance_genes.json
+├── origins_of_replication.json
+└── tags_fusion.json
+```
+
+### 5.2 Matching Engine
+- Use **local alignment (Smith-Waterman)** from Phase 1
+- k-mer pre-filter (k=11) for speed
+- Score threshold: identity ≥ 80%, coverage ≥ 70%
+- Report: position, strand, identity %, alignment
+
+### 5.3 UI Integration
+- **Map View**: "Common Features" toggle → colored brackets on map
+- **Results Panel** (bottom, like PCR): List matches with "Annotate" button
+- **Library Browser** (modal): Search/filter by type, organism, tags
+
+---
+
+## Files to Create/Modify
+
+### New Files
+| File | Purpose |
+|------|---------|
+| `src/analysis/msa.rs` | Multiple sequence alignment |
+| `src/ui/alignment_dialog.rs` | Alignment configuration dialog (popup modal) |
+| `src/ui/alignment_results_page.rs` | Alignment results viewer tab |
+| `src/ui/feature_editor.rs` | Feature editing modal |
+| `src/features/library.rs` | Feature library loading |
+| `src/features/matcher.rs` | Common feature matching |
+| `src/features/mod.rs` | Public API |
+| `assets/features/common_features.json` | Bundled library |
+
+### Modified Files
+| File | Changes |
+|------|---------|
+| `src/ui/doc_tabs.rs` | Remove `DocTab::Alignment` from SELECTOR; add `AlignmentResults` to ALL and SELECTOR |
+| `src/ui/titlebar.rs` | Add Tools menu with "Align Sequences" after Actions |
+| `src/ui/home.rs` | Add `HomeAction::OpenAlignmentDialog` |
+| `src/ui/app.rs` | Handle OpenAlignmentDialog action (show modal); handle creating AlignmentResults tab |
+| `src/ui/seqview.rs` | Remove alignment_state field; remove Alignment match arm; add support for AlignmentResults tab |
+| `src/ui/mod.rs` | Add alignment_dialog, alignment_results_page modules; remove alignment_page if unused |
+| `src/ui/feature_menu.rs` | Add alignment entries (Phase 4) |
+| `src/ui/mapview.rs` | Show common feature matches (Phase 5) |
+| `Cargo.toml` | No changes needed |
+
+---
+
+## Key Implementation Details
+
+### Dialog Pattern (from Assembly dialog)
+- Use `egui::Modal` in `app.rs` similar to `assembly_dialog()`
+- Dialog state stored in `GeneRs` struct (add `alignment_dialog: AlignmentDialogState`)
+- Collect sequence document info before mutable borrow (already done in app.rs line 1474-1484)
+
+### Alignment Results Tab
+- New `Tab::Alignment(AlignmentResults)` variant OR new `DocTab::AlignmentResults` with document storage
+- Simpler: Add `DocTab::AlignmentResults` and create a lightweight document-like view
+- Store alignment data in the results tab's state
+
+### Sequence Type Auto-Detection
+- Check if sequence contains protein-specific residues (B, D, E, F, H, I, K, L, M, N, O, P, Q, R, S, U, V, W, Y, Z)
+- Auto-select NUC.4.4 for DNA, BLOSUM62-like for protein
+
+---
+
+## Verification Checklist
+
+### Phase 1: Alignment Engine (Done)
+- [x] `cargo test` - alignment tests pass (known sequences)
+- [x] Global alignment: identity matches expected
+- [x] Local alignment: finds best subsequence match
+- [x] Protein matrices work (BLOSUM62)
+
+### Phase 2: Redesigned Pairwise UI
+- [ ] Alignment removed from floating selector
+- [ ] "Align Sequences" in Tools menu
+- [ ] Dialog opens with document selectors, ranges, algorithm, matrix, gap penalties
+- [ ] Nucleotides/Amino Acids type selector for auto matrix
+- [ ] Paste sequence option
+- [ ] "Align" opens new results tab with alignment view
+- [ ] Results tab: midline, color coding, statistics, export, save as feature
+
+### Phase 3: MSA
+- [ ] MSA mode in dialog
+- [ ] 3+ sequences → MSA runs
+- [ ] Consensus displayed
+- [ ] Tree view renders
+- [ ] Export formats work
+
+### Phase 4: Feature Dynamics
+- [ ] Context menu has "Align with..." for features/selections
+- [ ] Feature editor modal opens from Properties
+- [ ] GenBank location string parses/edits correctly
+- [ ] Feature coordinates update in document
+
+### Phase 5: Common Features
+- [ ] Library loads from assets + user config
+- [ ] Scan document → finds known features
+- [ ] Map view shows match brackets
+- [ ] Results panel: "Annotate" adds feature
+- [ ] Library browser modal works
+
+---
+
+## Dependencies Decision
+
+### Option 1: `bio` crate
+**Pros**: Complete, tested, has NW/SW/MSA, matrices, parsers
+**Cons**: Heavy (~500KB), many features unused, MSRV issues
+
+### Option 2: Inline NW/SW (~200 lines)
+**Pros**: Zero deps, full control, fast compile, tailored API
+**Cons**: Need to implement MSA ourselves, maintain matrices
+
+### Recommendation: **Inline NW/SW + simple progressive MSA**
+- Core alignment: 200 lines (NW + SW with affine gaps)
+- Matrices: Hardcode NUC.4.4, BLOSUM62 (small static arrays)
+- MSA: Progressive with guide tree (UPGMA) - 150 lines
+- Total: ~350 lines vs 500KB dependency
+
+This fits the codebase style (custom algorithms in `analysis/`) and avoids dependency bloat.

@@ -87,7 +87,7 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
 
     let can_design = design_target(&data.sequence, &feature).is_some();
 
-    let amino_acid_label = if is_selection {
+    let _amino_acid_label = if is_selection {
         "Copy translation (frame +1)"
     } else {
         "Copy amino acids"
@@ -102,17 +102,13 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.label(RichText::new(&feature.name).strong());
 
-                if is_selection {
-                    let length: usize = feature
-                        .ranges
-                        .iter()
-                        .map(|range| range.end - range.start)
-                        .sum();
-
-                    ui.weak(format!("{length} bp",));
-                } else {
-                    ui.weak(format!("{} · {}", feature.kind, feature.strand.symbol(),));
-                }
+                // Unified header: always show type/strand and length
+                let length: usize = feature
+                    .ranges
+                    .iter()
+                    .map(|range| range.end - range.start)
+                    .sum();
+                ui.weak(format!("{} · {} · {} bp", feature.kind, feature.strand.symbol(), length));
 
                 ui.separator();
 
@@ -125,36 +121,32 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     }
                 };
 
+                // Copy actions - always available
                 item(ui, true, "Copy DNA (5'→3')", Action::CopyDna);
-
                 item(ui, true, "Copy complement (3'→5')", Action::CopyComplement);
-
                 item(
                     ui,
                     true,
                     "Copy reverse complement (5'→3')",
                     Action::CopyReverseComplement,
                 );
-
                 item(
                     ui,
                     has_amino_acids,
-                    amino_acid_label,
+                    "Copy amino acids",
                     Action::CopyAminoAcids,
                 );
 
                 ui.separator();
 
-                if !is_selection {
-                    item(ui, true, "Select feature", Action::Select);
-                }
-
+                // Navigation - always available
+                item(ui, true, "Select region", Action::Select);
                 item(ui, true, "Properties…", Action::Properties);
 
                 ui.separator();
 
+                // BLAST - always available
                 item(ui, true, "BLAST sequence (blastn)", Action::BlastDna);
-
                 item(
                     ui,
                     has_amino_acids,
@@ -162,13 +154,11 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     Action::BlastProtein,
                 );
 
-                if is_selection && is_dna {
+                // Primer design - for DNA sequences (both features and selections)
+                if is_dna {
                     ui.separator();
-
                     item(ui, true, "Añadir primer forward", Action::AddPrimerForward);
-
                     item(ui, true, "Añadir primer reverse", Action::AddPrimerReverse);
-
                     item(ui, can_design, "Diseñar pareja…", Action::DesignPrimerPair);
                 }
             });

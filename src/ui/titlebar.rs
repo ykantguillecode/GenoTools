@@ -1,3 +1,4 @@
+use crate::ui::theme::palette;
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, PointerButton, Rect, Sense, ViewportCommand, vec2,
 };
@@ -7,6 +8,11 @@ use crate::seqview::DocTab;
 
 const HEIGHT: f32 = 32.0;
 const MENU_LEFT: f32 = 84.0;
+
+/// macOS traffic light colors from theme
+fn traffic_colors(p: &crate::ui::theme::Palette) -> [Color32; 3] {
+    [p.danger, p.warning, p.success]
+}
 
 /// Lo que los menús necesitan saber del estado de la aplicación.
 pub struct MenuState {
@@ -23,6 +29,7 @@ pub struct MenuState {
 
 /// Devuelve true si se ha pedido cerrar la aplicación (botón rojo o File → Quit).
 pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState, action: &mut HomeAction) -> bool {
+    let p = palette(ui);
     let mut close = false;
     egui::Panel::top("title_bar")
         .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
@@ -35,7 +42,7 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState, action: &mut HomeAct
                 Align2::RIGHT_CENTER,
                 title,
                 FontId::proportional(13.0),
-                ui.visuals().weak_text_color(),
+                p.fg_muted,
             );
 
             let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -99,9 +106,6 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         if item(ui, "Open Folder…", "", true) {
             *action = HomeAction::OpenFolder;
         }
-        if item(ui, "Open Session…", "", true) {
-            *action = HomeAction::OpenSession;
-        }
         ui.separator();
         if item(ui, "Save", "Ctrl+S", st.has_doc) {
             *action = HomeAction::Save;
@@ -111,15 +115,6 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         }
         if item(ui, "Save All", "", st.has_doc) {
             *action = HomeAction::SaveAll;
-        }
-        ui.separator();
-
-        if item(ui, "Save Session", "Ctrl+Alt+S", st.has_doc) {
-            *action = HomeAction::SaveSession;
-        }
-
-        if item(ui, "Save Session As…", "Ctrl+Alt+Shift+S", st.has_doc) {
-            *action = HomeAction::SaveSessionAs;
         }
         ui.separator();
 
@@ -184,9 +179,9 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
             (DocTab::Map, "Map"),
             (DocTab::Sequence, "Sequence"),
             (DocTab::Enzymes, "Enzymes"),
-            (DocTab::Digest, "Digest"),
+            (DocTab::Features, "Features"),
             (DocTab::Primers, "Primers"),
-            (DocTab::Pcr, "PCR"),
+            (DocTab::History, "History"),
         ] {
             if check_item(ui, name, st.tab == Some(tab), st.has_doc) {
                 *action = HomeAction::SetDocTab(tab);
@@ -198,9 +193,21 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         }
     });
 
-    ui.menu_button("Tools", |ui| {
-        if item(ui, "Overlap extension PCR…", "", st.sequence_docs >= 2) {
+    ui.menu_button("Actions", |ui| {
+        if item(ui, "PCR", "", st.has_doc) {
+            *action = HomeAction::TogglePcrPanel;
+        }
+        if item(ui, "Gel", "", st.has_doc) {
+            *action = HomeAction::ToggleGelPanel;
+        }
+        if item(ui, "Overlap Extension PCR", "", st.sequence_docs >= 2) {
             *action = HomeAction::OpenAssembly;
+        }
+    });
+
+    ui.menu_button("Tools", |ui| {
+        if item(ui, "Align Sequences…", "", st.sequence_docs >= 1) {
+            *action = HomeAction::OpenAlignmentDialog;
         }
     });
 
@@ -220,6 +227,7 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
 }
 
 fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
+    let p = palette(ui);
     let mut close = false;
     let radius = 6.0;
     let gap = 20.0;
@@ -231,13 +239,9 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     );
     let group_hovered = ui.rect_contains_pointer(group);
 
-    let buttons = [
-        (Color32::from_rgb(255, 95, 87), "×"),
-        (Color32::from_rgb(254, 188, 46), "–"),
-        (Color32::from_rgb(40, 200, 64), "+"),
-    ];
+    let colors = traffic_colors(&p);
 
-    for (i, (color, glyph)) in buttons.iter().enumerate() {
+    for (i, (color, glyph)) in colors.iter().zip(["×", "–", "+"]).enumerate() {
         let center = start + vec2(gap * i as f32, 0.0);
         let hit = Rect::from_center_size(center, vec2(16.0, 16.0));
         let resp = ui.interact(hit, ui.scope_id().with(("traffic", i)), Sense::click());
@@ -254,7 +258,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
                 Align2::CENTER_CENTER,
                 glyph,
                 FontId::proportional(11.0),
-                Color32::from_black_alpha(160),
+                p.fg,
             );
         }
 
@@ -273,6 +277,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
 /// Barra compartida para ventanas secundarias, sin menús de aplicación.
 /// Devuelve true cuando se pulsa el botón rojo.
 pub fn show_dialog(ui: &mut egui::Ui, title: &str) -> bool {
+    let p = palette(ui);
     let mut close = false;
 
     egui::Panel::top("dialog_title_bar")
@@ -307,7 +312,7 @@ pub fn show_dialog(ui: &mut egui::Ui, title: &str) -> bool {
                     Align2::CENTER_CENTER,
                     title,
                     FontId::proportional(13.0),
-                    ui.visuals().weak_text_color(),
+                    p.fg_muted,
                 );
             }
         });

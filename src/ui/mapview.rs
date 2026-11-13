@@ -5,17 +5,24 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use crate::ui::theme::{palette, spacing};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, vec2,
 };
 
+use crate::analysis::gel::{Agarose, Band, Ladder, Lane, LaneKind, bands_of, build_lanes, make_lane, product_lane};
+use crate::analysis::pcr::{self, PcrProduct};
+use crate::analysis::restriction::{ENZYMES as RE_ENZYMES};
 use crate::feature_menu::selection_feature;
 use crate::model::{SeqKind, Sequence, Strand, Topology};
+use crate::model::primer::Primer;
+use crate::model::provenance::PcrProvenance;
 use crate::restriction::ENZYMES;
 use crate::search::Marks;
 use crate::ui::seqview::{
     DocumentDerived, HIDDEN, SeqViewState, display_color, draw_codon_letters, feature_tip,
 };
+use crate::ui::pcr_page::PcrLane;
 
 const BAND_W: f32 = 14.0;
 const BAND_GAP: f32 = 3.0;
@@ -28,18 +35,737 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     seq: &Sequence,
     view: &mut SeqViewState,
-    derived: &DocumentDerived,
+    derived: &mut DocumentDerived,
     marks: &Marks,
+    primers: &[crate::model::primer::Primer],
+    reaction: &crate::analysis::tm::TmParams,
 ) {
     if seq.is_empty() {
         ui.weak("Secuencia vacía.");
         return;
     }
 
+    // Right Gel panel (must be created before central content)
+    if view.gel_panel_open {
+        show_gel_panel(ui, seq, view, derived);
+    }
+
+    // Bottom PCR panel (must be created before central content)
+    if view.pcr_panel_open {
+        show_pcr_panel(ui, seq, view, derived, primers, reaction);
+    }
+
+    // Main map view - draws in remaining central space
     if seq.topology == Topology::Circular && view.zoom <= 1.0 {
         show_circular(ui, seq, view, derived, marks);
     } else {
         show_linear(ui, seq, view, derived, marks);
+    }
+}
+
+// ---------- Bottom PCR Panel ----------
+
+fn show_pcr_panel(
+    ui: &mut egui::Ui,
+    seq: &Sequence,
+    view: &mut SeqViewState,
+    derived: &mut DocumentDerived,
+    primers: &[Primer],
+    reaction: &crate::analysis::tm::TmParams,
+) {
+    egui::Panel::bottom("pcr_panel")
+        .resizable(true)
+        .show_separator_line(true)
+        .show_collapsible(ui, &mut view.pcr_panel_open, |ui| {
+            ui.set_min_width(480.0);
+
+            // Header
+            ui.horizontal(|ui| {
+                ui.strong("PCR");
+            });
+            ui.add_space(spacing::SP_SM);
+            ui.separator();
+            ui.add_space(spacing::SP_SM);
+
+            // Check if sequence is DNA
+            if seq.kind != SeqKind::Dna {
+                ui.weak("PCR is only available for DNA sequences.");
+                return;
+            }
+
+            let primer_count = primers.len();
+
+            if primer_count < 2 {
+                ui.weak("At least two saved primers are required.");
+
+                if ui.link("Go to Primers tab").clicked() {
+                    view.request_tab = Some(crate::ui::doc_tabs::DocTab::Primers);
+                }
+                return;
+            }
+
+            // --- Primers Section ---
+            ui.strong("Primers");
+            ui.add_space(spacing::SP_XS);
+
+            let forward_index = derived
+                .pcr_state
+                .forward
+                .filter(|&index| index < primer_count)
+                .unwrap_or(0);
+
+            let reverse_index = derived
+                .pcr_state
+                .reverse
+                .filter(|&index| index < primer_count)
+                .unwrap_or(if primer_count > 1 { 1 } else { 0 });
+
+            derived.pcr_state.forward = Some(forward_index);
+            derived.pcr_state.reverse = Some(reverse_index);
+
+            // Two columns for primer selectors
+            ui.horizontal_top(|ui| {
+                ui.group(|ui| {
+                    ui.label("Forward");
+                    egui::ComboBox::from_id_salt("pcr_panel_forward_primer")
+                        .selected_text(primer_label(&primers[forward_index]))
+                        .width(ui.available_width().min(240.0))
+                        .show_ui(ui, |ui| {
+                            for (index, primer) in primers.iter().enumerate() {
+                                if ui
+                                    .selectable_label(forward_index == index, primer_label(primer))
+                                    .clicked()
+                                {
+                                    derived.pcr_state.forward = Some(index);
+                                    derived.pcr_state.selected = None;
+                                }
+                            }
+                        });
+                });
+
+                ui.add_space(spacing::SP_SM);
+
+                ui.group(|ui| {
+                    ui.label("Reverse");
+                    egui::ComboBox::from_id_salt("pcr_panel_reverse_primer")
+                        .selected_text(primer_label(&primers[reverse_index]))
+                        .width(ui.available_width().min(240.0))
+                        .show_ui(ui, |ui| {
+                            for (index, primer) in primers.iter().enumerate() {
+                                if ui
+                                    .selectable_label(reverse_index == index, primer_label(primer))
+                                    .clicked()
+                                {
+                                    derived.pcr_state.reverse = Some(index);
+                                    derived.pcr_state.selected = None;
+                                }
+                            }
+                        });
+                });
+            });
+
+            if forward_index == reverse_index {
+                ui.add_space(spacing::SP_XS);
+                ui.colored_label(ui.visuals().warn_fg_color, "Same oligo selected as forward and reverse.");
+            }
+
+            ui.add_space(spacing::SP_MD);
+            ui.separator();
+            ui.add_space(spacing::SP_SM);
+
+            // --- Options Section (distributed in 3 groups horizontally) ---
+            ui.strong("Options");
+            ui.add_space(spacing::SP_XS);
+
+            ui.horizontal_top(|ui| {
+                // Group 1: Mismatches
+                ui.group(|ui| {
+                    ui.label("Mismatches");
+                    egui::Grid::new("pcr_options_mismatch")
+                        .num_columns(2)
+                        .spacing([spacing::SP_MD as f32, spacing::SP_SM as f32])
+                        .show(ui, |ui| {
+                            ui.label("Max mismatches:");
+                            ui.add(
+                                egui::DragValue::new(&mut derived.pcr_state.options.max_mismatches)
+                                    .range(0..=3)
+                                    .speed(0.1),
+                            );
+                            ui.end_row();
+
+                            ui.label("3′ window:");
+                            ui.add(
+                                egui::DragValue::new(&mut derived.pcr_state.options.three_prime_window)
+                                    .range(0..=10)
+                                    .speed(0.1),
+                            );
+                            ui.end_row();
+
+                            let mut protect = derived.pcr_state.options.max_three_prime_mismatches == Some(0);
+                            if ui
+                                .checkbox(&mut protect, "Protect 3′ end")
+                                .on_hover_text("No mismatches allowed in 3′ window.")
+                                .changed()
+                            {
+                                derived.pcr_state.options.max_three_prime_mismatches = protect.then_some(0);
+                            }
+                            ui.end_row();
+
+                            ui.checkbox(
+                                &mut derived.pcr_state.options.require_exact_three_prime_end,
+                                "Exact 3′ base",
+                            );
+                        });
+                });
+
+                ui.add_space(spacing::SP_SM);
+
+                // Group 2: Product
+                ui.group(|ui| {
+                    ui.label("Product");
+                    egui::Grid::new("pcr_options_product")
+                        .num_columns(2)
+                        .spacing([spacing::SP_MD as f32, spacing::SP_SM as f32])
+                        .show(ui, |ui| {
+                            ui.label("Min size:");
+                            ui.add(
+                                egui::DragValue::new(&mut derived.pcr_state.options.min_product)
+                                    .range(1..=100_000)
+                                    .speed(1.0)
+                                    .suffix(" bp"),
+                            );
+                            ui.end_row();
+
+                            ui.label("Max size:");
+                            ui.add(
+                                egui::DragValue::new(&mut derived.pcr_state.options.max_product)
+                                    .range(1..=100_000)
+                                    .speed(1.0)
+                                    .suffix(" bp"),
+                            );
+                            ui.end_row();
+
+                            ui.checkbox(
+                                &mut derived.pcr_state.options.circular_products,
+                                "Cross origin",
+                            );
+                        });
+                });
+
+                ui.add_space(spacing::SP_SM);
+
+                // Group 3: Preview/Status
+                ui.group(|ui| {
+                    ui.label("Status");
+                    // This will be filled after simulation runs
+                    ui.weak("Run simulation to see results");
+                });
+            });
+
+            if derived.pcr_state.options.min_product > derived.pcr_state.options.max_product {
+                derived.pcr_state.options.max_product = derived.pcr_state.options.min_product;
+            }
+
+            ui.add_space(spacing::SP_MD);
+            ui.separator();
+            ui.add_space(spacing::SP_SM);
+
+            // --- Results Section (full width with columns) ---
+            ui.strong("Results");
+            ui.add_space(spacing::SP_XS);
+
+            let forward_index = derived.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
+            let reverse_index = derived.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
+
+            let p = palette(ui);
+
+            // Run simulation
+            let result = pcr::simulate(
+                seq,
+                &primers[forward_index],
+                &primers[reverse_index],
+                reaction,
+                &derived.pcr_state.options,
+            );
+
+            match result {
+                Ok(products) => {
+                    let accepted: Vec<_> = products.iter().filter(|p| p.accepted()).collect();
+
+                    if products.is_empty() {
+                        ui.weak("No compatible primer pairs found.");
+                    } else {
+                        // Summary row
+                        ui.horizontal(|ui| {
+                            ui.weak(format!(
+                                "{} pair(s) found; {} accepted",
+                                products.len(),
+                                accepted.len(),
+                            ));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Show all pairs").clicked() {
+                                    view.request_tab = Some(crate::ui::doc_tabs::DocTab::Primers);
+                                }
+                            });
+                        });
+
+                        // Show first accepted product details in a multi-column layout
+                        if let Some(product) = accepted.first() {
+                            ui.add_space(spacing::SP_SM);
+                            ui.separator();
+                            ui.add_space(spacing::SP_SM);
+                            show_pcr_product_details(
+                                ui,
+                                seq,
+                                product,
+                                &primers[forward_index],
+                                &primers[reverse_index],
+                                derived.pcr_state.options.three_prime_window,
+                                derived,
+                                reaction,
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    ui.colored_label(p.danger, error.to_string());
+                }
+            }
+
+            // --- PCR Lanes Section ---
+            if !derived.pcr_state.lanes().is_empty() {
+                ui.add_space(spacing::SP_MD);
+                ui.separator();
+                ui.add_space(spacing::SP_SM);
+
+                ui.strong("PCR Lanes (added to gel)");
+                ui.add_space(spacing::SP_XS);
+
+                // Collect lanes to avoid borrow issues
+                let lanes: Vec<_> = derived.pcr_state.lanes().iter().cloned().enumerate().collect();
+
+                for (index, lane) in lanes {
+                    ui.horizontal(|ui| {
+                        ui.label(&lane.label);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").clicked() {
+                                derived.pcr_state.remove_lane(index);
+                            }
+                        });
+                    });
+                }
+            }
+        });
+}
+
+fn show_pcr_product_details(
+    ui: &mut egui::Ui,
+    template: &Sequence,
+    product: &PcrProduct,
+    forward: &Primer,
+    reverse: &Primer,
+    three_prime_window: usize,
+    derived: &mut DocumentDerived,
+    reaction: &crate::analysis::tm::TmParams,
+) {
+    let p = palette(ui);
+
+    // Product details
+    ui.strong(format!(
+        "Producto: {} pb ({}..{})",
+        product.product_len(),
+        product.template_start + 1,
+        product.template_start + product.span_len,
+    ));
+
+    ui.monospace(format!(
+        "Forward: {} (pos {}), Reverse: {} (pos {})",
+        forward.name,
+        product.forward_site.start + 1,
+        reverse.name,
+        product.reverse_site.start + 1,
+    ));
+
+    ui.monospace(format!(
+        "Mismatches: {}/{}",
+        product.forward_mismatches.len(),
+        product.reverse_mismatches.len(),
+    ));
+
+    ui.monospace(format!(
+        "3' mismatches: {}/{}",
+        product.forward_three_prime_mismatches(three_prime_window),
+        product.reverse_three_prime_mismatches(three_prime_window),
+    ));
+
+    let tm = match (product.tm_forward, product.tm_reverse) {
+        (Some(f), Some(r)) => format!("Tm: {f:.1}/{r:.1} (Δ{:.1})", (f - r).abs()),
+        (Some(f), None) => format!("Tm: {f:.1}/—"),
+        (None, Some(r)) => format!("Tm: —/{r:.1}"),
+        (None, None) => "Tm: —".to_owned(),
+    };
+    ui.monospace(tm);
+
+    ui.add_space(spacing::SP_XS);
+
+    // Buttons
+    let can_open = product.accepted() && product.sequence.is_some();
+
+    if ui
+        .add_enabled(can_open, egui::Button::new("Abrir producto como documento"))
+        .on_disabled_hover_text("Solo se pueden abrir productos aceptados.")
+        .clicked()
+    {
+        match PcrProvenance::from_product(
+            template,
+            None, // template_source
+            forward,
+            reverse,
+            product,
+            &derived.pcr_state.options,
+        ) {
+            Ok(provenance) => {
+                if let Some(new_doc) = product_document_from_product(template, product, provenance, reaction) {
+                    // Add the new document to the app
+                    // This will be handled by the caller - we need to signal it
+                    derived.pending_pcr_document = Some(new_doc);
+                } else {
+                    ui.colored_label(p.danger, "El producto no tiene una secuencia válida.");
+                }
+            }
+            Err(error) => {
+                ui.colored_label(p.danger, error);
+            }
+        }
+    }
+
+    let can_add_lane = can_open && derived.pcr_state.lanes().len() < 8;
+    let disabled_reason = if !product.accepted() {
+        "Solo se pueden añadir productos aceptados."
+    } else if !can_open {
+        "El producto no tiene una secuencia válida."
+    } else {
+        "Máximo de carriles PCR alcanzado."
+    };
+
+    if ui
+        .add_enabled(can_add_lane, egui::Button::new("Añadir carril al gel"))
+        .on_disabled_hover_text(disabled_reason)
+        .clicked()
+    {
+        // Create PcrLane manually since from_product is private
+        let lane = PcrLane {
+            label: format!("PCR {}", product.template_start + 1),
+            template_start: product.template_start,
+            span_len: product.span_len,
+            product_len: product.product_len(),
+            template_fingerprint: crate::model::provenance::fingerprint(&template.residues),
+            template_topology: template.topology,
+            template_kind: template.kind,
+        };
+
+        let added = derived.pcr_state.add_lane(lane);
+        if !added {
+            ui.weak("Ese producto ya está en el gel.");
+        }
+    }
+}
+
+fn product_document_from_product(
+    template: &Sequence,
+    product: &PcrProduct,
+    provenance: PcrProvenance,
+    reaction: &crate::analysis::tm::TmParams,
+) -> Option<crate::model::DocumentData> {
+    let sequence = product.sequence.as_ref()?;
+
+    let new_sequence = Sequence {
+        name: format!("{} (PCR product)", template.name),
+        description: String::new(),
+        kind: SeqKind::Dna,
+        topology: Topology::Linear,
+        residues: sequence.clone(),
+        features: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    Some(crate::model::DocumentData {
+        sequence: new_sequence,
+        provenance: Some(crate::model::Provenance::Pcr(provenance)),
+        primers: Vec::new(),
+        reaction: reaction.clone(),
+    })
+}
+
+// ---------- Right Gel Panel ----------
+
+fn show_gel_panel(
+    ui: &mut egui::Ui,
+    seq: &Sequence,
+    view: &mut SeqViewState,
+    derived: &mut DocumentDerived,
+) {
+    let panel_width = 280.0;
+
+    egui::Panel::right("gel_panel")
+        .exact_size(panel_width)
+        .resizable(true)
+        .show_separator_line(true)
+        .show_collapsible(ui, &mut view.gel_panel_open, |ui| {
+            ui.set_min_height(300.0);
+
+            ui.horizontal(|ui| {
+                ui.strong("Agarose Gel");
+            });
+
+            ui.separator();
+
+            // Ladder and agarose selection
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Ladder:");
+
+                egui::ComboBox::from_id_salt("gel_ladder_combo")
+                    .selected_text(view.ladder.label())
+                    .show_ui(ui, |ui| {
+                        for ladder in Ladder::ALL {
+                            ui.selectable_value(&mut view.ladder, ladder, ladder.label());
+                        }
+                    });
+
+                ui.label("Agarose:");
+
+                egui::ComboBox::from_id_salt("gel_agarose_combo")
+                    .selected_text(view.agarose.label())
+                    .show_ui(ui, |ui| {
+                        for agarose in Agarose::ALL {
+                            ui.selectable_value(&mut view.agarose, agarose, agarose.label());
+                        }
+                    });
+            });
+
+            ui.checkbox(&mut view.show_uncut, "Uncut lane");
+
+            ui.separator();
+
+            // Build lanes
+            let enzymes = &*RE_ENZYMES;
+            let n = seq.len();
+            let circular = seq.topology == Topology::Circular;
+
+            let selected: Vec<usize> = view
+                .selected
+                .iter()
+                .copied()
+                .filter(|&index| index < enzymes.len())
+                .collect();
+
+            let mut lanes = build_lanes(seq, &selected, &derived.digest.sites);
+
+            if view.show_uncut {
+                let mut lane = make_lane("Uncut".to_owned(), n, circular, Vec::new());
+                lane.kind = LaneKind::Uncut;
+                lanes.insert(0, lane);
+            }
+
+            // Add PCR lanes
+            for lane in derived.pcr_state.lanes() {
+                if let Some(gel_lane) = product_lane(
+                    lane.label.clone(),
+                    n,
+                    lane.template_start,
+                    lane.span_len,
+                    lane.product_len,
+                ) {
+                    lanes.push(gel_lane);
+                }
+            }
+
+            if lanes.is_empty() {
+                ui.weak("No lanes to display");
+                return;
+            }
+
+            // Render gel
+            render_gel(ui, &lanes, view.ladder, view.agarose, n);
+        });
+}
+
+fn primer_label(primer: &Primer) -> String {
+    format!("{} ({} nt)", primer.name, primer.binding_len())
+}
+
+fn render_gel(
+    ui: &mut egui::Ui,
+    lanes: &[Lane],
+    ladder: Ladder,
+    agarose: Agarose,
+    n: usize,
+) {
+    let lane_width = 44.0;
+    let gap = 10.0;
+    let left = 44.0;
+
+    let width = left + (lanes.len() + 1) as f32 * (lane_width + gap) + 70.0;
+
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width.min(ui.available_width()), 340.0), egui::Sense::click());
+
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(4),
+        egui::Color32::from_rgb(20, 22, 26),
+    );
+
+    let top = rect.top() + 24.0;
+    let height = rect.height() - 48.0;
+
+    let y_of = |size: usize| top + agarose.pos(size) * height;
+    let lane_x = |index: usize| rect.left() + left + index as f32 * (lane_width + gap);
+
+    let samples: Vec<Vec<Band>> = lanes.iter().map(|lane| bands_of(lane, n)).collect();
+
+    let mut hot = None;
+
+    if let Some(position) = response.hover_pos() {
+        for (index, bands) in samples.iter().enumerate() {
+            let x = lane_x(index + 1);
+
+            if position.x >= x && position.x <= x + lane_width {
+                hot = bands
+                    .iter()
+                    .enumerate()
+                    .map(|(band_index, band)| (band_index, (y_of(band.size) - position.y).abs()))
+                    .filter(|&(_, distance)| distance <= 5.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(band_index, _)| (index, band_index));
+            }
+        }
+    }
+
+    let small = egui::FontId::monospace(9.0);
+    let label_font = egui::FontId::monospace(10.0);
+    let dim = egui::Color32::from_gray(150);
+
+    for index in 0..=lanes.len() {
+        let well = egui::Rect::from_min_size(
+            egui::Pos2::new(lane_x(index), rect.top() + 8.0),
+            egui::vec2(lane_width, 6.0),
+        );
+
+        painter.rect_filled(well, egui::CornerRadius::same(1), egui::Color32::from_gray(8));
+    }
+
+    let mut last_y = f32::MIN;
+
+    for &size in ladder.bands() {
+        let y = y_of(size);
+        let alpha = (80.0 + 150.0 * ladder.intensity(size)) as u8;
+
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::Pos2::new(lane_x(0), y - 1.0), egui::vec2(lane_width, 2.5)),
+            egui::CornerRadius::ZERO,
+            egui::Color32::from_white_alpha(alpha),
+        );
+
+        if y - last_y >= 10.5 {
+            painter.text(
+                egui::Pos2::new(lane_x(0) - 4.0, y),
+                egui::Align2::RIGHT_CENTER,
+                size.to_string(),
+                label_font.clone(),
+                dim,
+            );
+            last_y = y;
+        }
+    }
+
+    painter.text(
+        egui::Pos2::new(lane_x(0) + lane_width / 2.0, rect.bottom() - 10.0),
+        egui::Align2::CENTER_CENTER,
+        "Ladder",
+        small.clone(),
+        dim,
+    );
+
+    for (index, lane) in lanes.iter().enumerate() {
+        let x = lane_x(index + 1);
+
+        for (band_index, band) in samples[index].iter().enumerate() {
+            let y = y_of(band.size);
+            let alpha = (70.0 + 185.0 * band.mass.sqrt()).min(255.0) as u8;
+
+            let band_rect = egui::Rect::from_min_size(
+                egui::Pos2::new(x, y - 1.0),
+                egui::vec2(lane_width, 2.5 + (band.count - 1) as f32 * 1.5),
+            );
+
+            painter.rect_filled(
+                band_rect,
+                egui::CornerRadius::ZERO,
+                egui::Color32::from_white_alpha(alpha),
+            );
+
+            if hot == Some((index, band_index)) {
+                painter.rect_stroke(
+                    band_rect.expand(2.0),
+                    egui::CornerRadius::same(2),
+                    egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 200, 0)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+
+        painter.text(
+            egui::Pos2::new(x + lane_width / 2.0, rect.bottom() - 10.0),
+            egui::Align2::CENTER_CENTER,
+            &lane.label,
+            small.clone(),
+            egui::Color32::from_gray(210),
+        );
+
+        if index + 1 == lanes.len() {
+            let mut last_y = f32::MIN;
+
+            for band in &samples[index] {
+                let y = y_of(band.size);
+
+                if y - last_y >= 11.0 {
+                    let text = if band.count > 1 {
+                        format!("{} ×{}", band.size, band.count)
+                    } else {
+                        band.size.to_string()
+                    };
+
+                    painter.text(
+                        egui::Pos2::new(x + lane_width + 4.0, y),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        label_font.clone(),
+                        egui::Color32::from_gray(210),
+                    );
+
+                    last_y = y;
+                }
+            }
+        }
+    }
+
+    if let Some((index, band_index)) = hot {
+        let band = &samples[index][band_index];
+        let count = if band.count > 1 {
+            format!(" ×{}", band.count)
+        } else {
+            String::new()
+        };
+
+        response.clone().on_hover_text(format!(
+            "{} bp{}\n{}..{}",
+            band.size,
+            count,
+            band.range.0 + 1,
+            band.range.1 + 1,
+        ));
     }
 }
 
@@ -57,13 +783,13 @@ fn nice_step(len: usize) -> usize {
     ((10.0 * magnitude) as usize).max(1)
 }
 
-fn base_color(base: u8) -> Color32 {
+fn base_color(base: u8, p: &crate::ui::theme::Palette) -> Color32 {
     match base {
-        b'A' => Color32::from_rgb(100, 200, 120),
-        b'T' | b'U' => Color32::from_rgb(235, 105, 105),
-        b'G' => Color32::from_rgb(240, 185, 75),
-        b'C' => Color32::from_rgb(95, 155, 240),
-        _ => Color32::GRAY,
+        b'A' => Color32::from_rgb(100, 200, 120),   // green
+        b'T' | b'U' => Color32::from_rgb(235, 105, 105), // red
+        b'G' => Color32::from_rgb(240, 185, 75),    // yellow
+        b'C' => Color32::from_rgb(95, 155, 240),    // blue
+        _ => p.fg_subtle,
     }
 }
 
@@ -198,6 +924,7 @@ fn show_linear(
 
     let lane_y = |lane: usize| features_top + lane as f32 * (BAND_W + BAND_GAP);
 
+    let p = palette(ui);
     let text_color = ui.visuals().text_color();
 
     let weak = ui.visuals().weak_text_color();
@@ -206,7 +933,7 @@ fn show_linear(
 
     let panel_bg = ui.visuals().panel_fill;
 
-    let accent = Color32::from_rgb(0, 120, 200);
+    let accent = p.accent;
 
     let small = FontId::proportional(10.0);
 
@@ -214,7 +941,7 @@ fn show_linear(
 
     let selection = view.selection();
 
-    let hit_bg = Color32::from_rgba_unmultiplied(255, 200, 0, 90);
+    let hit_bg = Color32::from_rgba_premultiplied(255, 200, 0, 90);
 
     let draw_marks = |y0: f32, y1: f32| {
         for &shift in shifts {
@@ -391,7 +1118,7 @@ fn show_linear(
                 Align2::CENTER_CENTER,
                 (raw as char).to_string(),
                 mono.clone(),
-                base_color(base),
+                base_color(base, &p),
             );
 
             painter.text(
@@ -399,7 +1126,7 @@ fn show_linear(
                 Align2::CENTER_CENTER,
                 (shown_complement as char).to_string(),
                 mono.clone(),
-                base_color(complementary),
+                base_color(complementary, &p),
             );
         }
 
@@ -426,7 +1153,7 @@ fn show_linear(
             );
         }
 
-        let cut_stroke = Stroke::new(1.5, Color32::from_rgb(235, 80, 80));
+        let cut_stroke = Stroke::new(1.5, p.danger);
 
         for site in &derived.digest.sites {
             if !view.site_visible(derived, site.enzyme, enzymes[site.enzyme].specific_len()) {
@@ -995,6 +1722,7 @@ fn show_circular(
         }
     }
 
+    let p = palette(ui);
     let radius = ((rect.width() * 0.5 - 170.0).min(rect.height() * 0.5 - 50.0)).max(60.0);
 
     let text_color = ui.visuals().text_color();
@@ -1003,7 +1731,7 @@ fn show_circular(
 
     let selection_bg = ui.visuals().selection.bg_fill;
 
-    let accent = Color32::from_rgb(0, 120, 200);
+    let accent = p.accent;
 
     let small = FontId::proportional(10.0);
 
@@ -1019,7 +1747,7 @@ fn show_circular(
         ));
     }
 
-    let hit_bg = Color32::from_rgba_unmultiplied(255, 200, 0, 90);
+    let hit_bg = Color32::from_rgba_premultiplied(255, 200, 0, 90);
 
     for (start, end) in marks.overlapping(0, n).take(3000) {
         painter.add(Shape::line(

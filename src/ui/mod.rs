@@ -1,4 +1,6 @@
 // src/ui/mod.rs
+pub mod alignment_dialog;
+pub mod alignment_results_page;
 pub mod app;
 pub mod assembly_page;
 pub mod assembly_product;
@@ -10,6 +12,8 @@ pub mod edit_input;
 pub mod feature_draw;
 pub mod feature_menu;
 pub mod fonts;
+pub mod layout;
+pub mod components;
 pub mod home;
 pub mod icons;
 pub mod mapview;
@@ -26,5 +30,6 @@ pub mod sequence_viewer;
 pub mod seqview;
 pub mod status_bar;
 pub mod tabs;
+pub mod theme;
 pub mod titlebar;
 pub mod window_frame;

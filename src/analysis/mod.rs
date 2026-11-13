@@ -1,4 +1,5 @@
 // src/analysis/mod.rs
+pub mod alignment;
 pub mod anneal;
 pub mod assembly_primers;
 pub mod codons;

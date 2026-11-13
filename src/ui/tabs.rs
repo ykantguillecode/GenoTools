@@ -1,3 +1,4 @@
+use crate::ui::theme::spacing;
 use eframe::egui;
 
 use crate::app::{GeneRs, Tab};
@@ -5,7 +6,7 @@ use crate::home::HomeAction;
 
 pub fn show(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     egui::Panel::top("tab_bar").show(ui, |ui| {
-        ui.add_space(4.0);
+        ui.add_space(spacing::SP_XS);
         ui.horizontal(|ui| {
             for (i, tab) in app.tabs.iter().enumerate() {
                 let resp = ui.selectable_label(i == app.active, tab.title());
@@ -17,12 +18,12 @@ pub fn show(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
                         *action = HomeAction::CloseTab(i);
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(spacing::SP_SM);
             }
             if ui.small_button("+").on_hover_text("New sequence").clicked() {
                 *action = HomeAction::NewSequence;
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(spacing::SP_XS);
     });
 }

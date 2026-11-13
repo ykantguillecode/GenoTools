@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 
-use eframe::egui;
+use crate::ui::theme::{self, palette, spacing};
+use crate::ui::layout::{self, action_bar, divider, section_header, form_grid};
+use eframe::egui::{self, RichText};
 
 use crate::analysis::assembly_primers::{self, ExternalPrimerSites, InternalPrimer};
 use crate::analysis::overlap::{
@@ -462,335 +464,360 @@ pub(crate) fn show(
             .show(ui, |ui| {
                 ui.set_width(680.0);
 
-                ui.heading("Overlap extension PCR");
+                // Wrap modal content in a card frame
+                let p = palette(ui);
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(4.0)
+                    .inner_margin(spacing::SP_MD)
+                    .show(ui, |ui| {
+                    ui.add_space(spacing::SP_SM);
 
-                ui.weak(
-                    "Selecciona documentos completos, en el orden en que se solaparán. \
-             Cada fragmento puede invertirse.",
-                );
+                    section_header(ui, "Overlap extension PCR");
+                    ui.add_space(spacing::SP_XS);
 
-                ui.separator();
+                    ui.label(RichText::new(
+                        "Selecciona documentos completos, en el orden en que se solaparán. \
+                     Cada fragmento puede invertirse."
+                    ).size(13.0).color(palette(ui).fg_muted));
 
-                ui.strong("Fragmentos disponibles");
+                    divider(ui, None);
 
-                if candidates.is_empty() {
-                    ui.weak("No hay documentos de secuencia abiertos.");
-                } else {
-                    for candidate in candidates {
-                        let mut selected = state.is_selected(candidate.tab);
+                    section_header(ui, "Fragmentos disponibles");
 
-                        if ui
-                            .checkbox(
-                                &mut selected,
-                                format!(
+                    if candidates.is_empty() {
+                        ui.label(RichText::new("No hay documentos de secuencia abiertos.")
+                            .size(13.0).color(palette(ui).fg_muted));
+                    } else {
+                        for candidate in candidates {
+                            let mut selected = state.is_selected(candidate.tab);
+
+                            if ui
+                                .checkbox(
+                                    &mut selected,
+                                    format!(
+                                        "{} ({} pb)",
+                                        candidate.sequence.name,
+                                        candidate.sequence.len(),
+                                    ),
+                                )
+                                .changed()
+                            {
+                                if selected {
+                                    state.add(candidate.tab);
+                                } else {
+                                    state.remove(candidate.tab);
+                                }
+                            }
+                        }
+                    }
+
+                    divider(ui, None);
+
+                    ui.horizontal(|ui| {
+                        section_header(ui, "Orden y orientación");
+
+                        if !state.parts.is_empty() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::text_button(ui, "Limpiar selección").clicked() {
+                                    state.clear();
+                                }
+                            });
+                        }
+                    });
+
+                    enum PartAction {
+                        Up(usize),
+                        Down(usize),
+                        Toggle(usize),
+                        Remove(usize),
+                    }
+
+                    let mut part_action = None;
+
+                    if state.parts.is_empty() {
+                        ui.label(RichText::new("Añade al menos dos fragmentos.")
+                            .size(13.0).color(palette(ui).fg_muted));
+                    } else {
+                        for (index, part) in state.parts.iter().enumerate() {
+                            let Some(candidate) = candidates
+                                .iter()
+                                .find(|candidate| candidate.tab == part.tab)
+                            else {
+                                continue;
+                            };
+
+                            ui.horizontal(|ui| {
+                                ui.add_space(spacing::SP_SM);
+                                ui.label(RichText::new(format!("{}.", index + 1)).size(13.0).color(palette(ui).fg_muted));
+
+                                ui.label(RichText::new(format!(
                                     "{} ({} pb)",
                                     candidate.sequence.name,
                                     candidate.sequence.len(),
-                                ),
-                            )
-                            .changed()
-                        {
-                            if selected {
-                                state.add(candidate.tab);
-                            } else {
-                                state.remove(candidate.tab);
-                            }
-                        }
-                    }
-                }
+                                )).size(13.0).color(palette(ui).fg));
 
-                ui.separator();
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = spacing::SP_XS;
 
-                ui.horizontal(|ui| {
-                    ui.strong("Orden y orientación");
+                                    if theme::text_button(ui, "×").on_hover_text("Quitar").clicked() {
+                                        part_action = Some(PartAction::Remove(index));
+                                    }
 
-                    if !state.parts.is_empty() && ui.small_button("Limpiar selección").clicked() {
-                        state.clear();
-                    }
-                });
+                                    if ui
+                                        .add_enabled(index + 1 < state.parts.len(), egui::Button::new("↓"))
+                                        .on_hover_text("Bajar")
+                                        .clicked()
+                                    {
+                                        part_action = Some(PartAction::Down(index));
+                                    }
 
-                enum PartAction {
-                    Up(usize),
-                    Down(usize),
-                    Toggle(usize),
-                    Remove(usize),
-                }
+                                    if ui
+                                        .add_enabled(index > 0, egui::Button::new("↑"))
+                                        .on_hover_text("Subir")
+                                        .clicked()
+                                    {
+                                        part_action = Some(PartAction::Up(index));
+                                    }
 
-                let mut part_action = None;
-
-                if state.parts.is_empty() {
-                    ui.weak("Añade al menos dos fragmentos.");
-                } else {
-                    for (index, part) in state.parts.iter().enumerate() {
-                        let Some(candidate) = candidates
-                            .iter()
-                            .find(|candidate| candidate.tab == part.tab)
-                        else {
-                            continue;
-                        };
-
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{}.", index + 1));
-
-                            ui.label(format!(
-                                "{} ({} pb)",
-                                candidate.sequence.name,
-                                candidate.sequence.len(),
-                            ));
-
-                            if ui
-                                .small_button(part.orientation.label())
-                                .on_hover_text("Cambiar orientación")
-                                .clicked()
-                            {
-                                part_action = Some(PartAction::Toggle(index));
-                            }
-
-                            if ui
-                                .add_enabled(index > 0, egui::Button::new("↑"))
-                                .on_hover_text("Subir")
-                                .clicked()
-                            {
-                                part_action = Some(PartAction::Up(index));
-                            }
-
-                            if ui
-                                .add_enabled(index + 1 < state.parts.len(), egui::Button::new("↓"))
-                                .on_hover_text("Bajar")
-                                .clicked()
-                            {
-                                part_action = Some(PartAction::Down(index));
-                            }
-
-                            if ui.small_button("×").on_hover_text("Quitar").clicked() {
-                                part_action = Some(PartAction::Remove(index));
-                            }
-                        });
-                    }
-                }
-
-                match part_action {
-                    Some(PartAction::Up(index)) => state.move_up(index),
-                    Some(PartAction::Down(index)) => state.move_down(index),
-                    Some(PartAction::Toggle(index)) => state.toggle_orientation(index),
-                    Some(PartAction::Remove(index)) => state.remove_index(index),
-                    None => {}
-                }
-
-                ui.separator();
-
-                let mode_before = state.mode;
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Método de unión:");
-
-                    ui.selectable_value(&mut state.mode, AssemblyMode::Automatic, "Automática");
-
-                    ui.selectable_value(&mut state.mode, AssemblyMode::Designed, "Diseñada");
-                });
-
-                if state.mode != mode_before {
-                    state.invalidate_internal_primers();
-                }
-
-                match state.mode {
-                    AssemblyMode::Automatic => {
-                        let mut overlap_changed = false;
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Solapamiento mínimo:");
-
-                            overlap_changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut state.options.min_overlap)
-                                        .range(1..=1_000)
-                                        .speed(0.2),
-                                )
-                                .changed();
-
-                            ui.label("máximo:");
-
-                            overlap_changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut state.options.max_overlap)
-                                        .range(1..=10_000)
-                                        .speed(0.2),
-                                )
-                                .changed();
-
-                            ui.label("pb");
-                        });
-
-                        if state.options.max_overlap < state.options.min_overlap {
-                            state.options.max_overlap = state.options.min_overlap;
-                            overlap_changed = true;
-                        }
-
-                        if overlap_changed {
-                            state.invalidate_internal_primers();
+                                    if theme::text_button(ui, part.orientation.label()).on_hover_text("Cambiar orientación").clicked() {
+                                        part_action = Some(PartAction::Toggle(index));
+                                    }
+                                });
+                            });
                         }
                     }
 
-                    AssemblyMode::Designed => {
-                        let mut overlap_changed = false;
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Homología desde el extremo izquierdo:");
-
-                            overlap_changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut state.designed_overlap)
-                                        .range(1..=100)
-                                        .speed(0.2),
-                                )
-                                .changed();
-
-                            ui.label("pb");
-                        });
-
-                        ui.weak(
-                            "El extremo 3′ de cada fragmento izquierdo se añade como \
-                             cola al forward del derecho. El derecho no necesita solapar.",
-                        );
-
-                        if overlap_changed {
-                            state.invalidate_internal_primers();
-                        }
+                    match part_action {
+                        Some(PartAction::Up(index)) => state.move_up(index),
+                        Some(PartAction::Down(index)) => state.move_down(index),
+                        Some(PartAction::Toggle(index)) => state.toggle_orientation(index),
+                        Some(PartAction::Remove(index)) => state.remove_index(index),
+                        None => {}
                     }
-                }
 
-                let result = state.assemble(candidates);
+                    divider(ui, None);
 
-                ui.separator();
+                    section_header(ui, "Método de unión");
 
-                match &result {
-                    Ok(assembly) => {
-                        ui.strong(format!(
-                            "Producto: {} pb · {} anotación(es)",
-                            assembly.len(),
-                            assembly.features.len(),
-                        ));
+                    let mode_before = state.mode;
 
-                        egui::Grid::new("assembly_junctions")
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for title in ["Unión", "Tipo", "Solapamiento", "En el producto"] {
-                                    ui.strong(title);
-                                }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut state.mode, AssemblyMode::Automatic, "Automática");
+                        ui.selectable_value(&mut state.mode, AssemblyMode::Designed, "Diseñada");
+                    });
 
+                    if state.mode != mode_before {
+                        state.invalidate_internal_primers();
+                    }
+
+                    match state.mode {
+                        AssemblyMode::Automatic => {
+                            let mut overlap_changed = false;
+
+                            form_grid(ui, |ui| {
+                                ui.label(RichText::new("Solapamiento mínimo:").size(13.0).color(palette(ui).fg_muted));
+                                overlap_changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut state.options.min_overlap)
+                                            .range(1..=1_000)
+                                            .speed(0.2),
+                                    )
+                                    .changed();
                                 ui.end_row();
 
-                                for junction in &assembly.junctions {
-                                    let left = state
-                                        .parts
-                                        .get(junction.left)
-                                        .and_then(|part| {
-                                            candidates
-                                                .iter()
-                                                .find(|candidate| candidate.tab == part.tab)
-                                        })
-                                        .map(|candidate| candidate.sequence.name.as_str())
-                                        .unwrap_or("?");
+                                ui.label(RichText::new("máximo:").size(13.0).color(palette(ui).fg_muted));
+                                overlap_changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut state.options.max_overlap)
+                                            .range(1..=10_000)
+                                            .speed(0.2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                            });
 
-                                    let right = state
-                                        .parts
-                                        .get(junction.right)
-                                        .and_then(|part| {
-                                            candidates
-                                                .iter()
-                                                .find(|candidate| candidate.tab == part.tab)
-                                        })
-                                        .map(|candidate| candidate.sequence.name.as_str())
-                                        .unwrap_or("?");
+                            ui.label(RichText::new("pb").size(13.0).color(palette(ui).fg_subtle));
 
-                                    ui.monospace(format!("{left} → {right}"));
-                                    ui.monospace(junction.kind.label());
+                            if state.options.max_overlap < state.options.min_overlap {
+                                state.options.max_overlap = state.options.min_overlap;
+                                overlap_changed = true;
+                            }
 
-                                    let overlap = assembly
-                                        .residues
-                                        .get(junction.product_start..junction.product_end)
-                                        .unwrap_or("");
+                            if overlap_changed {
+                                state.invalidate_internal_primers();
+                            }
+                        }
 
-                                    ui.monospace(format!(
-                                        "{} pb · {}",
-                                        junction.overlap_len, overlap
-                                    ));
+                        AssemblyMode::Designed => {
+                            let mut overlap_changed = false;
 
-                                    ui.monospace(format!(
-                                        "{}–{}",
-                                        junction.product_start + 1,
-                                        junction.product_end,
-                                    ));
+                            form_grid(ui, |ui| {
+                                ui.label(RichText::new("Homología desde el extremo izquierdo:").size(13.0).color(palette(ui).fg_muted));
+                                overlap_changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut state.designed_overlap)
+                                            .range(1..=100)
+                                            .speed(0.2),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                            });
+
+                            ui.label(RichText::new("pb").size(13.0).color(palette(ui).fg_subtle));
+
+                            ui.label(RichText::new(
+                                "El extremo 3′ de cada fragmento izquierdo se añade como \
+                                 cola al forward del derecho. El derecho no necesita solapar."
+                            ).size(12.0).color(palette(ui).fg_muted));
+
+                            if overlap_changed {
+                                state.invalidate_internal_primers();
+                            }
+                        }
+                    }
+
+                    let result = state.assemble(candidates);
+
+                    divider(ui, None);
+
+                    section_header(ui, "Resultado del ensamblaje");
+
+                    match &result {
+                        Ok(assembly) => {
+                            ui.label(RichText::new(format!(
+                                "Producto: {} pb · {} anotación(es)",
+                                assembly.len(),
+                                assembly.features.len(),
+                            )).size(13.0).color(palette(ui).fg));
+
+                            ui.add_space(spacing::SP_SM);
+
+                            egui::Grid::new("assembly_junctions")
+                                .striped(true)
+                                .spacing([spacing::SP_MD, spacing::SP_SM])
+                                .show(ui, |ui| {
+                                    for title in ["Unión", "Tipo", "Solapamiento", "En el producto"] {
+                                        ui.label(RichText::new(title).strong().size(12.0).color(palette(ui).fg));
+                                    }
 
                                     ui.end_row();
-                                }
-                            });
+
+                                    for junction in &assembly.junctions {
+                                        let left = state
+                                            .parts
+                                            .get(junction.left)
+                                            .and_then(|part| {
+                                                candidates
+                                                    .iter()
+                                                    .find(|candidate| candidate.tab == part.tab)
+                                            })
+                                            .map(|candidate| candidate.sequence.name.as_str())
+                                            .unwrap_or("?");
+
+                                        let right = state
+                                            .parts
+                                            .get(junction.right)
+                                            .and_then(|part| {
+                                                candidates
+                                                    .iter()
+                                                    .find(|candidate| candidate.tab == part.tab)
+                                            })
+                                            .map(|candidate| candidate.sequence.name.as_str())
+                                            .unwrap_or("?");
+
+                                        ui.monospace(format!("{left} → {right}"));
+                                        ui.monospace(junction.kind.label());
+
+                                        let overlap = assembly
+                                            .residues
+                                            .get(junction.product_start..junction.product_end)
+                                            .unwrap_or("");
+
+                                        ui.monospace(format!(
+                                            "{} pb · {}",
+                                            junction.overlap_len, overlap
+                                        ));
+
+                                        ui.monospace(format!(
+                                            "{}–{}",
+                                            junction.product_start + 1,
+                                            junction.product_end,
+                                        ));
+
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+
+                        Err(AssemblyError::TooFewFragments) => {
+                            ui.label(RichText::new("Selecciona al menos dos fragmentos para calcular las uniones.")
+                                .size(13.0).color(palette(ui).fg_muted));
+                        }
+
+                        Err(error) => {
+                            let p = palette(ui);
+                            ui.colored_label(p.danger, error.to_string());
+                        }
                     }
 
-                    Err(AssemblyError::TooFewFragments) => {
-                        ui.weak("Selecciona al menos dos fragmentos para calcular las uniones.");
-                    }
+                    divider(ui, None);
 
-                    Err(error) => {
-                        ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
-                    }
-                }
+                    section_header(ui, "Primers externos (opcional)");
 
-                ui.separator();
+                    ui.label(RichText::new(
+                        "Elige primers guardados que flanqueen el producto. \
+                         Se validan contra sus extremos al crear el documento."
+                    ).size(12.0).color(palette(ui).fg_muted));
 
-                ui.strong("Primers externos (opcional)");
-
-                ui.weak(
-                    "Elige primers guardados que flanqueen el producto. \
-                     Se validan contra sus extremos al crear el documento.",
-                );
-
-                if candidates
-                    .iter()
-                    .all(|candidate| candidate.primers.is_empty())
-                {
-                    ui.weak("Los documentos de entrada no tienen primers guardados.");
-                } else {
-                    let mut forward_choice = state.forward_external;
-                    let mut reverse_choice = state.reverse_external;
-
-                    external_primer_selector(
-                        ui,
-                        "assembly_external_forward",
-                        "Forward:",
-                        candidates,
-                        &mut forward_choice,
-                    );
-
-                    external_primer_selector(
-                        ui,
-                        "assembly_external_reverse",
-                        "Reverse:",
-                        candidates,
-                        &mut reverse_choice,
-                    );
-
-                    state.forward_external = forward_choice;
-                    state.reverse_external = reverse_choice;
-
-                    for (label, choice) in
-                        [("Forward", forward_choice), ("Reverse", reverse_choice)]
+                    if candidates
+                        .iter()
+                        .all(|candidate| candidate.primers.is_empty())
                     {
-                        let Some(primer) =
-                            choice.and_then(|choice| resolve_primer(candidates, choice))
-                        else {
-                            continue;
-                        };
+                        ui.label(RichText::new("Los documentos de entrada no tienen primers guardados.")
+                            .size(13.0).color(palette(ui).fg_muted));
+                    } else {
+                        let mut forward_choice = state.forward_external;
+                        let mut reverse_choice = state.reverse_external;
 
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("{label}:"));
+                        external_primer_selector(
+                            ui,
+                            "assembly_external_forward",
+                            "Forward:",
+                            candidates,
+                            &mut forward_choice,
+                        );
+
+                        external_primer_selector(
+                            ui,
+                            "assembly_external_reverse",
+                            "Reverse:",
+                            candidates,
+                            &mut reverse_choice,
+                        );
+
+                        state.forward_external = forward_choice;
+                        state.reverse_external = reverse_choice;
+
+                        for (label, choice) in
+                            [("Forward", forward_choice), ("Reverse", reverse_choice)]
+                        {
+                            let Some(primer) =
+                                choice.and_then(|choice| resolve_primer(candidates, choice))
+                            else {
+                                continue;
+                            };
+
+                            ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{label}:")).size(13.0).color(palette(ui).fg_muted));
                             ui.monospace(&primer.primer.sequence);
 
                             if primer.primer.tail_len > 0 {
-                                ui.weak(format!("cola {} nt", primer.primer.tail_len));
+                                ui.label(RichText::new(format!("cola {} nt", primer.primer.tail_len)).size(12.0).color(palette(ui).fg_muted));
                             }
 
-                            ui.weak(format!("documento «{}»", primer.document));
+                            ui.label(RichText::new(format!("documento «{}»", primer.document)).size(12.0).color(palette(ui).fg_subtle));
                         });
                     }
                 }
@@ -802,14 +829,15 @@ pub(crate) fn show(
                 };
 
                 if let Err(error) = &external_pair {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    let p = palette(ui);
+                    ui.colored_label(p.danger, error);
                 }
 
-                ui.separator();
+                divider(ui, None);
 
-                ui.strong("Primers internos");
+                section_header(ui, "Primers internos");
 
-                ui.weak(match state.mode {
+                ui.label(RichText::new(match state.mode {
                     AssemblyMode::Automatic => {
                         "El forward del fragmento derecho lleva el solapamiento como cola 5′; \
                          el reverse del izquierdo lleva su reverso complementario."
@@ -819,20 +847,16 @@ pub(crate) fn show(
                         "Solo se diseña el forward del fragmento derecho: el izquierdo ya \
                          termina en la homología y no necesita una cola."
                     }
-                });
+                }).size(12.0).color(palette(ui).fg_muted));
 
                 if let Some(error) = &state.internal_error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    let p = palette(ui);
+                    ui.colored_label(p.danger, error);
                 }
 
                 if state.internal_primers.is_empty() {
-                    if ui
-                        .add_enabled(
-                            result.is_ok(),
-                            egui::Button::new("Diseñar primers internos"),
-                        )
-                        .clicked()
-                    {
+                    ui.add_space(spacing::SP_SM);
+                    if layout::primary_action(ui, "Diseñar primers internos") {
                         if let Ok(assembly) = &result {
                             let fragments = state.fragments(candidates);
                             let reaction = state.reaction(candidates);
@@ -856,11 +880,13 @@ pub(crate) fn show(
                         }
                     }
                 } else {
+                    ui.add_space(spacing::SP_SM);
                     egui::Grid::new("assembly_internal_primers")
                         .striped(true)
+                        .spacing([spacing::SP_MD, spacing::SP_SM])
                         .show(ui, |ui| {
                             for title in ["Unión", "Primer", "Secuencia", "Tm / GC", ""] {
-                                ui.strong(title);
+                                ui.label(RichText::new(title).strong().size(12.0).color(palette(ui).fg));
                             }
 
                             ui.end_row();
@@ -888,12 +914,12 @@ pub(crate) fn show(
 
                                 ui.horizontal(|ui| {
                                     ui.monospace(&internal.primer.sequence);
-                                    ui.weak(format!(
+                                    ui.label(RichText::new(format!(
                                         "cola {} nt · región de unión {} nt · solapamiento {}",
                                         internal.primer.tail_len,
                                         internal.binding_len,
                                         internal.overlap,
-                                    ));
+                                    )).size(12.0).color(palette(ui).fg_muted));
                                 });
 
                                 ui.monospace(format!(
@@ -901,7 +927,7 @@ pub(crate) fn show(
                                     internal.tm, internal.gc
                                 ));
 
-                                if ui.button("Añadir a documento").clicked() {
+                                if layout::primary_action(ui, "Añadir a documento") {
                                     if let Some(part) = state.parts.get(internal.fragment_index) {
                                         assembly_action = Some(AssemblyAction::AddPrimer(
                                             AssemblyPrimerAddition {
@@ -916,117 +942,125 @@ pub(crate) fn show(
                             }
                         });
 
-                    if ui.button("Volver a diseñar").clicked() {
-                        state.invalidate_internal_primers();
-                    }
-                }
-
-                if let Some(error) = &create_error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error);
-                }
-
-                ui.separator();
-
-                ui.horizontal(|ui| {
-                    ui.label("Nombre del producto:");
-
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.name)
-                            .desired_width(260.0)
-                            .hint_text(DEFAULT_NAME),
-                    );
-
-                    let can_create =
-                        result.is_ok() && state.parts.len() >= 2 && external_pair.is_ok();
-
-                    if ui
-                        .add_enabled(can_create, egui::Button::new("Crear documento"))
-                        .clicked()
-                    {
-                        if let (Ok(assembly), Ok(external)) = (&result, &external_pair) {
-                            let fragments = state.fragments(candidates);
-                            let sources = state.sources(candidates);
-
-                            let (external_provenance, external_primers) = match external {
-                                Some(pair) => {
-                                    let external = OverlapExternalPrimers {
-                                        forward: OverlapExternalPrimerRef::new(
-                                            pair.forward.primer,
-                                            pair.forward.document.to_owned(),
-                                            pair.forward.source.cloned(),
-                                            pair.sites.forward.start,
-                                            pair.sites.forward.direction,
-                                        ),
-
-                                        reverse: OverlapExternalPrimerRef::new(
-                                            pair.reverse.primer,
-                                            pair.reverse.document.to_owned(),
-                                            pair.reverse.source.cloned(),
-                                            pair.sites.reverse.start,
-                                            pair.sites.reverse.direction,
-                                        ),
-                                    };
-
-                                    (
-                                        Some(external),
-                                        vec![
-                                            pair.forward.primer.clone(),
-                                            pair.reverse.primer.clone(),
-                                        ],
-                                    )
-                                }
-
-                                None => (None, Vec::new()),
-                            };
-
-                            let provenance_options = match state.mode {
-                                AssemblyMode::Automatic => state.options.clone(),
-
-                                AssemblyMode::Designed => AssemblyOptions {
-                                    min_overlap: state.designed_overlap,
-                                    max_overlap: state.designed_overlap,
-                                },
-                            };
-
-                            match OverlapProvenance::from_assembly(
-                                &fragments,
-                                &sources,
-                                assembly,
-                                &provenance_options,
-                            ) {
-                                Ok(mut provenance) => {
-                                    provenance.external_primers = external_provenance;
-
-                                    let name = if state.name.trim().is_empty() {
-                                        DEFAULT_NAME.to_owned()
-                                    } else {
-                                        state.name.trim().to_owned()
-                                    };
-
-                                    assembly_action =
-                                        Some(AssemblyAction::Create(AssemblyOutput {
-                                            name: name.clone(),
-
-                                            data: product_document(
-                                                assembly,
-                                                provenance,
-                                                external_primers,
-                                                name,
-                                            ),
-                                        }));
-                                }
-
-                                Err(error) => create_error = Some(error),
-                            }
+                        ui.add_space(spacing::SP_SM);
+                        if layout::text_action(ui, "Volver a diseñar") {
+                            state.invalidate_internal_primers();
                         }
                     }
 
-                    if ui.button("Cancelar").clicked() {
-                        state.open = false;
-                    }
+                if let Some(error) = &create_error {
+                    let p = palette(ui);
+                    ui.colored_label(p.danger, error);
+                }
+
+                divider(ui, None);
+
+                // Product name + actions
+                ui.add_space(spacing::SP_SM);
+                form_grid(ui, |ui| {
+                    ui.label(RichText::new("Nombre del producto:").size(13.0).color(palette(ui).fg_muted));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.name)
+                            .desired_width(260.0)
+                            .hint_text(DEFAULT_NAME)
+                            .margin(egui::Vec2::new(spacing::SP_SM, spacing::SP_XS)),
+                    );
+                    ui.end_row();
                 });
-            });
-    });
+
+                ui.add_space(spacing::SP_MD);
+
+                let can_create =
+                    result.is_ok() && state.parts.len() >= 2 && external_pair.is_ok();
+
+                let (create_clicked, secondary_clicked) = action_bar(ui, "Crear documento", &["Cancelar"]);
+                let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
+
+                if create_clicked && can_create {
+                    if let (Ok(assembly), Ok(external)) = (&result, &external_pair) {
+                        let fragments = state.fragments(candidates);
+                        let sources = state.sources(candidates);
+
+                        let (external_provenance, external_primers) = match external {
+                            Some(pair) => {
+                                let external = OverlapExternalPrimers {
+                                    forward: OverlapExternalPrimerRef::new(
+                                        pair.forward.primer,
+                                        pair.forward.document.to_owned(),
+                                        pair.forward.source.cloned(),
+                                        pair.sites.forward.start,
+                                        pair.sites.forward.direction,
+                                    ),
+
+                                    reverse: OverlapExternalPrimerRef::new(
+                                        pair.reverse.primer,
+                                        pair.reverse.document.to_owned(),
+                                        pair.reverse.source.cloned(),
+                                        pair.sites.reverse.start,
+                                        pair.sites.reverse.direction,
+                                    ),
+                                };
+
+                                (
+                                    Some(external),
+                                    vec![
+                                        pair.forward.primer.clone(),
+                                        pair.reverse.primer.clone(),
+                                    ],
+                                )
+                            }
+
+                            None => (None, Vec::new()),
+                        };
+
+                        let provenance_options = match state.mode {
+                            AssemblyMode::Automatic => state.options.clone(),
+
+                            AssemblyMode::Designed => AssemblyOptions {
+                                min_overlap: state.designed_overlap,
+                                max_overlap: state.designed_overlap,
+                            },
+                        };
+
+                        match OverlapProvenance::from_assembly(
+                            &fragments,
+                            &sources,
+                            assembly,
+                            &provenance_options,
+                        ) {
+                            Ok(mut provenance) => {
+                                provenance.external_primers = external_provenance;
+
+                                let name = if state.name.trim().is_empty() {
+                                    DEFAULT_NAME.to_owned()
+                                } else {
+                                    state.name.trim().to_owned()
+                                };
+
+                                assembly_action =
+                                    Some(AssemblyAction::Create(AssemblyOutput {
+                                        name: name.clone(),
+
+                                        data: product_document(
+                                            assembly,
+                                            provenance,
+                                            external_primers,
+                                            name,
+                                        ),
+                                    }));
+                            }
+
+                            Err(error) => create_error = Some(error),
+                        }
+                    }
+                }
+
+                if cancel_clicked {
+                    state.open = false;
+                }
+                }); // end Frame.show (card)
+            }); // end scroll area
+        }); // end modal
 
     if matches!(assembly_action, Some(AssemblyAction::Create(_))) {
         state.open = false;

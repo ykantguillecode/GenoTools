@@ -3,6 +3,7 @@
 //! La interfaz modifica datos o configuración y devuelve
 //! qué análisis deben actualizarse.
 
+use crate::ui::theme::spacing;
 use eframe::egui::{self, Align, Align2, Layout, Pos2, vec2};
 
 use crate::genetic_code::CODES;
@@ -30,7 +31,7 @@ pub(crate) fn header(
 
     let mut anchor: Option<Pos2> = None;
 
-    ui.add_space(6.0);
+    ui.add_space(spacing::SP_SM);
 
     ui.horizontal(|ui| {
         ui.heading(&sequence.name);
@@ -158,6 +159,8 @@ fn display_contents(
     }
 
     if !nucleotide {
+        ui.separator();
+        panel_toggles(ui, view);
         return;
     }
 
@@ -271,4 +274,25 @@ fn display_contents(
             changes.layout = true;
         }
     });
+
+    ui.separator();
+    panel_toggles(ui, view);
+}
+
+fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState) {
+    if ui
+        .checkbox(&mut view.pcr_panel_open, "PCR Panel")
+        .on_hover_text("Show/hide the PCR primer panel at the bottom")
+        .changed()
+    {
+        // Panel state changes are persisted via WorkspaceState
+    }
+
+    if ui
+        .checkbox(&mut view.gel_panel_open, "Gel Panel")
+        .on_hover_text("Show/hide the agarose gel panel on the right")
+        .changed()
+    {
+        // Panel state changes are persisted via WorkspaceState
+    }
 }

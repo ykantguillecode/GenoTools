@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::ui::theme::palette;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
 use crate::feature_menu;
@@ -322,7 +323,8 @@ pub(crate) fn show(
 
     let total_height = metrics.n_blocks() as f32 * metrics.block_h;
 
-    let tick_color = Color32::from_rgb(220, 70, 60);
+    let p = palette(ui);
+    let tick_color = p.danger;
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -440,7 +442,7 @@ pub(crate) fn show(
 
             let selection_bg = ui.visuals().selection.bg_fill;
 
-            let hit_bg = Color32::from_rgba_unmultiplied(255, 200, 0, 70);
+            let hit_bg = Color32::from_rgba_premultiplied(255, 200, 0, 70);
 
             let first = (viewport.min.y / metrics.block_h).floor().max(0.0) as usize;
 
