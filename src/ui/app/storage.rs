@@ -1,0 +1,97 @@
+use super::*;
+
+pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(folder)
+        .map_err(|error| format!("No se pudo leer {}: {error}", folder.display()))?;
+    let mut files = Vec::new();
+
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "No se pudo leer una entrada de {}: {error}",
+                folder.display()
+            )
+        })?;
+        let path = entry.path();
+
+        if (path.is_file() || path.is_dir()) && !home::file_name(&path).starts_with('.') {
+            files.push(path);
+        }
+    }
+
+    files.sort_by_key(|path| (!path.is_dir(), home::file_name(path).to_lowercase()));
+    Ok(files)
+}
+
+pub(super) fn config_path(name: &str) -> Option<PathBuf> {
+    let directory = dirs::config_dir()?.join("gene-rs");
+
+    std::fs::create_dir_all(&directory).ok()?;
+
+    Some(directory.join(name))
+}
+
+pub(super) fn parse_path_list(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(PathBuf::from)
+        .filter(|path| path.exists())
+        .collect()
+}
+
+pub(super) fn load_list(name: &str) -> Vec<PathBuf> {
+    config_path(name)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| parse_path_list(&text))
+        .unwrap_or_default()
+}
+
+pub(super) fn load_recent_sessions() -> Vec<PathBuf> {
+    let mut sessions = load_list("recent_sessions.txt");
+    sessions.retain(|path| path.exists());
+    sessions.truncate(10);
+    sessions
+}
+
+pub(super) fn next_versioned_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_owned();
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("session");
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("grsx");
+    for version in 2.. {
+        let candidate = parent.join(format!("{stem}-v{version}.{extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem}-v{}.{}", usize::MAX, extension))
+}
+
+pub(super) fn save_list(name: &str, list: &[PathBuf]) {
+    if let Some(path) = config_path(name) {
+        let text: Vec<String> = list.iter().map(|path| path.display().to_string()).collect();
+
+        let _ = std::fs::write(path, text.join("\n"));
+    }
+}
+
+pub(super) fn recovery_path() -> Option<PathBuf> {
+    let directory = dirs::config_dir()?.join("gene-rs");
+
+    std::fs::create_dir_all(&directory).ok()?;
+
+    Some(directory.join("recovery.grsx"))
+}
+
+pub(super) fn discard_recovery() {
+    if let Some(path) = recovery_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}

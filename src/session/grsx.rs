@@ -12,8 +12,6 @@ use crate::model::{DocumentData, Feature, Sequence, Topology};
 use crate::seqview::{Document, WorkspaceState};
 use serde::{Deserialize, Serialize};
 
-use super::manifest::SessionManifest;
-
 /// Documento individual dentro de una sesión.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredDocument {
@@ -198,10 +196,6 @@ fn normalize_reaction(reaction: &TmParams) -> TmParams {
 
         dntp_mm: finite_or(reaction.dntp_mm, default.dntp_mm),
     }
-}
-
-pub fn document_entry(index: usize) -> String {
-    SessionManifest::document_entry(index)
 }
 
 #[cfg(test)]

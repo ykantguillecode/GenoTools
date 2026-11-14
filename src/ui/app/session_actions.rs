@@ -1,0 +1,673 @@
+use super::*;
+
+impl GeneRs {
+    pub(super) fn open_sequence(&mut self, path: PathBuf) {
+        match formats::read_imported_path(&path) {
+            Ok(imported) => {
+                if imported.is_empty() {
+                    self.error = Some(format!(
+                        "{}: el archivo no contiene secuencias.",
+                        home::file_name(&path),
+                    ));
+                    return;
+                }
+
+                self.error = None;
+                self.notice = None;
+
+                self.recent_files.retain(|candidate| candidate != &path);
+
+                self.recent_files.insert(0, path.clone());
+
+                self.recent_files.truncate(10);
+
+                save_list("recent_files.txt", &self.recent_files);
+
+                let mut import_warnings = Vec::new();
+                for imported in imported {
+                    import_warnings.extend(imported.sequence.warnings.iter().cloned());
+                    let document = if path
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("dna"))
+                    {
+                        let mut data = crate::model::DocumentData::new(imported.sequence);
+                        data.primers = imported.primers;
+                        let mut document = Document::from_data(data);
+                        document.storage.source = Some(path.clone());
+                        document
+                    } else {
+                        Document::from_import(imported.sequence, path.clone())
+                    };
+
+                    self.tabs.push(Tab::sequence(document));
+                }
+
+                self.active = self.tabs.len() - 1;
+                if !import_warnings.is_empty() {
+                    self.notice = Some(format!(
+                        "Importación completada con {} advertencias. \
+     Puedes consultarlas en el documento correspondiente.",
+                        import_warnings.len()
+                    ));
+                }
+            }
+
+            Err(error) => {
+                self.error = Some(format!("{}: {error}", home::file_name(&path),));
+            }
+        }
+    }
+
+    pub(super) fn remember_session(&mut self, path: &PathBuf) {
+        if !path.exists() {
+            return;
+        }
+        self.recent_sessions.retain(|candidate| candidate != path);
+        self.recent_sessions.insert(0, path.clone());
+        self.recent_sessions.truncate(10);
+        save_list("recent_sessions.txt", &self.recent_sessions);
+    }
+
+    pub(super) fn autosave_if_needed(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+
+        // Check if autosave background job completed
+        if let Some(job) = self.background_job.take() {
+            match job.try_recv() {
+                Some(JobResult::Autosave { success, error }) => {
+                    if success {
+                        self.last_autosave = Some(now);
+                        self.autosave_retry_at = None;
+                        self.autosave_backoff = AUTOSAVE_BACKOFF_INITIAL;
+                    } else if let Some(error) = error {
+                        self.notice = Some(format!(
+                            "No se pudo autoguardar: {error}. Se reintentará en {} s.",
+                            self.autosave_backoff.as_secs(),
+                        ));
+                        self.autosave_retry_at = Some(now + self.autosave_backoff);
+                        self.autosave_backoff =
+                            (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
+                    }
+                }
+                Some(JobResult::Cancelled) => {
+                    // Worker was cancelled - treat as retry needed
+                    self.autosave_retry_at = Some(now + self.autosave_backoff);
+                    self.autosave_backoff = (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
+                }
+                Some(other) => {
+                    // Put back any unexpected result
+                    self.background_job = Some(job);
+                    self.handle_job_result(other);
+                }
+                None => {
+                    self.background_job = Some(job);
+                }
+            }
+        }
+
+        if !self.has_unsaved() {
+            self.last_autosave = None;
+            self.autosave_build = None;
+            self.autosave_retry_at = None;
+            return;
+        }
+
+        if self.background_job.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+
+        if let Some(retry_at) = self.autosave_retry_at
+            && retry_at > now
+        {
+            ctx.request_repaint_after(retry_at - now);
+            return;
+        }
+
+        let due = self
+            .last_autosave
+            .is_none_or(|started| started.elapsed() >= AUTOSAVE_INTERVAL);
+
+        if !due {
+            if let Some(started) = self.last_autosave {
+                ctx.request_repaint_after(
+                    AUTOSAVE_INTERVAL
+                        .saturating_sub(started.elapsed())
+                        .max(Duration::from_secs(1)),
+                );
+            }
+            return;
+        }
+
+        let Some(path) = recovery_path() else {
+            return;
+        };
+
+        if let Some(mut build) = self.autosave_build.take() {
+            let docs = self.session_documents();
+
+            if build.matches_session(&docs) {
+                if !build.is_complete() {
+                    build.active_index = self.active_session_index();
+                    build.capture_next(&docs);
+
+                    self.autosave_build = Some(build);
+                    ctx.request_repaint();
+                    return;
+                }
+
+                if !build.snapshots.is_empty() {
+                    let active_index = self.active_session_index();
+                    self.background_job = Some(BackgroundJob::start(JobRequest::Autosave(
+                        AutosaveJobData {
+                            path: build.path,
+                            documents: build.snapshots,
+                            active_index,
+                        },
+                    )));
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                    return;
+                }
+            }
+        }
+
+        let docs = self.session_documents();
+        if docs.is_empty() {
+            return;
+        }
+
+        let active_index = self.active_session_index();
+        self.autosave_build = Some(AutosaveBuild::new(path, &docs, active_index));
+        ctx.request_repaint();
+    }
+
+    pub(super) fn recovery_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.recovery_available.clone() else {
+            return;
+        };
+
+        let mut choice = None;
+
+        let modal = egui::Modal::new(egui::Id::NULL.with("recovery_modal")).show(ctx, |ui| {
+            ui.set_width(440.0);
+
+            ui.heading("Recuperación disponible");
+
+            ui.add_space(spacing::SP_XS);
+
+            ui.label(
+                "Se ha encontrado una copia de recuperación \
+             con cambios recientes.",
+            );
+
+            ui.add_space(spacing::SP_MD);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Recuperar copia").clicked() {
+                    choice = Some(Choice::Recover);
+                }
+
+                if ui.button("Descartar copia").clicked() {
+                    choice = Some(Choice::Discard);
+                }
+
+                if ui.button("Decidir más tarde").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+
+        match choice {
+            Some(Choice::Recover) => {
+                match session::load_session(&path) {
+                    Ok(LoadedSession {
+                        documents,
+                        active_document,
+                        ..
+                    }) => {
+                        self.tabs.retain(|tab| matches!(tab, Tab::Home));
+
+                        for document in documents {
+                            self.tabs.push(Tab::sequence(document));
+                        }
+
+                        self.active = active_document.map(|index| index + 1).unwrap_or(1);
+
+                        self.notice = Some("Copia de recuperación restaurada.".to_owned());
+                    }
+
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+                    }
+                }
+
+                self.recovery_available = None;
+            }
+
+            Some(Choice::Discard) => {
+                discard_recovery();
+
+                self.recovery_available = None;
+            }
+
+            Some(Choice::Cancel) => {
+                self.recovery_available = None;
+            }
+
+            Some(Choice::Export) | Some(Choice::SaveSession) => {
+                // Estas opciones no se ofrecen en el diálogo
+                // de recuperación; se mantienen para que el
+                // patrón sea exhaustivo.
+            }
+
+            None => {}
+        }
+    }
+
+    /// Solicita abrir una sesión.
+    ///
+    /// Si hay documentos sin guardar no se descarta nada: la apertura
+    /// queda pendiente hasta que el usuario confirme en el diálogo.
+    pub(super) fn open_session(&mut self, path: PathBuf) {
+        if self.has_unsaved() {
+            self.pending_open_session = Some(path);
+        } else {
+            self.open_session_now(path);
+        }
+    }
+
+    pub(super) fn open_session_now(&mut self, path: PathBuf) {
+        match session::load_session(&path) {
+            Ok(LoadedSession {
+                documents,
+                active_document,
+                ..
+            }) => {
+                if documents.is_empty() {
+                    self.error = Some("La sesión no contiene documentos.".to_owned());
+
+                    return;
+                }
+
+                self.error = None;
+                self.notice = None;
+                self.feature_alignment_cache.clear();
+
+                // Conservamos Home y sustituimos los documentos abiertos
+                // por los contenidos en la sesión.
+                self.tabs.retain(|tab| matches!(tab, Tab::Home));
+
+                for document in documents {
+                    self.tabs.push(Tab::sequence(document));
+                }
+
+                self.active = active_document.map(|index| index + 1).unwrap_or(1);
+
+                self.notice = Some(format!(
+                    "Sesión abierta: {} documento(s).",
+                    self.tabs.len() - 1,
+                ));
+                self.remember_session(&path);
+            }
+
+            Err(error) => {
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Aplica la decisión del diálogo que protege documentos sucios al
+    /// abrir otra sesión. Está separado de egui para poder probar las tres
+    /// decisiones sin simular un modal.
+    pub(super) fn resolve_pending_open_session(&mut self, choice: Choice) {
+        let Some(path) = self.pending_open_session.clone() else {
+            return;
+        };
+
+        match choice {
+            Choice::SaveSession => match self.save_session_active(false) {
+                Ok(()) => {
+                    self.pending_open_session = None;
+                    self.open_session_now(path);
+                }
+
+                // El usuario canceló el diálogo de guardado: la apertura
+                // sigue pendiente para que pueda elegir otra opción.
+                Err(SessionSaveError::InvalidSession { .. }) => {}
+
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    self.pending_open_session = None;
+                }
+            },
+
+            Choice::Discard => {
+                self.pending_open_session = None;
+                self.open_session_now(path);
+            }
+
+            Choice::Cancel => {
+                self.pending_open_session = None;
+            }
+
+            _ => {}
+        }
+    }
+
+    pub(super) fn session_documents(&self) -> Vec<&Document> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Sequence(document) => Some(document.as_ref()),
+
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn active_session_index(&self) -> Option<usize> {
+        let mut index = None;
+
+        for (position, tab) in self.tabs.iter().enumerate() {
+            if matches!(tab, Tab::Sequence(_)) && position == self.active {
+                index = Some(self.session_documents().len() - 1);
+            }
+        }
+
+        index
+    }
+
+    pub(super) fn session_dialog(&self, document: Option<&Document>) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Guardar sesión")
+            .add_filter("gene-rs session", &["grsx"]);
+
+        let default_name = document
+            .map(|document| format!("{}.grsx", document.data.sequence.name,))
+            .unwrap_or_else(|| "session.grsx".to_owned());
+
+        dialog = dialog.set_file_name(default_name);
+
+        let directory = document
+            .and_then(|document| {
+                document
+                    .storage
+                    .save_path
+                    .as_ref()
+                    .or(document.storage.source.as_ref())
+            })
+            .and_then(|path| path.parent());
+
+        if let Some(directory) = directory {
+            dialog = dialog.set_directory(directory);
+        }
+
+        dialog.add_filter("gene-rs session", &["grsx"]).save_file()
+    }
+
+    pub(super) fn save_session_active(
+        &mut self,
+        choose_new_path: bool,
+    ) -> Result<(), SessionSaveError> {
+        let documents = self.session_documents();
+
+        if documents.is_empty() {
+            return Err(SessionSaveError::InvalidSession {
+                path: None,
+                message: "No hay documentos que guardar.".to_owned(),
+            });
+        }
+
+        let active_index = self.active_session_index();
+
+        let target = {
+            let active_document = active_index.and_then(|index| documents.get(index)).copied();
+
+            let existing_path = active_document
+                .and_then(|document| document.storage.save_path.clone())
+                .or_else(|| {
+                    documents
+                        .iter()
+                        .find_map(|document| document.storage.save_path.clone())
+                });
+
+            if !choose_new_path {
+                existing_path.or_else(|| self.session_dialog(active_document))
+            } else {
+                self.session_dialog(active_document)
+            }
+        };
+
+        let Some(mut path) = target else {
+            return Err(SessionSaveError::InvalidSession {
+                path: None,
+                message: "Guardado cancelado.".to_owned(),
+            });
+        };
+
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.eq_ignore_ascii_case("grsx"))
+            != Some(true)
+        {
+            path.set_extension("grsx");
+        }
+
+        self.write_session(path.clone())?;
+        self.remember_session(&path);
+
+        self.error = None;
+
+        self.notice = Some(format!("Sesión guardada en {}.", path.display(),));
+
+        Ok(())
+    }
+
+    /// Guarda todos los documentos en una ruta `.grsx` ya decidida.
+    ///
+    /// No actualiza la lista de sesiones recientes; las pruebas lo usan
+    /// para no tocar la configuración del usuario.
+    pub(super) fn write_session(&mut self, path: PathBuf) -> Result<(), SessionSaveError> {
+        let active_index = self.active_session_index();
+        let document_refs: Vec<&Document> = self.session_documents();
+
+        session::save_session(&path, &document_refs, active_index)?;
+
+        for document in self.tabs.iter_mut().filter_map(|tab| match tab {
+            Tab::Sequence(document) => Some(document),
+
+            _ => None,
+        }) {
+            document.storage.save_path = Some(path.clone());
+
+            document.mark_saved();
+        }
+
+        Ok(())
+    }
+
+    /// Guardado nativo usado por Ctrl+S y por el menú File.
+    pub(super) fn save_native_active(&mut self, choose_new_path: bool) {
+        if let Err(error) = self.try_save_native(choose_new_path) {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    /// Variante que distingue cancelación, éxito y error para los
+    /// diálogos de cierre: solo se cierra si el guardado terminó bien.
+    pub(super) fn try_save_native(
+        &mut self,
+        choose_new_path: bool,
+    ) -> Result<bool, SessionSaveError> {
+        match self.save_session_active(choose_new_path) {
+            Ok(()) => Ok(true),
+
+            // Cancelar o no tener documentos no es un error visible.
+            Err(SessionSaveError::InvalidSession { .. }) => Ok(false),
+
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn save_all(&mut self) {
+        let dirty_indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| match tab {
+                Tab::Sequence(document) if document.is_dirty() => Some(index),
+                _ => None,
+            })
+            .collect();
+
+        if dirty_indices.is_empty() {
+            self.error = None;
+            self.notice = Some("Todos los documentos ya están guardados.".to_owned());
+            return;
+        }
+
+        let mut groups: Vec<(PathBuf, Vec<usize>)> = Vec::new();
+        let mut failures = Vec::new();
+        let mut saved_count = 0;
+        let mut cancelled_count = 0;
+
+        for index in dirty_indices {
+            let path = match self.tabs.get(index) {
+                Some(Tab::Sequence(document)) => document.storage.save_path.clone(),
+                _ => None,
+            };
+
+            let path = match path {
+                Some(path) => Some(path),
+                None => {
+                    let document = match self.tabs.get(index) {
+                        Some(Tab::Sequence(document)) => document,
+                        _ => continue,
+                    };
+
+                    self.session_dialog(Some(document))
+                }
+            };
+
+            let Some(mut path) = path else {
+                cancelled_count += 1;
+                continue;
+            };
+
+            if path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| extension.eq_ignore_ascii_case("grsx"))
+                != Some(true)
+            {
+                path.set_extension("grsx");
+            }
+
+            if let Some((_, indices)) = groups.iter_mut().find(|(candidate, _)| *candidate == path)
+            {
+                indices.push(index);
+            } else {
+                groups.push((path, vec![index]));
+            }
+        }
+
+        for (path, indices) in groups {
+            let dirty_indices = indices;
+            let session_indices: Vec<usize> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, tab)| match tab {
+                    Tab::Sequence(document)
+                        if document.storage.save_path.as_ref() == Some(&path) =>
+                    {
+                        Some(index)
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            let all_indices = if session_indices.is_empty() {
+                dirty_indices.clone()
+            } else {
+                session_indices
+            };
+
+            let documents: Vec<&Document> = all_indices
+                .iter()
+                .filter_map(|&index| match self.tabs.get(index) {
+                    Some(Tab::Sequence(document)) => Some(document.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            let active_document = all_indices.iter().position(|&index| index == self.active);
+
+            match session::save_session(&path, &documents, active_document) {
+                Ok(()) => {
+                    for index in dirty_indices {
+                        if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
+                            saved_count += 1;
+                            document.storage.save_path = Some(path.clone());
+                            document.mark_saved();
+                        }
+                    }
+                }
+                Err(error) => {
+                    for index in dirty_indices {
+                        if let Some(Tab::Sequence(document)) = self.tabs.get(index) {
+                            failures.push(SaveAllFailure {
+                                name: document.data.sequence.name.clone(),
+                                path: path.clone(),
+                                reason: error.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        self.error = None;
+        if failures.is_empty() {
+            if cancelled_count == 0 {
+                self.notice =
+                    Some("Todos los documentos modificados se guardaron correctamente.".to_owned());
+            } else if saved_count == 0 {
+                self.notice = Some("Guardado cancelado.".to_owned());
+            } else {
+                self.notice = Some(format!(
+                    "Se guardaron {saved_count} documento(s); se canceló el guardado de \
+                     {cancelled_count}."
+                ));
+            }
+        } else {
+            let details = failures
+                .iter()
+                .map(|failure| {
+                    format!(
+                        "«{}» en {}: {}",
+                        failure.name,
+                        failure.path.display(),
+                        failure.reason
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if saved_count > 0 {
+                self.notice = Some(format!(
+                    "Guardado parcial. Fallaron {} documento(s):\n{}",
+                    failures.len(),
+                    details
+                ));
+            } else {
+                self.error = Some(format!("No se pudo guardar ningún documento:\n{}", details));
+                self.notice = None;
+            }
+        }
+    }
+}

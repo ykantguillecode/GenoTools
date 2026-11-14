@@ -62,11 +62,11 @@ impl EnzymeFilter {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Off => "None",
-            Self::Unique6 => "Unique 6+ cutters",
-            Self::Unique => "Unique cutters",
-            Self::UniqueDual => "Unique & dual cutters",
-            Self::All => "All cutters",
+            Self::Off => "Ninguno",
+            Self::Unique6 => "Corte único de 6+ pb",
+            Self::Unique => "Corte único",
+            Self::UniqueDual => "Corte único y doble",
+            Self::All => "Todos los cortes",
         }
     }
 
@@ -453,6 +453,7 @@ impl Document {
     }
 
     /// Busca features conocidas en todo el documento o en un rango.
+    #[cfg(test)]
     pub fn scan_common_features(&mut self, scope: Option<Range<usize>>) -> usize {
         let sequence = &self.data.sequence;
         let (start, end) = scope
@@ -1168,15 +1169,6 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
 
             DocTab::Primers => {
                 primers_page::show(ui, data, view, &mut derived.primer_sites);
-            }
-
-            DocTab::Alignment | DocTab::AlignmentResults => {
-                // These tabs are handled at the app level, not in seqview
-                ui.weak("Use the Tools menu to open alignment results.");
-            }
-            DocTab::Features | DocTab::History => {
-                // These tabs are deprecated; selector no longer shows them
-                ui.weak("Use the View menu to open this tab.");
             }
         }
 

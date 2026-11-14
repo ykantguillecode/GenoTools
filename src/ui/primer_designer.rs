@@ -384,7 +384,7 @@ impl PrimerDesigner {
 
                         ui.label(format!(
                             "{} de la pareja {}",
-                            if forward { "Forward" } else { "Reverse" },
+                            if forward { "Directo" } else { "Inverso" },
                             self.selected + 1,
                         ));
 
@@ -422,8 +422,10 @@ impl PrimerDesigner {
         ui.horizontal(|ui| {
             if let Some(error) = &self.error {
                 ui.add(
-                    egui::Label::new(egui::RichText::new(error).color(egui::Color32::YELLOW))
-                        .truncate(),
+                    egui::Label::new(
+                        egui::RichText::new(error).color(crate::ui::theme::palette(ui).warning),
+                    )
+                    .truncate(),
                 )
                 .on_hover_text(error);
             } else {
@@ -639,12 +641,12 @@ fn selected_pair_info(ui: &mut egui::Ui, pair: &PrimerPair, selected: usize) {
         ui.separator();
         ui.label(format!("{} pb", pair.product_len()));
         ui.label(format!("ΔTm {:.2} °C", pair.tm_difference));
-        ui.label(format!("Score {:.2}", pair.score));
+        ui.label(format!("Puntuación {:.2}", pair.score));
     });
 
     ui.add_space(5.0);
 
-    for (label, candidate) in [("Forward", &pair.forward), ("Reverse", &pair.reverse)] {
+    for (label, candidate) in [("Directo", &pair.forward), ("Inverso", &pair.reverse)] {
         ui.push_id(label, |ui| {
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {

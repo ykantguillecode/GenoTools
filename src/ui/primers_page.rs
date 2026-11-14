@@ -336,7 +336,7 @@ pub(crate) fn matched_primer_tooltip(
         .count();
 
     text.push_str(&format!(
-        "\nMismatches: {} · en zona 3′: {}",
+        "\nDiferencias: {} · en zona 3′: {}",
         mismatches.len(),
         terminal,
     ));
@@ -531,7 +531,7 @@ fn reaction_conditions(ui: &mut egui::Ui, reaction: &mut TmParams) {
             )
             .on_hover_text("Suma de los cuatro dNTP.");
 
-            if ui.small_button("Reset").clicked() {
+            if ui.small_button("Restablecer").clicked() {
                 *reaction = TmParams::default();
             }
         });

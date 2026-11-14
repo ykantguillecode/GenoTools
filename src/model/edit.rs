@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+#[cfg(test)]
 use crate::analysis::iupac;
 
 use super::{Feature, SeqKind, Sequence};
@@ -24,6 +25,7 @@ pub fn sanitize(kind: SeqKind, text: &str) -> String {
 }
 
 /// Complemento inverso respetando RNA.
+#[cfg(test)]
 pub fn reverse_complement(kind: SeqKind, sequence: &str) -> String {
     iupac::reverse_complement(sequence, kind == SeqKind::Rna)
 }
@@ -134,6 +136,7 @@ impl History {
     ///
     /// No incluye todavía cambios externos:
     /// primers, condiciones de PCR, nombre, etc.
+    #[cfg(test)]
     pub fn is_dirty(&self) -> bool {
         self.current_state != self.saved_state
     }

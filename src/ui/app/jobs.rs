@@ -1,0 +1,740 @@
+use super::*;
+
+impl GeneRs {
+    pub(super) fn request_close(&mut self, index: usize) {
+        let dirty = matches!(
+            self.tabs.get(index),
+            Some(Tab::Sequence(document))
+                if document.is_dirty()
+        );
+
+        if dirty {
+            self.pending_close = Some(index);
+        } else {
+            self.close_tab(index);
+        }
+    }
+
+    pub(super) fn unsaved_dialog(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.pending_close else {
+            return;
+        };
+
+        let name = match self.tabs.get(index) {
+            Some(Tab::Sequence(document)) => document.data.sequence.name.clone(),
+
+            _ => {
+                self.pending_close = None;
+                return;
+            }
+        };
+
+        let mut choice = None;
+
+        let modal = egui::Modal::new(egui::Id::NULL.with("unsaved_modal")).show(ctx, |ui| {
+            ui.set_width(430.0);
+
+            ui.heading("Cambios pendientes");
+
+            ui.add_space(spacing::SP_XS);
+
+            ui.label(format!("«{name}» contiene cambios sin guardar.",));
+
+            ui.weak(
+                "Guardar conserva la secuencia, las anotaciones, los primers \
+                 y las condiciones de PCR en un archivo .grsx. Exportar a \
+                 FASTA o GenBank no conserva todos esos datos.",
+            );
+
+            ui.add_space(spacing::SP_MD);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Exportar secuencia…").clicked() {
+                    choice = Some(Choice::Export);
+                }
+
+                if ui.button("Guardar").clicked() {
+                    choice = Some(Choice::SaveSession);
+                }
+
+                if ui.button("Descartar y cerrar").clicked() {
+                    choice = Some(Choice::Discard);
+                }
+
+                if ui.button("Cancelar").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+
+        match choice {
+            Some(Choice::Export) => {
+                self.active = index;
+
+                self.export_active(false);
+
+                // Exportar no equivale a guardar el documento.
+                // La pestaña permanece abierta.
+                self.pending_close = None;
+            }
+
+            Some(Choice::Discard) => {
+                self.close_tab(index);
+                self.pending_close = None;
+            }
+
+            Some(Choice::Cancel) => {
+                self.pending_close = None;
+            }
+
+            Some(Choice::SaveSession) => {
+                self.active = index;
+
+                match self.try_save_native(false) {
+                    Ok(true) => {
+                        self.close_tab(index);
+                        self.pending_close = None;
+                    }
+
+                    // El usuario canceló el guardado: seguirá abierto
+                    // el diálogo para que pueda elegir otra opción.
+                    Ok(false) => {}
+
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+
+                        self.pending_close = None;
+                    }
+                }
+            }
+
+            Some(Choice::Recover) => {
+                // La recuperación solo se ofrece al arrancar.
+            }
+
+            None => {}
+        }
+    }
+
+    pub(super) fn pending_open_session_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.pending_open_session.clone() else {
+            return;
+        };
+
+        let names: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Sequence(document) if document.is_dirty() => {
+                    Some(document.data.sequence.name.clone())
+                }
+
+                _ => None,
+            })
+            .collect();
+
+        if names.is_empty() {
+            self.pending_open_session = None;
+            self.open_session_now(path);
+            return;
+        }
+
+        let mut choice = None;
+
+        let modal = egui::Modal::new(egui::Id::NULL.with("open_session_modal")).show(ctx, |ui| {
+            ui.set_width(460.0);
+
+            ui.heading("Cambios pendientes");
+
+            ui.add_space(spacing::SP_XS);
+
+            ui.label(format!(
+                "Vas a abrir «{}». Estos documentos contienen cambios sin guardar:",
+                home::file_name(&path),
+            ));
+
+            for name in &names {
+                ui.label(format!("• {name}",));
+            }
+
+            ui.add_space(spacing::SP_SM);
+
+            ui.weak(
+                "Guardar escribe la sesión completa en un archivo .grsx. \
+                 Descartar perderá los cambios de los documentos actuales.",
+            );
+
+            ui.add_space(spacing::SP_MD);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Guardar y abrir").clicked() {
+                    choice = Some(Choice::SaveSession);
+                }
+
+                if ui.button("Descartar y abrir").clicked() {
+                    choice = Some(Choice::Discard);
+                }
+
+                if ui.button("Cancelar").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+
+        if let Some(choice) = choice {
+            self.resolve_pending_open_session(choice);
+        }
+    }
+
+    pub(super) fn assembly_dialog(&mut self, ctx: &egui::Context) {
+        if !self.assembly.open {
+            return;
+        }
+
+        let output = {
+            let candidates: Vec<assembly_page::Candidate<'_>> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(tab, value)| match value {
+                    Tab::Sequence(document) => Some(assembly_page::Candidate {
+                        tab,
+                        sequence: &document.data.sequence,
+                        source: document.storage.source.clone(),
+                        primers: &document.data.primers,
+                        reaction: document.data.reaction,
+                    }),
+
+                    _ => None,
+                })
+                .collect();
+
+            assembly_page::show(ctx, &candidates, &mut self.assembly)
+        };
+
+        match output {
+            Some(AssemblyAction::Create(output)) => {
+                let name = self.available_document_name(&output.name);
+
+                let mut document = Document::from_data(output.data);
+
+                document.data.sequence.name = name;
+
+                self.tabs.push(Tab::sequence(document));
+
+                self.active = self.tabs.len() - 1;
+
+                self.error = None;
+                self.notice =
+                    Some("Producto de ensamblaje abierto en una pestaña nueva.".to_owned());
+            }
+
+            Some(AssemblyAction::AddPrimer(addition)) => self.add_assembly_primer(addition),
+
+            None => {}
+        }
+    }
+
+    pub(super) fn alignment_dialog(&mut self, ctx: &egui::Context) {
+        if !self.alignment_dialog.open {
+            return;
+        }
+
+        let seq_doc_infos = Arc::clone(&self.sequence_doc_infos);
+        let output =
+            alignment_dialog::show(ctx, &mut self.alignment_dialog, seq_doc_infos.as_slice());
+
+        if let Some(result) = output {
+            if self.background_job.is_some() {
+                self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                return;
+            }
+
+            match result {
+                DialogResult::Pairwise(request) => self.start_pairwise_job(request),
+                DialogResult::Multiple(request) => self.start_msa_job(request),
+            }
+        }
+    }
+
+    pub(super) fn start_pairwise_job(&mut self, request: PairwiseRequest) {
+        let query_doc_name = if self.alignment_dialog.use_manual_query {
+            self.alignment_dialog
+                .manual_query_name
+                .clone()
+                .unwrap_or_else(|| "Secuencia manual".to_string())
+        } else if let Some(idx) = self.alignment_dialog.query_doc {
+            self.tabs
+                .get(idx)
+                .and_then(|tab| match tab {
+                    Tab::Sequence(doc) => Some(doc.data.sequence.name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "Desconocido".to_string())
+        } else {
+            "Desconocido".to_string()
+        };
+
+        let job = PairwiseJob {
+            query: request.query,
+            target: request.target,
+            config: request.config,
+            query_doc_name,
+            query_doc_tab: self.alignment_dialog.query_doc,
+            query_offset: request.query_offset,
+        };
+
+        self.background_job = Some(BackgroundJob::start(JobRequest::Pairwise(job)));
+        self.error = None;
+        self.notice = Some("Alineamiento iniciado en segundo plano.".to_owned());
+    }
+
+    pub(super) fn start_msa_job(&mut self, request: MsaRequest) {
+        let job = MsaJob {
+            inputs: request.sequences,
+            config: request.config,
+        };
+
+        self.background_job = Some(BackgroundJob::start(JobRequest::Msa(job)));
+        self.error = None;
+        self.notice = Some("Alineamiento múltiple iniciado en segundo plano.".to_owned());
+    }
+
+    /// Inicia el escaneo pendiente del documento, si no hay otro trabajo.
+    pub(super) fn start_pending_common_scan(&mut self, tab_index: usize) {
+        if self.background_job.is_some() {
+            return;
+        }
+
+        let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) else {
+            return;
+        };
+
+        let Some(scope) = document.view.feature_ui.common.take_scan() else {
+            return;
+        };
+
+        let len = document.data.sequence.len();
+        let (start, end) = match scope {
+            crate::ui::common_features::ScanScope::Document => (0, len),
+            crate::ui::common_features::ScanScope::Range(range) => {
+                (range.start.min(len), range.end.min(len))
+            }
+        };
+
+        if start >= end {
+            document.view.feature_ui.common.message =
+                Some("El rango de búsqueda está vacío.".to_owned());
+            return;
+        }
+
+        if document.data.sequence.kind == SeqKind::Protein {
+            document.view.feature_ui.common.message =
+                Some("La biblioteca de features comunes es de nucleótidos.".to_owned());
+            return;
+        }
+
+        let job = CommonScanJob {
+            doc_tab: tab_index,
+            revision: document.history.version,
+            kind: document.data.sequence.kind,
+            sequence: document.data.sequence.residues.clone(),
+            start,
+            end,
+        };
+
+        document.view.feature_ui.common.panel_open = true;
+        document.view.feature_ui.common.show_on_map = true;
+        document.view.feature_ui.common.message = Some("Buscando features comunes…".to_owned());
+        self.background_job = Some(BackgroundJob::start(JobRequest::CommonScan(job)));
+        self.error = None;
+    }
+
+    /// Inicia los alineamientos de la pestaña de propiedades, si hay
+    /// una petición pendiente y no hay otro trabajo en curso.
+    pub(super) fn start_pending_feature_alignments(&mut self, tab_index: usize) {
+        if self.background_job.is_some() {
+            return;
+        }
+
+        // La petición puede nacer en este mismo frame después de una edición;
+        // refrescamos antes de copiar `docs` y calcular la revisión global.
+        self.refresh_sequence_doc_infos();
+
+        let Some((feature, sequence, revision)) =
+            self.tabs.get_mut(tab_index).and_then(|tab| match tab {
+                Tab::Sequence(document) => {
+                    document
+                        .view
+                        .feature_ui
+                        .take_alignments_request()
+                        .map(|feature| {
+                            (
+                                feature,
+                                document.data.sequence.clone(),
+                                document.history.version,
+                            )
+                        })
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+
+        let docs_revision = self.docs_revision_hash();
+        let cached = self
+            .feature_alignment_cache
+            .iter()
+            .find(|cached| {
+                cached.doc_tab == tab_index
+                    && cached.revision == revision
+                    && cached.docs_revision == docs_revision
+                    && cached.feature == feature
+            })
+            .cloned();
+
+        if let Some(cached) = cached {
+            if let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) {
+                document
+                    .view
+                    .feature_ui
+                    .finish_alignments(&feature, cached.alignments);
+            }
+            return;
+        }
+
+        let docs: Vec<(usize, String, String, SeqKind)> =
+            self.sequence_doc_infos.iter().cloned().collect();
+
+        if let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) {
+            document.view.feature_ui.begin_alignments(&feature);
+        }
+
+        let job = FeatureAlignmentsJob {
+            doc_tab: tab_index,
+            revision,
+            docs_revision,
+            feature,
+            sequence,
+            docs,
+        };
+        self.background_job = Some(BackgroundJob::start(JobRequest::FeatureAlignments(job)));
+        self.error = None;
+    }
+
+    pub(super) fn handle_job_result(&mut self, result: JobResult) {
+        match result {
+            JobResult::Pairwise {
+                alignment,
+                query_doc_name,
+                query_doc_tab,
+                query_offset,
+            } => {
+                self.tabs
+                    .push(Tab::AlignmentResults(AlignmentResultsState::new(
+                        alignment,
+                        query_doc_name,
+                        query_doc_tab,
+                        query_offset,
+                    )));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(
+                    "Alineamiento completado. Resultados abiertos en una pestaña nueva.".to_owned(),
+                );
+            }
+            JobResult::Msa(Ok(result)) => {
+                self.tabs
+                    .push(Tab::MsaResults(MsaResultsState::new(result)));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(
+                    "Alineamiento múltiple completado. Resultados abiertos en una pestaña nueva."
+                        .to_owned(),
+                );
+            }
+            JobResult::Msa(Err(error)) => {
+                self.notice = None;
+                self.error = Some(format!("No se pudo alinear: {error}"));
+            }
+            JobResult::CommonScan {
+                doc_tab,
+                revision,
+                start,
+                end,
+                matches,
+            } => {
+                let Some(Tab::Sequence(document)) = self.tabs.get_mut(doc_tab) else {
+                    return;
+                };
+
+                if document.history.version != revision {
+                    document.view.feature_ui.common.message =
+                        Some("El documento cambió; descarta el resultado del escaneo.".to_owned());
+                    return;
+                }
+
+                let count = matches.len();
+                document.derived.common_feature_matches = matches;
+                document.view.feature_ui.common.panel_open = true;
+                document.view.feature_ui.common.show_on_map = true;
+                document.view.feature_ui.common.message = Some(format!(
+                    "{count} coincidencia(s) en el rango {}..{}.",
+                    start + 1,
+                    end
+                ));
+                let name = document.data.sequence.name.clone();
+                self.notice = Some(format!(
+                    "{count} coincidencia(s) de features comunes en «{name}»."
+                ));
+                self.error = None;
+            }
+            JobResult::FeatureAlignments {
+                doc_tab,
+                revision,
+                docs_revision,
+                feature,
+                alignments,
+            } => {
+                let docs_changed = self.docs_revision_hash() != docs_revision;
+                let Some(Tab::Sequence(document)) = self.tabs.get_mut(doc_tab) else {
+                    return;
+                };
+
+                if docs_changed || document.history.version != revision {
+                    document.view.feature_ui.fail_alignments(
+                        &feature,
+                        "El documento cambió; vuelve a calcular los alineamientos.".to_owned(),
+                    );
+                    return;
+                }
+
+                let cached_alignments = alignments.clone();
+                document
+                    .view
+                    .feature_ui
+                    .finish_alignments(&feature, alignments);
+
+                self.feature_alignment_cache.retain(|cached| {
+                    !(cached.doc_tab == doc_tab
+                        && cached.revision == revision
+                        && cached.docs_revision == docs_revision
+                        && cached.feature == feature)
+                });
+                self.feature_alignment_cache.push(CachedFeatureAlignments {
+                    doc_tab,
+                    revision,
+                    docs_revision,
+                    feature,
+                    alignments: cached_alignments,
+                });
+            }
+            JobResult::FindSimilar {
+                name,
+                target_name,
+                best,
+            } => {
+                let Some((alignment, reversed)) = best else {
+                    self.notice = None;
+                    self.error = Some(format!(
+                        "No se encontró una coincidencia local para «{name}» en «{target_name}»."
+                    ));
+                    return;
+                };
+
+                let label = if reversed {
+                    format!("{name} (reverse complement)")
+                } else {
+                    name.clone()
+                };
+                let target_start = alignment.target_start + 1;
+                let target_end = alignment.target_end;
+                self.tabs
+                    .push(Tab::AlignmentResults(AlignmentResultsState::new(
+                        alignment,
+                        format!("Feature: {label}"),
+                        None,
+                        0,
+                    )));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(format!(
+                    "Mejor coincidencia local de «{name}» en «{target_name}»: {target_start}..{target_end}."
+                ));
+            }
+            JobResult::Failed(error) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.feature_ui.cancel_alignments();
+                }
+                self.notice = None;
+                self.error = Some(error);
+            }
+            JobResult::Cancelled => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.feature_ui.cancel_alignments();
+                }
+                self.notice = Some("Trabajo cancelado.".to_owned());
+            }
+            JobResult::Autosave { success, error } => {
+                if success {
+                    self.last_autosave = Some(Instant::now());
+                    self.autosave_retry_at = None;
+                    self.autosave_backoff = AUTOSAVE_BACKOFF_INITIAL;
+                } else if let Some(error) = error {
+                    self.notice = Some(format!(
+                        "No se pudo autoguardar: {error}. Se reintentará en {} s.",
+                        self.autosave_backoff.as_secs()
+                    ));
+                    self.autosave_retry_at = Some(Instant::now() + self.autosave_backoff);
+                    self.autosave_backoff = (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
+                }
+            }
+        }
+    }
+
+    pub(super) fn background_job_ui(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &self.background_job {
+            let mut cancel = false;
+
+            egui::Window::new("Trabajo en curso")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(job.label());
+                    });
+                    ui.weak(format!("{:.1}s", job.elapsed().as_secs_f32()));
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+
+            ctx.request_repaint_after(Duration::from_millis(100));
+
+            if cancel {
+                job.cancel();
+                self.background_job = None;
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.feature_ui.cancel_alignments();
+                }
+                self.notice = Some("Trabajo cancelado.".to_owned());
+                return;
+            }
+        }
+
+        let Some(job) = self.background_job.take() else {
+            return;
+        };
+
+        match job.try_recv() {
+            Some(result) => self.handle_job_result(result),
+            None => self.background_job = Some(job),
+        }
+    }
+
+    pub(super) fn handle_feature_request(&mut self, request: FeatureRequest) {
+        match request {
+            FeatureRequest::Align {
+                name,
+                sequence,
+                kind,
+            } => {
+                self.alignment_dialog
+                    .open_with_query(&name, &sequence, kind);
+            }
+            FeatureRequest::FindSimilar {
+                name,
+                sequence,
+                kind,
+            } => {
+                let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+                    return;
+                };
+                let target = document.data.sequence.residues.clone();
+                let target_name = document.data.sequence.name.clone();
+
+                if target.is_empty() {
+                    self.error = Some("El documento no contiene una secuencia.".to_owned());
+                    return;
+                }
+
+                if self.background_job.is_some() {
+                    self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                    return;
+                }
+
+                let job = FindSimilarJob {
+                    name,
+                    query: sequence,
+                    target,
+                    target_name,
+                    kind,
+                };
+                self.background_job = Some(BackgroundJob::start(JobRequest::FindSimilar(job)));
+                self.error = None;
+                self.notice = Some("Buscando coincidencia en segundo plano…".to_owned());
+            }
+            FeatureRequest::Extract {
+                name,
+                sequence,
+                kind,
+            } => {
+                let source_name = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|tab| match tab {
+                        Tab::Sequence(document) => Some(document.data.sequence.name.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "document".to_owned());
+                let name = self.available_document_name(&format!("{name} extract"));
+                let sequence = Sequence {
+                    name: name.clone(),
+                    description: format!("Extracted from {source_name}"),
+                    kind,
+                    topology: crate::model::Topology::Linear,
+                    residues: sequence,
+                    features: Vec::new(),
+                    warnings: Vec::new(),
+                };
+
+                self.tabs.push(Tab::sequence(Document::new(sequence)));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(format!("Feature extraída en el documento «{name}»."));
+            }
+        }
+    }
+
+    pub(super) fn add_assembly_primer(&mut self, addition: AssemblyPrimerAddition) {
+        let Some(Tab::Sequence(document)) = self.tabs.get_mut(addition.tab) else {
+            return;
+        };
+
+        let mut primer = addition.primer;
+
+        let name = assembly_page::unique_primer_name(&document.data.primers, &primer.name);
+
+        primer.name = name.clone();
+
+        document.data.primers.push(primer);
+
+        let document_name = document.data.sequence.name.clone();
+
+        self.error = None;
+        self.notice = Some(format!(
+            "Primer «{name}» añadido al documento «{document_name}»."
+        ));
+    }
+}

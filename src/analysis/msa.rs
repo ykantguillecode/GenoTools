@@ -10,12 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::analysis::alignment::{
     AlignmentConfig, AlignmentMode, SubstitutionMatrix, align_pairwise, align_pairwise_cancellable,
 };
+use crate::model::SeqKind;
 
 /// One named input sequence for an MSA.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MsaInput {
     pub name: String,
     pub sequence: String,
+    pub kind: SeqKind,
 }
 
 /// One aligned row in an MSA result.
@@ -38,12 +40,14 @@ pub enum MsaTree {
 
 impl MsaTree {
     /// Leaves in left-to-right order.
+    #[cfg(test)]
     pub fn leaves(&self) -> Vec<usize> {
         let mut leaves = Vec::new();
         self.collect_leaves(&mut leaves);
         leaves
     }
 
+    #[cfg(test)]
     fn collect_leaves(&self, leaves: &mut Vec<usize>) {
         match self {
             Self::Leaf(index) => leaves.push(*index),
@@ -131,6 +135,7 @@ pub enum MsaError {
     TooFewSequences,
     EmptySequence(String),
     InvalidSequence(String),
+    MixedKinds,
     TooLarge { cells: usize, limit: usize },
 }
 
@@ -142,6 +147,10 @@ impl fmt::Display for MsaError {
             Self::InvalidSequence(name) => {
                 write!(f, "The sequence «{name}» contains invalid characters.")
             }
+            Self::MixedKinds => write!(
+                f,
+                "All sequences in a multiple alignment must be of the same type."
+            ),
             Self::TooLarge { cells, limit } => write!(
                 f,
                 "The MSA needs {cells} DP cells, above the limit of {limit}."
@@ -152,7 +161,8 @@ impl fmt::Display for MsaError {
 
 impl std::error::Error for MsaError {}
 
-/// Build a progressive multiple alignment.
+/// Build a progressive multiple alignment (tests).
+#[cfg(test)]
 pub fn progressive(inputs: &[MsaInput], config: AlignmentConfig) -> Result<MsaResult, MsaError> {
     progressive_impl(inputs, config, None).expect("sin cancelación, el trabajo siempre termina")
 }
@@ -177,6 +187,11 @@ fn progressive_impl(
 ) -> Option<Result<MsaResult, MsaError>> {
     if inputs.len() < 2 {
         return Some(Err(MsaError::TooFewSequences));
+    }
+
+    let first_kind = inputs[0].kind;
+    if inputs.iter().any(|input| input.kind != first_kind) {
+        return Some(Err(MsaError::MixedKinds));
     }
 
     let sequences = inputs
@@ -687,7 +702,25 @@ mod tests {
         MsaInput {
             name: name.to_owned(),
             sequence: sequence.to_owned(),
+            kind: SeqKind::Dna,
         }
+    }
+
+    #[test]
+    fn rejects_mixed_sequence_kinds() {
+        let result = progressive(
+            &[
+                input("dna", "ACGT"),
+                MsaInput {
+                    name: "protein".to_owned(),
+                    sequence: "ACDE".to_owned(),
+                    kind: SeqKind::Protein,
+                },
+            ],
+            AlignmentConfig::dna_global(),
+        );
+
+        assert!(matches!(result, Err(MsaError::MixedKinds)));
     }
 
     #[test]

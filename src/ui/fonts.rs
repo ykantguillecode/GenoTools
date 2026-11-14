@@ -29,7 +29,7 @@ pub fn setup(ctx: &egui::Context) {
         ))),
     );
 
-    // Clear and set only Inter as the proportional font family
+    // Clear and set only Inter as the proportional font family.
     if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
         family.clear();
         family.extend([
@@ -40,6 +40,41 @@ pub fn setup(ctx: &egui::Context) {
         ]);
     }
 
+    // Named families make the loaded weights selectable. egui does not
+    // choose a weight from RichText::strong(), so emphasis uses these
+    // families explicitly.
+    fonts
+        .families
+        .insert(bold(), vec!["Inter-Bold".to_owned(), "Inter".to_owned()]);
+    fonts.families.insert(
+        italic(),
+        vec!["Inter-Italic".to_owned(), "Inter".to_owned()],
+    );
+    fonts.families.insert(
+        bold_italic(),
+        vec![
+            "Inter-BoldItalic".to_owned(),
+            "Inter-Italic".to_owned(),
+            "Inter-Bold".to_owned(),
+            "Inter".to_owned(),
+        ],
+    );
+
     // Keep system monospace (uses default egui monospace font)
     ctx.set_fonts(fonts);
+}
+
+/// Bold Inter family for headings, buttons and emphasized labels.
+pub fn bold() -> FontFamily {
+    FontFamily::Name("Inter Bold".into())
+}
+
+/// Italic Inter family, with the regular weight as fallback.
+pub fn italic() -> FontFamily {
+    FontFamily::Name("Inter Italic".into())
+}
+
+/// Bold italic Inter family.
+pub fn bold_italic() -> FontFamily {
+    FontFamily::Name("Inter Bold Italic".into())
 }

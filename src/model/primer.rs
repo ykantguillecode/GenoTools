@@ -34,10 +34,6 @@ impl Primer {
     pub fn binding_len(&self) -> usize {
         self.sequence.len().saturating_sub(self.tail_len)
     }
-
-    pub fn tail_len_clamped(&self) -> usize {
-        self.tail_len.min(self.sequence.len())
-    }
 }
 
 #[cfg(test)]

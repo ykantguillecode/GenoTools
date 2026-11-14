@@ -28,7 +28,7 @@ pub fn show_contents(
             let length = hi - lo + 1;
 
             let mut text = format!(
-                "Selected: {}..{} ({} {})",
+                "Selección: {}..{} ({} {})",
                 lo + 1,
                 hi + 1,
                 length,
@@ -45,10 +45,13 @@ pub fn show_contents(
 
                 if sequence.kind == SeqKind::Dna
                     && (TM_MIN_LEN..=TM_MAX_LEN).contains(&length)
-                    && let Some(temperature) =
-                        tm::tm(selected, reaction).filter(|value| value.is_finite())
+                    && let Some(thermo) =
+                        tm::thermo(selected, reaction).filter(|value| value.tm.is_finite())
                 {
-                    text.push_str(&format!(" · Tm {temperature:.1} °C",));
+                    text.push_str(&format!(" · Tm {:.1} °C", thermo.tm));
+                    if thermo.self_complementary {
+                        text.push_str(" · autocomplementaria");
+                    }
                 }
             }
 
@@ -66,8 +69,7 @@ pub fn show_contents(
     ui.add_space(2.0);
 }
 
-/// Backward-compatible wrapper that creates its own Panel::bottom.
-/// Deprecated: use show_contents inside a root panel instead.
+/// Panel raíz de estado; debe llamarse antes del CentralPanel.
 pub fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &SeqViewState, reaction: &TmParams) {
     egui::Panel::bottom("seq_status")
         .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))

@@ -22,11 +22,11 @@ use crate::ui::feature_menu::{FeatureAlignments, compute_feature_alignments_canc
 /// Con tres matrices `i32` y la traza, 8 millones de celdas ocupan del
 /// orden de 100 MB. Por encima de eso se informa del límite en vez de
 /// intentar reservar una matriz inabordable.
-const MAX_DP_CELLS: usize = 8_000_000;
+pub(crate) const MAX_DP_CELLS: usize = 8_000_000;
 
 /// Límites del MSA progresivo.
-const MAX_MSA_SEQUENCES: usize = 32;
-const MAX_MSA_TOTAL_RESIDUES: usize = 200_000;
+pub(crate) const MAX_MSA_SEQUENCES: usize = 32;
+pub(crate) const MAX_MSA_TOTAL_RESIDUES: usize = 200_000;
 
 pub(crate) struct PairwiseJob {
     pub query: String,
@@ -370,42 +370,6 @@ fn run_autosave(job: AutosaveJobData, cancel: &AtomicBool) -> JobResult {
     }
 }
 
-/// Autoguardado en segundo plano.
-///
-/// Los snapshots se preparan incrementalmente entre frames; serializar el
-/// `.grsx` y escribirlo en disco ocurre en el hilo.
-pub(crate) struct AutosaveJob {
-    rx: Receiver<Result<(), String>>,
-}
-
-impl AutosaveJob {
-    pub(crate) fn start(
-        path: PathBuf,
-        documents: Vec<StoredDocument>,
-        active_document: Option<usize>,
-    ) -> Self {
-        let (tx, rx) = mpsc::channel();
-
-        std::thread::spawn(move || {
-            let result = save_session_snapshots(&path, &documents, active_document)
-                .map_err(|error| error.to_string());
-            let _ = tx.send(result);
-        });
-
-        Self { rx }
-    }
-
-    pub(crate) fn try_recv(&self) -> Option<Result<(), String>> {
-        match self.rx.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                Some(Err("El autoguardado terminó sin resultado.".to_owned()))
-            }
-        }
-    }
-}
-
 fn alignment_rank(alignment: &Alignment) -> f32 {
     let query_len = alignment.query.len().max(1);
     let covered = alignment
@@ -457,10 +421,12 @@ mod tests {
             MsaInput {
                 name: "a".to_owned(),
                 sequence: large.clone(),
+                kind: SeqKind::Dna,
             },
             MsaInput {
                 name: "b".to_owned(),
                 sequence: large,
+                kind: SeqKind::Dna,
             },
         ];
 
@@ -481,6 +447,7 @@ mod tests {
             .map(|index| MsaInput {
                 name: format!("seq{index}"),
                 sequence: "ACGT".to_owned(),
+                kind: SeqKind::Dna,
             })
             .collect();
 

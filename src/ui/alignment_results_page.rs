@@ -55,7 +55,7 @@ pub fn show(
         let p = palette(ui);
         ui.add_space(spacing::SP_XL);
         ui.label(
-            RichText::new("No alignment data")
+            RichText::new("Sin datos de alineamiento")
                 .size(18.0)
                 .color(p.fg_muted),
         );
@@ -73,7 +73,7 @@ fn show_alignment_result(
 
     // === Toolbar: title + primary actions ===
     ui.horizontal(|ui| {
-        ui.strong("Pairwise Alignment");
+        ui.label(egui::RichText::new("Alineamiento pareado").family(crate::ui::fonts::bold()));
         ui.add_space(spacing::SP_MD);
 
         // Separator before stats
@@ -83,23 +83,25 @@ fn show_alignment_result(
         ui.group(|ui| {
             ui.horizontal(|ui| {
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Score", alignment.score.to_string());
+                stat_item(ui, "Puntuación", alignment.score.to_string());
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Identity", format!("{:.1}%", alignment.identity));
+                stat_item(ui, "Identidad", format!("{:.1}%", alignment.identity));
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Similarity", format!("{:.1}%", alignment.similarity));
-                ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Length", format!("{} bp", alignment.aligned_len()));
+                if alignment.has_distinct_similarity() {
+                    stat_item(ui, "Similitud", format!("{:.1}%", alignment.similarity));
+                    ui.add_space(spacing::SP_SM);
+                }
+                stat_item(ui, "Longitud", format!("{} bp", alignment.aligned_len()));
                 ui.add_space(spacing::SP_SM);
                 stat_item(
                     ui,
-                    "Target range",
+                    "Rango objetivo",
                     format!("{}..{}", alignment.target_start + 1, alignment.target_end),
                 );
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Matches", alignment.matches().to_string());
+                stat_item(ui, "Coincidencias", alignment.matches().to_string());
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Mismatches", alignment.mismatches().to_string());
+                stat_item(ui, "Diferencias", alignment.mismatches().to_string());
                 ui.add_space(spacing::SP_SM);
                 stat_item(ui, "Gaps", alignment.gaps().to_string());
                 ui.add_space(spacing::SP_SM);
@@ -116,24 +118,24 @@ fn show_alignment_result(
         // Primary actions on the left
         let can_save = state.query_doc_tab.is_some();
         if ui
-            .add_enabled(can_save, egui::Button::new("Save as Feature"))
-            .on_disabled_hover_text("Use a document as query to create a feature.")
+            .add_enabled(can_save, egui::Button::new("Guardar como feature"))
+            .on_disabled_hover_text("Usa un documento como consulta para crear una feature.")
             .clicked()
         {
             on_save_feature(alignment, &state.query_doc_name);
         }
         ui.add_space(spacing::SP_XS);
-        if ui.add(egui::Button::new("Export FASTA…")).clicked() {
+        if ui.add(egui::Button::new("Exportar FASTA…")).clicked() {
             export_alignment(state, alignment, AlignmentExport::Fasta);
         }
         ui.add_space(spacing::SP_XS);
-        if ui.add(egui::Button::new("Export Clustal…")).clicked() {
+        if ui.add(egui::Button::new("Exportar Clustal…")).clicked() {
             export_alignment(state, alignment, AlignmentExport::Clustal);
         }
 
         // Close on the right
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new("Close")).clicked() {
+            if ui.add(egui::Button::new("Cerrar")).clicked() {
                 on_close();
             }
         });
@@ -161,11 +163,11 @@ fn show_alignment_result(
     let total = query_aligned.len();
     let n_blocks = total.div_ceil(block_size);
 
-    // Outer scroll area
-    egui::ScrollArea::horizontal()
+    // Solo se construyen los bloques visibles; el alineamiento puede
+    // contener miles de filas y no debe generar todos los widgets por frame.
+    egui::ScrollArea::both()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // Main container frame
+        .show_rows(ui, 28.0, n_blocks, |ui, visible| {
             egui::Frame::new()
                 .fill(p.surface)
                 .stroke(egui::Stroke::new(1.0, p.border))
@@ -173,15 +175,12 @@ fn show_alignment_result(
                 .show(ui, |ui| {
                     ui.set_min_width((block_size as f32 * 9.5) + spacing::SP_MD * 4.0);
 
-                    for block in 0..n_blocks {
+                    for block in visible {
                         let start = block * block_size;
                         let end = (start + block_size).min(total);
-
-                        // Position number on the left
                         let pos = start + 1;
 
                         ui.horizontal(|ui| {
-                            // Position label
                             ui.label(
                                 RichText::new(format!("{:>6}", pos))
                                     .font(font.clone())
@@ -190,30 +189,26 @@ fn show_alignment_result(
                             );
                             ui.add_space(spacing::SP_SM);
 
-                            // Three columns: Query, Midline, Target
                             ui.columns(3, |cols| {
-                                // Query sequence
                                 let segment_q =
                                     std::str::from_utf8(&query_aligned[start..end]).unwrap();
                                 draw_aligned_line(
                                     &mut cols[0],
-                                    "Query",
+                                    "Consulta",
                                     segment_q,
                                     &midline[start..end],
                                     &font,
                                     &p,
                                 );
 
-                                // Midline
                                 let segment_m = std::str::from_utf8(&midline[start..end]).unwrap();
                                 draw_midline(&mut cols[1], segment_m, &font, &p);
 
-                                // Target sequence
                                 let segment_t =
                                     std::str::from_utf8(&target_aligned[start..end]).unwrap();
                                 draw_aligned_line(
                                     &mut cols[2],
-                                    "Target",
+                                    "Objetivo",
                                     segment_t,
                                     &midline[start..end],
                                     &font,
@@ -253,7 +248,7 @@ fn draw_aligned_line(
         RichText::new(label)
             .strong()
             .font(font.clone())
-            .color(p.accent)
+            .color(p.link)
             .monospace(),
     );
     ui.add_space(spacing::SP_SM);
@@ -386,7 +381,7 @@ fn export_alignment(
     let stem = if stem.is_empty() { "alignment" } else { &stem };
 
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Export alignment")
+        .set_title("Exportar alineamiento")
         .set_file_name(format!("{stem}.{extension}"))
         .add_filter(filter_name, filters)
         .save_file()
@@ -394,14 +389,14 @@ fn export_alignment(
         return;
     };
 
-    match std::fs::write(&path, contents) {
+    match crate::export::write_atomically(&path, contents.as_bytes()) {
         Ok(()) => {
             state.error = None;
             state.status = Some(format!("Exported to {}.", path.display()));
         }
         Err(error) => {
             state.status = None;
-            state.error = Some(format!("Could not export {}: {error}", path.display()));
+            state.error = Some(format!("No se pudo exportar {}: {error}", path.display()));
         }
     }
 }

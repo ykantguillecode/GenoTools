@@ -1,6 +1,7 @@
 //! Pruebas de integración del formato `.grsx`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::analysis::assembly_primers;
 use crate::analysis::overlap::{self, AssemblyFragment, AssemblyOptions};
@@ -22,8 +23,11 @@ use crate::session::container::SessionWriter;
 use crate::session::grsx::StoredDocument;
 
 fn temporary_directory() -> PathBuf {
+    static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
+
+    let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
     let directory =
-        std::env::temp_dir().join(format!("gene-rs-session-it-{}", std::process::id(),));
+        std::env::temp_dir().join(format!("gene-rs-session-it-{}-{id}", std::process::id(),));
 
     std::fs::create_dir_all(&directory).unwrap();
 
@@ -419,7 +423,10 @@ fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
     let product_document =
         pcr_page::product_document(&data, product, provenance.clone()).expect("product document");
 
-    assert_eq!(product_document.data.sequence.name, "PCR template amplicon");
+    assert_eq!(
+        product_document.data.sequence.name,
+        "amplicón de PCR template"
+    );
     assert_eq!(product_document.data.sequence.topology, Topology::Linear);
     assert_eq!(
         product_document.data.sequence.residues,

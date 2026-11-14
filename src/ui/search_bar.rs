@@ -15,6 +15,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
         return;
     }
 
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        document.search.open = false;
+        return;
+    }
+
     if document.search.dirty && document.pending.is_none() {
         let from = document
             .view
@@ -42,19 +47,33 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
 
     let id = ui.make_persistent_id("search_bar");
 
+    // El ancla fija no debe salirse de la ventana en tamaños pequeños.
+    let screen = ctx.content_rect();
+    let desired = origin + vec2(320.0, 10.0);
+    let position = egui::Pos2::new(
+        desired
+            .x
+            .min(screen.right() - 340.0)
+            .max(screen.left() + 8.0),
+        desired
+            .y
+            .min(screen.bottom() - 180.0)
+            .max(screen.top() + 8.0),
+    );
+
     let mut close = false;
     let mut changed = false;
     let mut step = None;
 
     egui::Area::new(id)
         .order(egui::Order::Foreground)
-        .fixed_pos(origin + vec2(320.0, 10.0))
+        .fixed_pos(position)
         .show(&ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (mode, label) in [
-                        (Mode::Sequence, "Sequence"),
-                        (Mode::Enzyme, "Enzyme"),
+                        (Mode::Sequence, "Secuencia"),
+                        (Mode::Enzyme, "Enzima"),
                         (Mode::Feature, "Feature"),
                     ] {
                         if ui
@@ -69,7 +88,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
                 ui.horizontal(|ui| {
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut document.search.query)
-                            .hint_text("Search…")
+                            .hint_text("Buscar…")
                             .desired_width(190.0),
                     );
 
@@ -111,12 +130,18 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
 
                     let info = match document.search.current {
                         Some(index) => {
-                            format!("{}/{}", index + 1, document.search.hits.len(),)
+                            let direction = document
+                                .search
+                                .hits
+                                .get(index)
+                                .map(|hit| if hit.forward { "→" } else { "←" })
+                                .unwrap_or_default();
+                            format!("{}/{} {direction}", index + 1, document.search.hits.len(),)
                         }
 
                         None if document.search.query.trim().is_empty() => String::new(),
 
-                        None => "No matches".to_owned(),
+                        None => "Sin coincidencias".to_owned(),
                     };
 
                     ui.weak(info);

@@ -32,7 +32,7 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
         let p = palette(ui);
         ui.add_space(spacing::SP_XL);
         ui.label(
-            RichText::new("No multiple alignment data")
+            RichText::new("Sin datos de alineamiento múltiple")
                 .size(18.0)
                 .color(p.fg_muted),
         );
@@ -44,7 +44,10 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
     let p = palette(ui);
 
     ui.horizontal(|ui| {
-        ui.strong("Multiple Sequence Alignment");
+        ui.label(
+            egui::RichText::new("Alineamiento múltiple de secuencias")
+                .family(crate::ui::fonts::bold()),
+        );
         ui.add_space(spacing::SP_SM);
         ui.separator();
         ui.group(|ui| {
@@ -55,13 +58,17 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
                 } else {
                     result.conservation.iter().sum::<f32>() / result.conservation.len() as f32
                 };
-                stat_item(ui, "Sequences", result.rows.len().to_string());
+                stat_item(ui, "Secuencias", result.rows.len().to_string());
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Columns", result.aligned_len().to_string());
+                stat_item(ui, "Columnas", result.aligned_len().to_string());
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Mean conservation", format!("{:.1}%", average * 100.0));
+                stat_item(ui, "Conservación media", format!("{:.1}%", average * 100.0));
                 ui.add_space(spacing::SP_SM);
-                stat_item(ui, "Tree height", format!("{:.3}", result.tree.height()));
+                stat_item(
+                    ui,
+                    "Altura del árbol",
+                    format!("{:.3}", result.tree.height()),
+                );
                 ui.add_space(spacing::SP_SM);
             });
         });
@@ -73,10 +80,10 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
 
     ui.horizontal(|ui| {
         for (format, label) in [
-            (MsaExport::Fasta, "Export FASTA…"),
-            (MsaExport::Clustal, "Export Clustal…"),
-            (MsaExport::Phylip, "Export PHYLIP…"),
-            (MsaExport::Newick, "Export Newick…"),
+            (MsaExport::Fasta, "Exportar FASTA…"),
+            (MsaExport::Clustal, "Exportar Clustal…"),
+            (MsaExport::Phylip, "Exportar PHYLIP…"),
+            (MsaExport::Newick, "Exportar Newick…"),
         ] {
             if ui.add(egui::Button::new(label)).clicked() {
                 export_request = Some(format);
@@ -85,7 +92,7 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new("Close")).clicked() {
+            if ui.add(egui::Button::new("Cerrar")).clicked() {
                 on_close();
             }
         });
@@ -103,7 +110,7 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
     ui.separator();
     ui.add_space(spacing::SP_SM);
 
-    ui.strong("Conservation");
+    ui.label(egui::RichText::new("Conservación").family(crate::ui::fonts::bold()));
     ui.add_space(spacing::SP_XS);
     show_conservation_histogram(ui, result, &p.fg_muted);
 
@@ -117,7 +124,7 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
     ui.separator();
     ui.add_space(spacing::SP_SM);
 
-    egui::CollapsingHeader::new("Guide tree (UPGMA)")
+    egui::CollapsingHeader::new("Árbol guía (UPGMA)")
         .default_open(true)
         .show(ui, |ui| {
             let tree_text = tree_text(&result.tree, &result.rows);
@@ -151,7 +158,7 @@ fn stat_item(ui: &mut Ui, label: &str, value: String) {
 fn show_conservation_histogram(ui: &mut Ui, result: &MsaResult, weak_color: &egui::Color32) {
     let total = result.conservation.len();
     if total == 0 {
-        ui.weak("No columns to display.");
+        ui.weak("No hay columnas para mostrar.");
         return;
     }
 
@@ -189,7 +196,7 @@ fn show_conservation_histogram(ui: &mut Ui, result: &MsaResult, weak_color: &egu
             painter.text(
                 rect.left_top() + Vec2::new(4.0, 2.0),
                 egui::Align2::LEFT_TOP,
-                format!("0 – {total} columns"),
+                format!("0 – {total} columnas"),
                 FontId::monospace(10.0),
                 *weak_color,
             );
@@ -232,15 +239,19 @@ fn show_alignment(ui: &mut Ui, result: &MsaResult) {
         .unwrap_or(8)
         .clamp(8, 28);
 
+    // Altura aproximada de un bloque: una fila por secuencia y la
+    // consensus, con su separador. show_rows evita crear todos los bloques.
+    let block_height = ((result.rows.len() + 1) as f32 * 20.0 + 12.0).max(32.0);
+
     egui::ScrollArea::both()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_rows(ui, block_height, n_blocks, |ui, visible| {
             egui::Frame::new()
                 .fill(p.surface)
                 .stroke(egui::Stroke::new(1.0, p.border))
                 .inner_margin(spacing::SP_MD)
                 .show(ui, |ui| {
-                    for block in 0..n_blocks {
+                    for block in visible {
                         let start = block * block_size;
                         let end = (start + block_size).min(total);
 
@@ -260,7 +271,7 @@ fn show_alignment(ui: &mut Ui, result: &MsaResult) {
                                         ui.label(
                                             RichText::new(pad_name(&row.name, label_width))
                                                 .font(font.clone())
-                                                .color(p.accent)
+                                                .color(p.link)
                                                 .monospace(),
                                         );
                                         ui.label(
@@ -474,7 +485,7 @@ fn export_alignment(
         .unwrap_or_else(|| "msa".to_owned());
 
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Export multiple alignment")
+        .set_title("Exportar alineamiento múltiple")
         .set_file_name(format!("{stem}.{extension}"))
         .add_filter(filter_name, filters)
         .save_file()
@@ -482,14 +493,17 @@ fn export_alignment(
         return;
     };
 
-    match std::fs::write(&path, contents) {
+    match crate::export::write_atomically(&path, contents.as_bytes()) {
         Ok(()) => {
             *error = None;
             *status = Some(format!("Exported to {}.", path.display()));
         }
         Err(io_error) => {
             *status = None;
-            *error = Some(format!("Could not export {}: {io_error}", path.display()));
+            *error = Some(format!(
+                "No se pudo exportar {}: {io_error}",
+                path.display()
+            ));
         }
     }
 }
@@ -499,20 +513,24 @@ mod tests {
     use super::*;
     use crate::analysis::alignment::AlignmentConfig;
     use crate::analysis::msa::{MsaInput, progressive};
+    use crate::model::SeqKind;
 
     fn sample() -> MsaResult {
         let inputs = [
             MsaInput {
                 name: "alpha".to_owned(),
                 sequence: "ACGT".to_owned(),
+                kind: SeqKind::Dna,
             },
             MsaInput {
                 name: "beta".to_owned(),
                 sequence: "ACGT".to_owned(),
+                kind: SeqKind::Dna,
             },
             MsaInput {
                 name: "gamma".to_owned(),
                 sequence: "ACGT".to_owned(),
+                kind: SeqKind::Dna,
             },
         ];
         progressive(&inputs, AlignmentConfig::dna_global()).expect("sample MSA")

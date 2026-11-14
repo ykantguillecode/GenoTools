@@ -43,8 +43,6 @@ impl TmParams {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Thermo {
-    pub dh: f64,
-    pub ds: f64,
     pub tm: f64,
     pub gc: f64,
     pub self_complementary: bool,
@@ -152,8 +150,6 @@ pub fn thermo(sequence: &str, params: &TmParams) -> Option<Thermo> {
         / n as f64;
 
     Some(Thermo {
-        dh,
-        ds,
         tm,
         gc,
         self_complementary,

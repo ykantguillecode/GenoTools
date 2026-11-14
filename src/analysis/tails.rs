@@ -1,5 +1,6 @@
 //! Catálogo y construcción de colas 5′ para primers.
 
+#[cfg(test)]
 use crate::model::primer::Primer;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,28 +18,13 @@ pub enum TailKind {
         label: String,
         sequence: String,
     },
-    Overlap {
-        label: String,
-        sequence: String,
-    },
 }
 
 impl TailKind {
     pub fn label(&self) -> &str {
         match self {
             Self::Restriction { enzyme, .. } => enzyme,
-            Self::Adapter { label, .. } | Self::Tag { label, .. } | Self::Overlap { label, .. } => {
-                label
-            }
-        }
-    }
-
-    pub fn kind_label(&self) -> &'static str {
-        match self {
-            Self::Restriction { .. } => "Restricción",
-            Self::Adapter { .. } => "Adaptador",
-            Self::Tag { .. } => "Tag",
-            Self::Overlap { .. } => "Overlap",
+            Self::Adapter { label, .. } | Self::Tag { label, .. } => label,
         }
     }
 
@@ -48,9 +34,7 @@ impl TailKind {
             Self::Restriction { site, spacer, .. } => {
                 format!("{spacer}{site}")
             }
-            Self::Adapter { sequence, .. }
-            | Self::Tag { sequence, .. }
-            | Self::Overlap { sequence, .. } => sequence.clone(),
+            Self::Adapter { sequence, .. } | Self::Tag { sequence, .. } => sequence.clone(),
         }
     }
 }
@@ -108,6 +92,7 @@ pub fn catalog() -> Vec<TailKind> {
     ]
 }
 
+#[cfg(test)]
 pub fn apply_tail(name: &str, binding: &str, tail: &TailKind) -> Result<Primer, String> {
     let binding = normalize(binding)?;
 
@@ -130,6 +115,7 @@ pub fn apply_tail(name: &str, binding: &str, tail: &TailKind) -> Result<Primer, 
 }
 
 /// Normaliza ADN sin eliminar silenciosamente bases inválidas.
+#[cfg(test)]
 pub fn normalize(sequence: &str) -> Result<String, String> {
     let sequence: String = sequence
         .chars()

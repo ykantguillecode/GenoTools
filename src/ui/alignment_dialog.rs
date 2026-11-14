@@ -69,11 +69,18 @@ pub enum MatrixChoice {
 impl MatrixChoice {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (from sequence type)",
-            Self::Nuc44 => "NUC.4.4 (DNA)",
-            Self::DnaSimple => "DNA Simple (match=1, mismatch=-1)",
-            Self::Blosum62 => "BLOSUM62 (Protein, conservative substitutions)",
-            Self::Blosum62Full => "BLOSUM62 Full (Protein, all substitutions)",
+            Self::Auto => "Automática (según el tipo)",
+            Self::Nuc44 => "NUC.4.4 (ADN)",
+            Self::DnaSimple => "ADN simple (coincidencia=1, diferencia=-1)",
+            Self::Blosum62 => "BLOSUM62-like (proteína; solo coincidencia/diferencia)",
+            Self::Blosum62Full => "BLOSUM62 completa (proteína, todas las sustituciones)",
+        }
+    }
+
+    pub fn is_compatible(self, seq_type: SeqType) -> bool {
+        match seq_type {
+            SeqType::Nucleotides => matches!(self, Self::Auto | Self::Nuc44 | Self::DnaSimple),
+            SeqType::AminoAcids => matches!(self, Self::Auto | Self::Blosum62 | Self::Blosum62Full),
         }
     }
 
@@ -94,8 +101,8 @@ impl MatrixChoice {
 impl SeqType {
     fn label(self) -> &'static str {
         match self {
-            SeqType::Nucleotides => "Nucleotides",
-            SeqType::AminoAcids => "Amino Acids",
+            SeqType::Nucleotides => "Nucleótidos",
+            SeqType::AminoAcids => "Aminoácidos",
         }
     }
 }
@@ -107,8 +114,6 @@ pub struct PairwiseRequest {
     pub config: AlignmentConfig,
     /// Desplazamiento 0-based del rango query dentro de su documento.
     pub query_offset: usize,
-    /// Desplazamiento 0-based del rango target dentro de su documento.
-    pub target_offset: usize,
 }
 
 /// Entrada de un alineamiento múltiple.
@@ -194,28 +199,32 @@ pub fn show(
 
     let mut result = None;
 
+    let available = ctx.content_rect().size();
+    let dialog_width = (available.x - 40.0).clamp(360.0, 540.0);
+    let content_height = (available.y - 170.0).clamp(100.0, 420.0);
+
     let modal = egui::Modal::new(egui::Id::NULL.with("alignment_dialog")).show(ctx, |ui| {
-        ui.set_width(540.0);
-        ui.set_min_height(480.0);
+        ui.set_width(dialog_width);
 
         // Title bar area
         ui.vertical_centered(|ui| {
             ui.add_space(spacing::SP_XS);
-            ui.heading("Align Sequences");
+            ui.heading("Alinear secuencias");
             ui.add_space(spacing::SP_XS);
         });
         ui.separator();
         ui.add_space(spacing::SP_SM);
 
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut state.mode, 0, "Pairwise");
-            ui.selectable_value(&mut state.mode, 1, "Multiple Sequences");
+            ui.selectable_value(&mut state.mode, 0, "Pareado");
+            ui.selectable_value(&mut state.mode, 1, "Múltiples secuencias");
         });
         ui.add_space(spacing::SP_SM);
 
         egui::ScrollArea::vertical()
-            .max_height(420.0)
+            .max_height(content_height)
             .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| match state.mode {
                 0 => show_pairwise(ui, state, seq_doc_infos),
                 _ => show_multiple(ui, state, seq_doc_infos),
@@ -229,7 +238,7 @@ pub fn show(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let can_align = can_run_alignment(state, seq_doc_infos);
             if ui
-                .add_enabled(can_align, egui::Button::new("Align"))
+                .add_enabled(can_align, egui::Button::new("Alinear"))
                 .clicked()
                 && let Some(res) = collect_alignment_result(state, seq_doc_infos)
             {
@@ -237,7 +246,7 @@ pub fn show(
                 state.close();
             }
             ui.add_space(spacing::SP_SM);
-            if ui.button("Cancel").clicked() {
+            if ui.button("Cancelar").clicked() {
                 state.close();
             }
         });
@@ -255,7 +264,14 @@ fn can_run_alignment(
     seq_doc_infos: &[(usize, String, String, SeqKind)],
 ) -> bool {
     if state.mode == 1 {
-        return msa_inputs(state, seq_doc_infos).len() >= 2;
+        let inputs = msa_inputs(state, seq_doc_infos);
+        return inputs.len() >= 2 && msa_inputs_are_compatible(&inputs);
+    }
+
+    if validate_sequence_types(state, seq_doc_infos).is_some()
+        || selected_document_type_warning(state, seq_doc_infos).is_some()
+    {
+        return false;
     }
 
     let has_query = if state.use_manual_query {
@@ -283,33 +299,38 @@ fn collect_alignment_result(
 ) -> Option<DialogResult> {
     if state.mode == 1 {
         let sequences = msa_inputs(state, seq_doc_infos);
-        if sequences.len() < 2 {
+        if sequences.len() < 2 || !msa_inputs_are_compatible(&sequences) {
             return None;
         }
 
         let mut config = state.config;
         config.mode = AlignmentMode::Global;
-        config.matrix = state.matrix_choice.matrix(state.seq_type);
+        config.matrix = effective_matrix_choice(state).matrix(state.seq_type);
 
         return Some(DialogResult::Multiple(MsaRequest { sequences, config }));
     }
 
+    if validate_sequence_types(state, seq_doc_infos).is_some()
+        || selected_document_type_warning(state, seq_doc_infos).is_some()
+    {
+        return None;
+    }
+
     let (query, query_offset) = get_query_sequence(state, seq_doc_infos)?;
-    let (target, target_offset) = get_target_sequence(state, seq_doc_infos)?;
+    let (target, _target_offset) = get_target_sequence(state, seq_doc_infos)?;
 
     if query.is_empty() || target.is_empty() {
         return None;
     }
 
     let mut config = state.config;
-    config.matrix = state.matrix_choice.matrix(state.seq_type);
+    config.matrix = effective_matrix_choice(state).matrix(state.seq_type);
 
     Some(DialogResult::Pairwise(PairwiseRequest {
         query,
         target,
         config,
         query_offset,
-        target_offset,
     }))
 }
 
@@ -320,22 +341,33 @@ fn msa_inputs(
     let mut inputs = Vec::new();
 
     for &idx in &state.msa_docs {
-        if let Some((_, name, residues, _)) = seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
+        if let Some((_, name, residues, kind)) = seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
             && !residues.trim().is_empty()
         {
             inputs.push(MsaInput {
                 name: name.clone(),
                 sequence: residues.clone(),
+                kind: *kind,
             });
         }
     }
 
-    inputs.extend(parse_manual_sequences(&state.msa_manual));
+    let manual_kind = match state.seq_type {
+        SeqType::Nucleotides => SeqKind::Dna,
+        SeqType::AminoAcids => SeqKind::Protein,
+    };
+    inputs.extend(parse_manual_sequences(&state.msa_manual, manual_kind));
     inputs
 }
 
 /// Accepts FASTA or a whitespace-separated list with one sequence per line.
-fn parse_manual_sequences(text: &str) -> Vec<MsaInput> {
+fn msa_inputs_are_compatible(inputs: &[MsaInput]) -> bool {
+    inputs
+        .first()
+        .is_some_and(|first| inputs.iter().all(|input| input.kind == first.kind))
+}
+
+fn parse_manual_sequences(text: &str, kind: SeqKind) -> Vec<MsaInput> {
     if !text.lines().any(|line| line.trim_start().starts_with('>')) {
         return text
             .lines()
@@ -348,6 +380,7 @@ fn parse_manual_sequences(text: &str) -> Vec<MsaInput> {
                 (!sequence.is_empty()).then(|| MsaInput {
                     name: format!("Manual {}", 0),
                     sequence,
+                    kind,
                 })
             })
             .enumerate()
@@ -376,6 +409,7 @@ fn parse_manual_sequences(text: &str) -> Vec<MsaInput> {
             inputs.push(MsaInput {
                 name,
                 sequence: cleaned,
+                kind,
             });
         }
 
@@ -466,12 +500,12 @@ fn show_pairwise(
         .collect();
 
     // --- Query Section ---
-    ui.strong("Query Sequence");
+    ui.label(egui::RichText::new("Secuencia de consulta").family(crate::ui::fonts::bold()));
     ui.add_space(spacing::SP_XS);
 
     // Document selector or paste option
     ui.horizontal(|ui| {
-        ui.checkbox(&mut state.use_manual_query, "Paste sequence manually");
+        ui.checkbox(&mut state.use_manual_query, "Pegar secuencia manualmente");
         if state.use_manual_query {
             state.query_doc = None;
         }
@@ -484,7 +518,7 @@ fn show_pairwise(
                 .desired_width(f32::INFINITY)
                 .desired_rows(4)
                 .font(FontId::monospace(12.0))
-                .hint_text("Paste query sequence (ACGT...)"),
+                .hint_text("Pega la secuencia de consulta (ACGT...)"),
         );
     } else {
         let query_before = state.query_doc;
@@ -495,13 +529,13 @@ fn show_pairwise(
             .spacing([spacing::SP_MD, spacing::SP_SM])
             .show(ui, |ui| {
                 // Document
-                ui.label("Document:");
+                ui.label("Documento:");
                 egui::ComboBox::from_id_salt("alignment_query_doc")
                     .selected_text(
                         state
                             .query_doc
                             .and_then(|i| seq_docs.iter().find(|(j, _)| *j == i).map(|(_, n)| *n))
-                            .unwrap_or("Select document…"),
+                            .unwrap_or("Seleccionar documento…"),
                     )
                     .show_ui(ui, |ui| {
                         for (i, name) in &seq_docs {
@@ -516,11 +550,11 @@ fn show_pairwise(
                         seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
                 {
                     let len = residues.len();
-                    ui.label("Length:");
+                    ui.label("Longitud:");
                     ui.label(format!("{} {}", len, kind.unit()));
                     ui.end_row();
 
-                    ui.label("Range (1-based):");
+                    ui.label("Rango (base 1):");
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::DragValue::new(&mut state.query_range.0)
@@ -533,7 +567,7 @@ fn show_pairwise(
                                 .range(1..=len.max(1))
                                 .speed(1),
                         );
-                        if ui.small_button("Full").clicked() {
+                        if ui.small_button("Todo").clicked() {
                             state.query_range = (1, len.max(1));
                         }
                     });
@@ -548,6 +582,7 @@ fn show_pairwise(
         {
             state.query_range = (1, residues.len().max(1));
             state.seq_type = seq_type_for_kind(*kind);
+            state.matrix_choice = MatrixChoice::Auto;
         }
 
         if state.query_range.0 > state.query_range.1 {
@@ -560,11 +595,11 @@ fn show_pairwise(
     ui.add_space(spacing::SP_SM);
 
     // --- Target Section ---
-    ui.strong("Target Sequence");
+    ui.label(egui::RichText::new("Secuencia objetivo").family(crate::ui::fonts::bold()));
     ui.add_space(spacing::SP_XS);
 
     ui.horizontal(|ui| {
-        ui.checkbox(&mut state.use_manual_target, "Paste sequence manually");
+        ui.checkbox(&mut state.use_manual_target, "Pegar secuencia manualmente");
         if state.use_manual_target {
             state.target_doc = None;
         }
@@ -577,7 +612,7 @@ fn show_pairwise(
                 .desired_width(f32::INFINITY)
                 .desired_rows(4)
                 .font(FontId::monospace(12.0))
-                .hint_text("Paste target sequence (ACGT...)"),
+                .hint_text("Pega la secuencia objetivo (ACGT...)"),
         );
     } else {
         let target_before = state.target_doc;
@@ -586,13 +621,13 @@ fn show_pairwise(
             .num_columns(2)
             .spacing([spacing::SP_MD, spacing::SP_SM])
             .show(ui, |ui| {
-                ui.label("Document:");
+                ui.label("Documento:");
                 egui::ComboBox::from_id_salt("alignment_target_doc")
                     .selected_text(
                         state
                             .target_doc
                             .and_then(|i| seq_docs.iter().find(|(j, _)| *j == i).map(|(_, n)| *n))
-                            .unwrap_or("Select document…"),
+                            .unwrap_or("Seleccionar documento…"),
                     )
                     .show_ui(ui, |ui| {
                         for (i, name) in &seq_docs {
@@ -606,11 +641,11 @@ fn show_pairwise(
                         seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
                 {
                     let len = residues.len();
-                    ui.label("Length:");
+                    ui.label("Longitud:");
                     ui.label(format!("{} {}", len, kind.unit()));
                     ui.end_row();
 
-                    ui.label("Range (1-based):");
+                    ui.label("Rango (base 1):");
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::DragValue::new(&mut state.target_range.0)
@@ -623,7 +658,7 @@ fn show_pairwise(
                                 .range(1..=len.max(1))
                                 .speed(1),
                         );
-                        if ui.small_button("Full").clicked() {
+                        if ui.small_button("Todo").clicked() {
                             state.target_range = (1, len.max(1));
                         }
                     });
@@ -638,6 +673,7 @@ fn show_pairwise(
         {
             state.target_range = (1, residues.len().max(1));
             state.seq_type = seq_type_for_kind(*kind);
+            state.matrix_choice = MatrixChoice::Auto;
         }
 
         if state.target_range.0 > state.target_range.1 {
@@ -650,6 +686,11 @@ fn show_pairwise(
     ui.add_space(spacing::SP_SM);
 
     show_parameters(ui, state, true, seq_doc_infos);
+    ui.add_space(spacing::SP_XS);
+    ui.weak(format!(
+        "Límite: {} celdas de programación dinámica.",
+        crate::ui::job::MAX_DP_CELLS
+    ));
 }
 
 fn show_parameters(
@@ -658,11 +699,13 @@ fn show_parameters(
     show_algorithm: bool,
     seq_doc_infos: &[(usize, String, String, SeqKind)],
 ) {
-    ui.strong("Alignment Parameters");
+    ui.label(egui::RichText::new("Parámetros de alineamiento").family(crate::ui::fonts::bold()));
     ui.add_space(spacing::SP_XS);
 
-    // Validate sequence type compatibility
-    let type_warning = validate_sequence_types(state, seq_doc_infos);
+    // Validate sequence type compatibility; a selected document of a
+    // different kind is also a mismatch, even with manual input.
+    let type_warning = validate_sequence_types(state, seq_doc_infos)
+        .or_else(|| selected_document_type_warning(state, seq_doc_infos));
     if let Some(warning) = type_warning {
         let p = palette(ui);
         ui.colored_label(p.warning, warning);
@@ -673,9 +716,11 @@ fn show_parameters(
         .num_columns(2)
         .spacing([spacing::SP_MD, spacing::SP_SM])
         .show(ui, |ui| {
-            ui.label("Sequence type:");
-            // Disable sequence type selection when both query and target are documents with known types
-            let seq_type_editable = !both_documents_have_types(state, seq_doc_infos);
+            ui.label("Tipo de secuencia:");
+            // Con un documento seleccionado el tipo se deduce de él y no
+            // debe poder contradecirse desde el combo.
+            let seq_type_editable = !any_selected_document_has_type(state, seq_doc_infos);
+            let previous_seq_type = state.seq_type;
             egui::ComboBox::from_id_salt("alignment_seq_type")
                 .selected_text(state.seq_type.label())
                 .show_ui(ui, |ui| {
@@ -683,19 +728,22 @@ fn show_parameters(
                         ui.selectable_value(
                             &mut state.seq_type,
                             SeqType::Nucleotides,
-                            "Nucleotides",
+                            "Nucleótidos",
                         );
                         ui.selectable_value(
                             &mut state.seq_type,
                             SeqType::AminoAcids,
-                            "Amino Acids",
+                            "Aminoácidos",
                         );
                     });
                 });
+            if state.seq_type != previous_seq_type {
+                state.matrix_choice = MatrixChoice::Auto;
+            }
             ui.end_row();
 
             if show_algorithm {
-                ui.label("Algorithm:");
+                ui.label("Algoritmo:");
                 egui::ComboBox::from_id_salt("alignment_algorithm")
                     .selected_text(match state.config.mode {
                         AlignmentMode::Global => "Global (Needleman-Wunsch)",
@@ -716,11 +764,16 @@ fn show_parameters(
                 ui.end_row();
             }
 
-            ui.label("Substitution matrix:");
+            ui.label("Matriz de sustitución:");
             // Filter matrix choices based on sequence type
             let matrix_choices = matrix_choices_for_type(state.seq_type);
+            let selected_matrix = if state.matrix_choice.is_compatible(state.seq_type) {
+                state.matrix_choice
+            } else {
+                MatrixChoice::Auto
+            };
             egui::ComboBox::from_id_salt("alignment_matrix")
-                .selected_text(state.matrix_choice.label())
+                .selected_text(selected_matrix.label())
                 .show_ui(ui, |ui| {
                     for choice in matrix_choices {
                         ui.selectable_value(&mut state.matrix_choice, choice, choice.label());
@@ -728,7 +781,15 @@ fn show_parameters(
                 });
             ui.end_row();
 
-            ui.label("Gap open penalty:");
+            if state.matrix_choice == MatrixChoice::Blosum62 {
+                ui.label("");
+                ui.weak(
+                    "BLOSUM62-like es una aproximación de coincidencia/diferencia; usa BLOSUM62 completa para sustituciones conservativas.",
+                );
+                ui.end_row();
+            }
+
+            ui.label("Penalización de apertura de gap:");
             ui.add(
                 egui::DragValue::new(&mut state.config.gap_open)
                     .range(1..=50)
@@ -737,7 +798,7 @@ fn show_parameters(
             );
             ui.end_row();
 
-            ui.label("Gap extend penalty:");
+            ui.label("Penalización de extensión de gap:");
             ui.add(
                 egui::DragValue::new(&mut state.config.gap_extend)
                     .range(1..=10)
@@ -753,13 +814,13 @@ fn show_multiple(
     state: &mut AlignmentDialogState,
     seq_doc_infos: &[(usize, String, String, SeqKind)],
 ) {
-    ui.strong("Sequences");
+    ui.label(egui::RichText::new("Secuencias").family(crate::ui::fonts::bold()));
     ui.add_space(spacing::SP_XS);
-    ui.label("Select open documents or paste FASTA sequences.");
+    ui.label("Selecciona documentos abiertos o pega secuencias FASTA.");
     ui.add_space(spacing::SP_XS);
 
     if seq_doc_infos.is_empty() {
-        ui.weak("No sequence documents are open.");
+        ui.weak("No hay documentos de secuencia abiertos.");
     } else {
         egui::Grid::new("msa_docs_grid")
             .num_columns(2)
@@ -781,18 +842,31 @@ fn show_multiple(
             });
 
         ui.horizontal(|ui| {
-            if ui.small_button("Select all").clicked() {
+            if ui.small_button("Seleccionar todo").clicked() {
                 state.msa_docs = seq_doc_infos.iter().map(|(idx, _, _, _)| *idx).collect();
             }
-            if ui.small_button("Clear").clicked() {
+            if ui.small_button("Limpiar").clicked() {
                 state.msa_docs.clear();
             }
-            ui.weak(format!("{} selected", state.msa_docs.len()));
+            ui.weak(format!("{} seleccionadas", state.msa_docs.len()));
         });
     }
 
+    if let Some(kind) = state.msa_docs.iter().find_map(|idx| {
+        seq_doc_infos
+            .iter()
+            .find(|(i, _, _, _)| i == idx)
+            .map(|(_, _, _, kind)| *kind)
+    }) {
+        let expected = seq_type_for_kind(kind);
+        if state.seq_type != expected {
+            state.seq_type = expected;
+            state.matrix_choice = MatrixChoice::Auto;
+        }
+    }
+
     ui.add_space(spacing::SP_SM);
-    ui.strong("Paste sequences (optional)");
+    ui.label(egui::RichText::new("Pegar secuencias (opcional)").family(crate::ui::fonts::bold()));
     ui.add(
         egui::TextEdit::multiline(&mut state.msa_manual)
             .desired_width(f32::INFINITY)
@@ -800,14 +874,30 @@ fn show_multiple(
             .font(FontId::monospace(12.0))
             .hint_text(">name\nACGT...\n>another\nACGT..."),
     );
-    ui.weak("FASTA format is recommended; lines without a header are also accepted as separate sequences.");
+    ui.weak("Se recomienda formato FASTA; las líneas sin cabecera también se aceptan como secuencias separadas.");
+
+    let inputs = msa_inputs(state, seq_doc_infos);
+    if inputs.len() >= 2 && !msa_inputs_are_compatible(&inputs) {
+        ui.add_space(spacing::SP_XS);
+        ui.colored_label(
+            palette(ui).warning,
+            "Todas las secuencias del MSA deben ser del mismo tipo.",
+        );
+    }
 
     ui.add_space(spacing::SP_MD);
     ui.separator();
     ui.add_space(spacing::SP_SM);
     show_parameters(ui, state, false, seq_doc_infos);
     ui.add_space(spacing::SP_XS);
-    ui.weak("MSA uses global alignment. At least two sequences are required.");
+    ui.weak(format!(
+        "Límites: {} secuencias, {} residuos y {} celdas por matriz.",
+        crate::ui::job::MAX_MSA_SEQUENCES,
+        crate::ui::job::MAX_MSA_TOTAL_RESIDUES,
+        crate::ui::job::MAX_DP_CELLS
+    ));
+    ui.add_space(spacing::SP_XS);
+    ui.weak("El MSA usa alineamiento global. Se necesitan al menos dos secuencias.");
 }
 
 fn seq_type_for_kind(kind: SeqKind) -> SeqType {
@@ -828,7 +918,7 @@ fn validate_sequence_types(
     let target_kind = get_sequence_kind(state, seq_doc_infos, false)?;
     if query_kind != target_kind {
         Some(format!(
-            "Query is {} but target is {}. Aligning different types may produce meaningless results.",
+            "La consulta es {} y el objetivo es {}. Alinear tipos distintos puede dar resultados sin sentido.",
             query_kind.unit(),
             target_kind.unit()
         ))
@@ -876,19 +966,68 @@ fn get_sequence_kind(
 }
 
 /// Returns true if both query and target are documents with known types.
+#[cfg(test)]
 fn both_documents_have_types(
     state: &AlignmentDialogState,
     seq_doc_infos: &[(usize, String, String, SeqKind)],
 ) -> bool {
-    let query_has_type = !state.use_manual_query
-        && state
-            .query_doc
-            .is_some_and(|idx| seq_doc_infos.iter().any(|(i, _, _, _)| *i == idx));
-    let target_has_type = !state.use_manual_target
-        && state
-            .target_doc
-            .is_some_and(|idx| seq_doc_infos.iter().any(|(i, _, _, _)| *i == idx));
-    query_has_type && target_has_type
+    document_kind(state.query_doc, state.use_manual_query, seq_doc_infos).is_some()
+        && document_kind(state.target_doc, state.use_manual_target, seq_doc_infos).is_some()
+}
+
+fn document_kind(
+    document: Option<usize>,
+    manual: bool,
+    seq_doc_infos: &[(usize, String, String, SeqKind)],
+) -> Option<SeqKind> {
+    if manual {
+        return None;
+    }
+
+    document.and_then(|idx| {
+        seq_doc_infos
+            .iter()
+            .find(|(i, _, _, _)| *i == idx)
+            .map(|(_, _, _, kind)| *kind)
+    })
+}
+
+fn any_selected_document_has_type(
+    state: &AlignmentDialogState,
+    seq_doc_infos: &[(usize, String, String, SeqKind)],
+) -> bool {
+    document_kind(state.query_doc, state.use_manual_query, seq_doc_infos).is_some()
+        || document_kind(state.target_doc, state.use_manual_target, seq_doc_infos).is_some()
+}
+
+fn selected_document_type_warning(
+    state: &AlignmentDialogState,
+    seq_doc_infos: &[(usize, String, String, SeqKind)],
+) -> Option<String> {
+    for (document, manual, label) in [
+        (state.query_doc, state.use_manual_query, "consulta"),
+        (state.target_doc, state.use_manual_target, "objetivo"),
+    ] {
+        if let Some(kind) = document_kind(document, manual, seq_doc_infos)
+            && state.seq_type != seq_type_for_kind(kind)
+        {
+            return Some(format!(
+                "La {label} seleccionada es {} pero el tipo de secuencia es {}.",
+                seq_type_for_kind(kind).label(),
+                state.seq_type.label()
+            ));
+        }
+    }
+
+    None
+}
+
+fn effective_matrix_choice(state: &AlignmentDialogState) -> MatrixChoice {
+    if state.matrix_choice.is_compatible(state.seq_type) {
+        state.matrix_choice
+    } else {
+        MatrixChoice::Auto
+    }
 }
 
 /// Returns matrix choices filtered by sequence type.
@@ -899,7 +1038,11 @@ fn matrix_choices_for_type(seq_type: SeqType) -> Vec<MatrixChoice> {
             MatrixChoice::Nuc44,
             MatrixChoice::DnaSimple,
         ],
-        SeqType::AminoAcids => vec![MatrixChoice::Auto, MatrixChoice::Blosum62, MatrixChoice::Blosum62Full],
+        SeqType::AminoAcids => vec![
+            MatrixChoice::Auto,
+            MatrixChoice::Blosum62,
+            MatrixChoice::Blosum62Full,
+        ],
     }
 }
 
@@ -970,30 +1113,30 @@ mod tests {
     #[test]
     fn collect_applies_explicit_matrix_choice() {
         let mut state = AlignmentDialogState::new();
-        state.query_doc = Some(1);
-        state.target_doc = Some(1);
-        state.query_range = (1, 8);
-        state.target_range = (1, 8);
+        state.use_manual_query = true;
+        state.use_manual_target = true;
+        state.query_manual = "ACDE".to_owned();
+        state.target_manual = "ACDF".to_owned();
         state.seq_type = SeqType::AminoAcids;
-        state.matrix_choice = MatrixChoice::Nuc44;
+        state.matrix_choice = MatrixChoice::Blosum62;
 
         let result = collect_alignment_result(&state, &infos()).expect("valid alignment input");
         let DialogResult::Pairwise(result) = result else {
             panic!("expected pairwise result");
         };
 
-        assert_eq!(result.config.matrix, SubstitutionMatrix::NUC_4_4);
+        assert_eq!(result.config.matrix, SubstitutionMatrix::BLOSUM62_SIMPLE);
         assert_eq!(result.query_offset, 0);
     }
 
     #[test]
     fn parses_fasta_and_plain_manual_sequences() {
-        let fasta = parse_manual_sequences(">first\nACGT\n>second\nACGT\n");
+        let fasta = parse_manual_sequences(">first\nACGT\n>second\nACGT\n", SeqKind::Dna);
         assert_eq!(fasta.len(), 2);
         assert_eq!(fasta[0].name, "first");
         assert_eq!(fasta[1].sequence, "ACGT");
 
-        let plain = parse_manual_sequences("ACGT\nTGCA\n");
+        let plain = parse_manual_sequences("ACGT\nTGCA\n", SeqKind::Dna);
         assert_eq!(plain.len(), 2);
         assert_eq!(plain[1].name, "Manual 2");
     }
@@ -1105,6 +1248,61 @@ mod tests {
         assert!(prot_choices.contains(&MatrixChoice::Blosum62));
         assert!(!prot_choices.contains(&MatrixChoice::Nuc44));
         assert!(!prot_choices.contains(&MatrixChoice::DnaSimple));
+
+        assert!(
+            nuc_choices
+                .iter()
+                .all(|choice| choice.is_compatible(SeqType::Nucleotides))
+        );
+        assert!(
+            prot_choices
+                .iter()
+                .all(|choice| choice.is_compatible(SeqType::AminoAcids))
+        );
+        assert!(!MatrixChoice::Nuc44.is_compatible(SeqType::AminoAcids));
+        assert!(!MatrixChoice::Blosum62.is_compatible(SeqType::Nucleotides));
+    }
+
+    #[test]
+    fn incompatible_matrix_falls_back_to_auto() {
+        let mut state = AlignmentDialogState::new();
+        state.seq_type = SeqType::Nucleotides;
+        state.matrix_choice = MatrixChoice::Blosum62;
+
+        assert_eq!(effective_matrix_choice(&state), MatrixChoice::Auto);
+    }
+
+    #[test]
+    fn mismatched_document_type_disables_pairwise_alignment() {
+        let docs = vec![
+            (1, "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
+            (2, "protein".to_owned(), "ACDE".to_owned(), SeqKind::Protein),
+        ];
+        let mut state = AlignmentDialogState::new();
+        state.query_doc = Some(1);
+        state.target_doc = Some(2);
+        state.query_range = (1, 4);
+        state.target_range = (1, 4);
+        state.seq_type = SeqType::Nucleotides;
+
+        assert!(selected_document_type_warning(&state, &docs).is_some());
+        assert!(!can_run_alignment(&state, &docs));
+        assert!(collect_alignment_result(&state, &docs).is_none());
+    }
+
+    #[test]
+    fn mixed_msa_document_kinds_are_rejected() {
+        let docs = vec![
+            (1, "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
+            (2, "protein".to_owned(), "ACDE".to_owned(), SeqKind::Protein),
+        ];
+        let mut state = AlignmentDialogState::new();
+        state.mode = 1;
+        state.msa_docs = vec![1, 2];
+
+        assert!(!msa_inputs_are_compatible(&msa_inputs(&state, &docs)));
+        assert!(!can_run_alignment(&state, &docs));
+        assert!(collect_alignment_result(&state, &docs).is_none());
     }
 
     #[test]

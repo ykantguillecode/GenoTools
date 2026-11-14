@@ -1,0 +1,715 @@
+use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[test]
+fn assembly_product_name_is_preserved_until_a_collision() {
+    let mut app = GeneRs::default();
+
+    app.tabs.clear();
+
+    assert_eq!(app.available_document_name("Product"), "Product");
+
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+    sequence.name = "Product".to_owned();
+
+    app.tabs.push(Tab::sequence(Document::from_data(
+        crate::model::DocumentData::new(sequence),
+    )));
+
+    assert_eq!(app.available_document_name("Product"), "Product (copia)");
+
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+    sequence.name = "Other".to_owned();
+
+    app.tabs.push(Tab::sequence(Document::from_data(
+        crate::model::DocumentData::new(sequence),
+    )));
+
+    assert_eq!(app.available_document_name("Free"), "Free");
+    assert_eq!(app.available_document_name("Product"), "Product (copia)");
+}
+
+#[test]
+fn versioned_path_skips_existing_destinations() {
+    let directory = std::env::temp_dir().join(format!(
+        "gene-rs-version-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&directory).expect("temporary test directory");
+    let source = directory.join("session.grsx");
+    let version_two = directory.join("session-v2.grsx");
+    std::fs::write(&source, "source").expect("source session");
+    std::fs::write(&version_two, "version two").expect("versioned session");
+
+    let version_three = next_versioned_path(&source);
+
+    assert_eq!(version_three, directory.join("session-v3.grsx"));
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+fn temp_dir(label: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "gene-rs-{label}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&directory).expect("temporary test directory");
+    directory
+}
+
+fn test_document(name: &str) -> Document {
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+    sequence.name = name.to_owned();
+    sequence.residues = "ATGCGTAC".to_owned();
+    Document::new(sequence)
+}
+
+#[test]
+fn native_session_save_writes_grsx_and_clears_dirty_state() {
+    let directory = temp_dir("native-save");
+    let path = directory.join("working.grsx");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.active = 0;
+
+    assert!(app.has_unsaved());
+
+    app.write_session(path.clone())
+        .expect("native session save");
+
+    assert!(path.exists());
+    assert!(!app.has_unsaved());
+
+    let loaded = session::load_session(&path).expect("reload saved session");
+    assert_eq!(loaded.documents.len(), 1);
+    assert_eq!(loaded.documents[0].data.sequence.name, "Working");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn opening_a_session_does_not_discard_dirty_documents() {
+    let directory = temp_dir("open-session");
+    let path = directory.join("incoming.grsx");
+
+    let mut source = GeneRs::default();
+    source.tabs.clear();
+    source.tabs.push(Tab::sequence(test_document("Incoming")));
+    source.active = 0;
+    source
+        .write_session(path.clone())
+        .expect("incoming session fixture");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.active = 0;
+
+    assert!(app.has_unsaved());
+
+    app.open_session(path.clone());
+
+    assert_eq!(app.tabs.len(), 1);
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("the working document must remain open");
+    };
+    assert_eq!(document.data.sequence.name, "Working");
+    assert_eq!(app.pending_open_session.as_deref(), Some(path.as_path()));
+
+    app.pending_open_session = None;
+    app.open_session_now(path.clone());
+
+    assert_eq!(app.tabs.len(), 1);
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("the incoming session must be loaded");
+    };
+    assert_eq!(document.data.sequence.name, "Incoming");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
+    let directory = temp_dir("open-session-save");
+    let working = directory.join("working.grsx");
+    let incoming = directory.join("incoming.grsx");
+
+    let mut source = GeneRs::default();
+    source.tabs.clear();
+    source.tabs.push(Tab::sequence(test_document("Incoming")));
+    source.active = 0;
+    source
+        .write_session(incoming.clone())
+        .expect("incoming session fixture");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    let mut document = test_document("Working");
+    document.storage.save_path = Some(working.clone());
+    app.tabs.push(Tab::sequence(document));
+    app.active = 0;
+
+    app.open_session(incoming.clone());
+    app.resolve_pending_open_session(Choice::SaveSession);
+
+    assert!(working.exists());
+    assert_eq!(app.tabs.len(), 1);
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("the incoming session must be loaded");
+    };
+    assert_eq!(document.data.sequence.name, "Incoming");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn opening_session_discard_choice_loads_incoming_without_saving() {
+    let directory = temp_dir("open-session-discard");
+    let working = directory.join("working.grsx");
+    let incoming = directory.join("incoming.grsx");
+
+    let mut source = GeneRs::default();
+    source.tabs.clear();
+    source.tabs.push(Tab::sequence(test_document("Incoming")));
+    source.active = 0;
+    source
+        .write_session(incoming.clone())
+        .expect("incoming session fixture");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    let mut document = test_document("Working");
+    document.storage.save_path = Some(working.clone());
+    app.tabs.push(Tab::sequence(document));
+    app.active = 0;
+
+    app.open_session(incoming.clone());
+    app.resolve_pending_open_session(Choice::Discard);
+
+    assert!(!working.exists());
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("the incoming session must be loaded");
+    };
+    assert_eq!(document.data.sequence.name, "Incoming");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn opening_session_cancel_choice_keeps_working_document() {
+    let directory = temp_dir("open-session-cancel");
+    let incoming = directory.join("incoming.grsx");
+
+    let mut source = GeneRs::default();
+    source.tabs.clear();
+    source.tabs.push(Tab::sequence(test_document("Incoming")));
+    source.active = 0;
+    source
+        .write_session(incoming.clone())
+        .expect("incoming session fixture");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.active = 0;
+
+    app.open_session(incoming);
+    assert!(app.pending_open_session.is_some());
+
+    app.resolve_pending_open_session(Choice::Cancel);
+
+    assert!(app.pending_open_session.is_none());
+    assert!(app.has_unsaved());
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("the working document must remain open");
+    };
+    assert_eq!(document.data.sequence.name, "Working");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn save_all_writes_every_dirty_document_to_the_session() {
+    let directory = temp_dir("save-all");
+    let path = directory.join("session.grsx");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+
+    let mut first = test_document("First");
+    first.storage.save_path = Some(path.clone());
+    app.tabs.push(Tab::sequence(first));
+
+    let mut second = test_document("Second");
+    second.storage.save_path = Some(path.clone());
+    app.tabs.push(Tab::sequence(second));
+
+    app.active = 1;
+    assert!(app.has_unsaved());
+
+    app.save_all();
+
+    assert!(path.exists());
+    assert!(!app.has_unsaved());
+
+    let loaded = session::load_session(&path).expect("reload saved session");
+    assert_eq!(loaded.documents.len(), 2);
+    assert_eq!(loaded.active_document, Some(1));
+    assert_eq!(loaded.documents[0].data.sequence.name, "First");
+    assert_eq!(loaded.documents[1].data.sequence.name, "Second");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn autosave_failure_is_reported_without_setting_an_error() {
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.active = 0;
+
+    // Un guardado sin documentos falla de inmediato en el worker.
+    let active_index = app.active_session_index();
+    app.background_job = Some(BackgroundJob::start(JobRequest::Autosave(
+        AutosaveJobData {
+            path: PathBuf::from("unused-autosave.grsx"),
+            documents: Vec::new(),
+            active_index,
+        },
+    )));
+
+    let ctx = egui::Context::default();
+    for _ in 0..100 {
+        app.autosave_if_needed(&ctx);
+        if app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("No se pudo autoguardar"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("No se pudo autoguardar"))
+    );
+    assert!(app.error.is_none());
+}
+
+#[test]
+fn autosave_build_keeps_progress_while_documents_are_edited() {
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+
+    let mut first = test_document("First");
+    first.data.sequence.residues = "AAAA".to_owned();
+    app.tabs.push(Tab::sequence(first));
+
+    let mut second = test_document("Second");
+    second.data.sequence.residues = "CCCC".to_owned();
+    app.tabs.push(Tab::sequence(second));
+
+    app.active = 0;
+
+    let docs = app.session_documents();
+    let mut build = AutosaveBuild::new(PathBuf::from("autosave.grsx"), &docs, Some(0));
+
+    assert!(build.capture_next(&docs));
+    drop(docs);
+
+    // El primer documento cambia después de haber sido capturado y el
+    // segundo cambia antes de serlo. Ninguno de los dos debe reiniciar
+    // el build ni descartar el snapshot ya obtenido.
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("first sequence document");
+    };
+    document.data.sequence.residues = "GGGG".to_owned();
+    document.history.version = document.history.version.wrapping_add(1);
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
+        panic!("second sequence document");
+    };
+    document.data.sequence.residues = "TTTT".to_owned();
+    document.history.version = document.history.version.wrapping_add(1);
+
+    let docs = app.session_documents();
+
+    assert!(build.matches_session(&docs));
+    assert!(!build.is_complete());
+    assert!(build.capture_next(&docs));
+    assert!(build.is_complete());
+
+    assert_eq!(build.snapshots.len(), 2);
+    assert_eq!(build.snapshots[0].data.sequence.residues, "AAAA");
+    assert_eq!(build.snapshots[1].data.sequence.residues, "TTTT");
+}
+
+#[test]
+fn sequence_info_cache_stays_put_until_a_document_changes() {
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+
+    let mut document = test_document("Cached");
+    document.data.sequence.residues = "ATGC".repeat(1024);
+    app.tabs.push(Tab::sequence(document));
+    app.active = 0;
+
+    app.refresh_sequence_doc_infos();
+    let first = Arc::clone(&app.sequence_doc_infos);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1, "Cached");
+
+    app.refresh_sequence_doc_infos();
+    assert!(Arc::ptr_eq(&first, &app.sequence_doc_infos));
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("sequence document");
+    };
+    document.data.sequence.name = "Renamed".to_owned();
+    document.history.version = document.history.version.wrapping_add(1);
+
+    app.refresh_sequence_doc_infos();
+    assert!(!Arc::ptr_eq(&first, &app.sequence_doc_infos));
+    assert_eq!(app.sequence_doc_infos[0].1, "Renamed");
+}
+
+#[test]
+fn native_save_uses_existing_grsx_path_without_exporting() {
+    let directory = temp_dir("native-existing-path");
+    let path = directory.join("working.grsx");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    let mut document = test_document("Working");
+    document.storage.save_path = Some(path.clone());
+    app.tabs.push(Tab::sequence(document));
+    app.active = 0;
+
+    app.save_native_active(false);
+
+    assert!(path.exists());
+    assert!(!app.has_unsaved());
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("saved document");
+    };
+    assert!(document.storage.export_path.is_none());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn failed_session_save_keeps_documents_dirty_and_leaves_no_partial_file() {
+    let directory = temp_dir("failed-save");
+    let path = directory.join("existing.grsx");
+    std::fs::create_dir(&path).expect("destination directory");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.active = 0;
+
+    let result = app.write_session(path.clone());
+
+    assert!(result.is_err());
+    assert!(path.is_dir());
+    assert!(app.has_unsaved());
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("working document must remain open");
+    };
+    assert!(document.storage.save_path.is_none());
+
+    let prefix = format!(".{}.", path.file_name().unwrap().to_string_lossy());
+    let leftovers: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .collect();
+    assert!(leftovers.is_empty(), "no debe quedar un archivo parcial");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn export_writes_sequence_without_clearing_dirty_state() {
+    let directory = temp_dir("export-not-save");
+    let path = directory.join("working.fa");
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.active = 0;
+
+    let outcome = app.perform_export(path.clone());
+
+    assert!(matches!(outcome, ExportOutcome::Exported));
+    assert!(path.exists());
+    assert!(app.has_unsaved());
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("exported document");
+    };
+    assert!(document.storage.save_path.is_none());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn imported_sequence_opens_as_a_document() {
+    let directory = temp_dir("import-sequence");
+    let path = directory.join("incoming.fa");
+    std::fs::write(&path, ">Imported\nACGT\n").unwrap();
+
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.open_sequence(path);
+
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("imported sequence must open in a document");
+    };
+    assert_eq!(document.data.sequence.name, "Imported");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn sequence_info_cache_keeps_unchanged_documents_untouched() {
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+
+    let mut first = test_document("First");
+    first.data.sequence.residues = "AAAA".to_owned();
+    app.tabs.push(Tab::sequence(first));
+
+    let mut second = test_document("Second");
+    second.data.sequence.residues = "CCCC".to_owned();
+    app.tabs.push(Tab::sequence(second));
+
+    app.active = 0;
+    app.refresh_sequence_doc_infos();
+    let untouched = app.sequence_doc_infos[1].2.as_ptr();
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("first document");
+    };
+    document.data.sequence.residues = "GGGG".to_owned();
+    document.history.version = document.history.version.wrapping_add(1);
+
+    app.refresh_sequence_doc_infos();
+
+    assert_eq!(app.sequence_doc_infos[0].2, "GGGG");
+    assert_eq!(app.sequence_doc_infos[1].2, "CCCC");
+    assert_eq!(app.sequence_doc_infos[1].2.as_ptr(), untouched);
+}
+
+fn cached_feature_alignment_fixture() -> (GeneRs, Feature, u64) {
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("Cached")));
+    app.active = 0;
+    app.refresh_sequence_doc_infos();
+
+    let feature = Feature {
+        name: "cached".to_owned(),
+        kind: "misc_feature".to_owned(),
+        strand: crate::model::Strand::Forward,
+        ranges: crate::model::single_range(0..4),
+        qualifiers: Vec::new(),
+    };
+
+    let (revision, docs_revision) = {
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("cached document");
+        };
+        (document.history.version, app.docs_revision_hash())
+    };
+
+    app.feature_alignment_cache.push(CachedFeatureAlignments {
+        doc_tab: 0,
+        revision,
+        docs_revision,
+        feature: feature.clone(),
+        alignments: FeatureAlignments::default(),
+    });
+
+    (app, feature, docs_revision)
+}
+
+#[test]
+fn feature_alignment_cache_reuses_results_without_starting_a_job() {
+    let (mut app, feature, _) = cached_feature_alignment_fixture();
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("cached document");
+    };
+    document.view.feature_ui.open_properties(&feature);
+    document
+        .view
+        .feature_ui
+        .request_alignments_for_test(&feature);
+
+    app.start_pending_feature_alignments(0);
+
+    assert!(app.background_job.is_none());
+
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("cached document");
+    };
+    assert!(document.view.feature_ui.has_alignments_for_test());
+}
+
+#[test]
+fn feature_alignment_cache_invalidates_after_document_edit() {
+    let (mut app, feature, docs_before) = cached_feature_alignment_fixture();
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("cached document");
+    };
+    document.data.sequence.residues.push('A');
+    document.history.version = document.history.version.wrapping_add(1);
+    document.view.feature_ui.open_properties(&feature);
+    document
+        .view
+        .feature_ui
+        .request_alignments_for_test(&feature);
+
+    app.refresh_sequence_doc_infos();
+    assert_ne!(docs_before, app.docs_revision_hash());
+
+    app.start_pending_feature_alignments(0);
+
+    assert!(app.background_job.is_some());
+
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("cached document");
+    };
+    assert!(!document.view.feature_ui.has_alignments_for_test());
+}
+
+#[test]
+fn feature_alignment_cache_key_tracks_document_revisions() {
+    let mut app = GeneRs::default();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(test_document("First")));
+    app.tabs.push(Tab::sequence(test_document("Second")));
+    app.active = 0;
+    app.refresh_sequence_doc_infos();
+
+    let before = app.docs_revision_hash();
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
+        panic!("second document");
+    };
+    document.data.sequence.residues.push('A');
+    document.history.version = document.history.version.wrapping_add(1);
+    app.refresh_sequence_doc_infos();
+
+    assert_ne!(before, app.docs_revision_hash());
+}
+
+#[test]
+fn project_files_are_sorted_and_hide_dotfiles() {
+    let directory = temp_dir("project-files");
+    std::fs::write(directory.join("zeta.fa"), ">z").unwrap();
+    std::fs::write(directory.join("Alpha.fa"), ">a").unwrap();
+    std::fs::write(directory.join(".hidden.fa"), ">h").unwrap();
+    std::fs::create_dir(directory.join("subfolder")).unwrap();
+
+    let files = read_project_files(&directory).expect("project files");
+    let names: Vec<String> = files.iter().map(|path| home::file_name(path)).collect();
+
+    assert_eq!(
+        names,
+        vec![
+            "subfolder".to_owned(),
+            "Alpha.fa".to_owned(),
+            "zeta.fa".to_owned()
+        ]
+    );
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn path_list_drops_entries_that_no_longer_exist() {
+    let directory = temp_dir("path-list");
+    let existing = directory.join("exists.grsx");
+    let missing = directory.join("missing.grsx");
+    std::fs::write(&existing, "x").unwrap();
+    let text = format!("{}\n{}\n", existing.display(), missing.display());
+
+    let paths = parse_path_list(&text);
+    assert_eq!(paths, vec![existing]);
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn missing_project_folder_is_reported() {
+    let directory = temp_dir("missing-project");
+    std::fs::remove_dir_all(&directory).expect("remove temporary directory");
+
+    assert!(read_project_files(&directory).is_err());
+}
+
+#[test]
+#[ignore = "benchmark manual"]
+fn benchmark_sequence_info_cache_1mb_and_10mb() {
+    for size in [1_000_000_usize, 10_000_000] {
+        let mut app = GeneRs::default();
+        app.tabs.clear();
+
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.name = format!("Benchmark {size}");
+        sequence.residues = "ACGT".repeat(size / 4);
+        app.tabs.push(Tab::sequence(Document::new(sequence)));
+        app.active = 0;
+
+        let first_started = Instant::now();
+        app.refresh_sequence_doc_infos();
+        let first = first_started.elapsed();
+
+        let idle_started = Instant::now();
+        for _ in 0..100 {
+            app.refresh_sequence_doc_infos();
+        }
+        let idle = idle_started.elapsed() / 100;
+
+        println!(
+            "cache {size} residuos: primera reconstrucción {first:?}, refresco sin cambios {idle:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "benchmark manual"]
+fn benchmark_project_folder_5000_files() {
+    let directory = temp_dir("bench-5000");
+    for index in 0..5_000 {
+        std::fs::write(
+            directory.join(format!("sequence-{index:05}.fa")),
+            ">x\nACGT\n",
+        )
+        .unwrap();
+    }
+
+    let started = Instant::now();
+    let files = read_project_files(&directory).expect("project files");
+    let elapsed = started.elapsed();
+
+    assert_eq!(files.len(), 5_000);
+    println!("lectura y orden de 5000 archivos: {elapsed:?}");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}

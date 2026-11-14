@@ -22,7 +22,7 @@ use crate::model::provenance::{
 use crate::model::{DocumentData, Sequence};
 use crate::ui::assembly_product::product_document;
 
-const DEFAULT_NAME: &str = "Overlap assembly";
+const DEFAULT_NAME: &str = "Ensamblaje por solapamiento";
 
 const DEFAULT_DESIGNED_OVERLAP: usize = 20;
 
@@ -474,7 +474,7 @@ pub(crate) fn show(
                     .show(ui, |ui| {
                     ui.add_space(spacing::SP_SM);
 
-                    section_header(ui, "Overlap extension PCR");
+                    section_header(ui, "PCR por extensión de solapamiento");
                     ui.add_space(spacing::SP_XS);
 
                     ui.label(RichText::new(
@@ -699,7 +699,12 @@ pub(crate) fn show(
                                 .spacing([spacing::SP_MD, spacing::SP_SM])
                                 .show(ui, |ui| {
                                     for title in ["Unión", "Tipo", "Solapamiento", "En el producto"] {
-                                        ui.label(RichText::new(title).strong().size(12.0).color(palette(ui).fg));
+                                        ui.label(
+                                            RichText::new(title)
+                                                .family(crate::ui::fonts::bold())
+                                                .size(12.0)
+                                                .color(palette(ui).fg),
+                                        );
                                     }
 
                                     ui.end_row();
@@ -784,7 +789,7 @@ pub(crate) fn show(
                         external_primer_selector(
                             ui,
                             "assembly_external_forward",
-                            "Forward:",
+                            "Directo:",
                             candidates,
                             &mut forward_choice,
                         );
@@ -792,7 +797,7 @@ pub(crate) fn show(
                         external_primer_selector(
                             ui,
                             "assembly_external_reverse",
-                            "Reverse:",
+                            "Inverso:",
                             candidates,
                             &mut reverse_choice,
                         );
@@ -801,7 +806,7 @@ pub(crate) fn show(
                         state.reverse_external = reverse_choice;
 
                         for (label, choice) in
-                            [("Forward", forward_choice), ("Reverse", reverse_choice)]
+                            [("Directo", forward_choice), ("Inverso", reverse_choice)]
                         {
                             let Some(primer) =
                                 choice.and_then(|choice| resolve_primer(candidates, choice))
@@ -885,7 +890,12 @@ pub(crate) fn show(
                         .spacing([spacing::SP_MD, spacing::SP_SM])
                         .show(ui, |ui| {
                             for title in ["Unión", "Primer", "Secuencia", "Tm / GC", ""] {
-                                ui.label(RichText::new(title).strong().size(12.0).color(palette(ui).fg));
+                                ui.label(
+                                            RichText::new(title)
+                                                .family(crate::ui::fonts::bold())
+                                                .size(12.0)
+                                                .color(palette(ui).fg),
+                                        );
                             }
 
                             ui.end_row();

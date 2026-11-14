@@ -46,7 +46,7 @@ pub(crate) fn enzymes_page(
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut view.enzyme_query)
-                .hint_text("Search enzyme or site…")
+                .hint_text("Buscar enzima o sitio…")
                 .desired_width(220.0),
         );
 
@@ -54,7 +54,7 @@ pub(crate) fn enzymes_page(
             view.enzyme_query.clear();
         }
 
-        ui.checkbox(&mut view.show_all_enzymes, "Include non-cutters");
+        ui.checkbox(&mut view.show_all_enzymes, "Incluir enzimas sin corte");
     });
 
     let query = view.enzyme_query.trim().to_uppercase();
@@ -85,8 +85,15 @@ pub(crate) fn enzymes_page(
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 egui::Grid::new("enz_grid").striped(true).show(ui, |ui| {
-                    for title in ["Digest", "Enzyme", "Site", "Ends", "Cuts", "Positions"] {
-                        ui.strong(title);
+                    for title in [
+                        "Digesto",
+                        "Enzima",
+                        "Sitio",
+                        "Extremos",
+                        "Cortes",
+                        "Posiciones",
+                    ] {
+                        ui.label(egui::RichText::new(title).family(crate::ui::fonts::bold()));
                     }
 
                     ui.end_row();
@@ -206,7 +213,7 @@ pub(crate) fn digest_page(
             }
         }
 
-        if ui.small_button("Clear").clicked() {
+        if ui.small_button("Limpiar").clicked() {
             clear = true;
         }
     });
@@ -226,7 +233,7 @@ pub(crate) fn digest_page(
     let message: Option<String> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_msg")));
 
     ui.horizontal_wrapped(|ui| {
-        ui.label("Ladder:");
+        ui.label("Marcador:");
 
         egui::ComboBox::from_id_salt("ladder_combo")
             .selected_text(view.ladder.label())
@@ -236,7 +243,7 @@ pub(crate) fn digest_page(
                 }
             });
 
-        ui.label("Agarose:");
+        ui.label("Agarosa:");
 
         egui::ComboBox::from_id_salt("agarose_combo")
             .selected_text(view.agarose.label())
@@ -246,9 +253,9 @@ pub(crate) fn digest_page(
                 }
             });
 
-        ui.checkbox(&mut view.show_uncut, "Uncut");
+        ui.checkbox(&mut view.show_uncut, "Sin digerir");
 
-        if ui.button("Save PNG…").clicked() {
+        if ui.button("Guardar PNG…").clicked() {
             let rect: Option<Rect> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
 
             if let Some(rect) = rect
@@ -280,7 +287,7 @@ pub(crate) fn digest_page(
                     let region = rect.intersect(screen);
 
                     let message = if region.width() < 1.0 || region.height() < 1.0 {
-                        "The gel is outside the window".to_owned()
+                        "El gel queda fuera de la ventana".to_owned()
                     } else {
                         let image = shot.region(&region, Some(pixels_per_point));
 
@@ -295,7 +302,7 @@ pub(crate) fn digest_page(
                                 format!("Saved {}", path.display(),)
                             }
                             Err(error) => {
-                                format!("Could not save: {error}",)
+                                format!("No se pudo guardar: {error}",)
                             }
                         }
                     };
@@ -327,7 +334,7 @@ pub(crate) fn digest_page(
     let mut lanes = build_lanes(sequence, &selected, &derived.digest.sites);
 
     if view.show_uncut {
-        let mut lane = make_lane("Uncut".to_owned(), n, circular, Vec::new());
+        let mut lane = make_lane("Sin digerir".to_owned(), n, circular, Vec::new());
         lane.kind = LaneKind::Uncut;
         lanes.insert(0, lane);
     }
@@ -350,7 +357,7 @@ pub(crate) fn digest_page(
 
     ui.add_space(4.0);
 
-    ui.label("Fragment sizes (bp), de mayor a menor · clic para seleccionar");
+    ui.label("Tamaños de fragmentos (pb), de mayor a menor · clic para seleccionar");
 
     egui::ScrollArea::vertical()
         .id_salt("digest_page_scroll")
@@ -365,10 +372,13 @@ pub(crate) fn digest_page(
                         let rows = lanes.iter().map(|lane| lane.frags.len()).max().unwrap_or(0);
 
                         egui::Grid::new("frag_grid").striped(true).show(ui, |ui| {
-                            ui.strong("#");
+                            ui.label(egui::RichText::new("#").family(crate::ui::fonts::bold()));
 
                             for lane in &lanes {
-                                ui.strong(&lane.label);
+                                ui.label(
+                                    egui::RichText::new(&lane.label)
+                                        .family(crate::ui::fonts::bold()),
+                                );
                             }
 
                             ui.end_row();
@@ -376,9 +386,9 @@ pub(crate) fn digest_page(
 
                             for lane in &lanes {
                                 let note = match lane.kind {
-                                    LaneKind::Uncut => "uncut".to_owned(),
+                                    LaneKind::Uncut => "sin digerir".to_owned(),
                                     LaneKind::Pcr => "PCR".to_owned(),
-                                    LaneKind::Digest => format!("{} cuts", lane.cuts,),
+                                    LaneKind::Digest => format!("{} cortes", lane.cuts,),
                                 };
 
                                 ui.weak(note);
@@ -546,7 +556,7 @@ fn gel(
     painter.text(
         Pos2::new(lane_x(0) + lane_width / 2.0, rect.bottom() - 10.0),
         Align2::CENTER_CENTER,
-        "Ladder",
+        "Marcador",
         small.clone(),
         dim,
     );
@@ -736,7 +746,7 @@ mod tests {
         );
 
         assert!(
-            text.contains("Fragment sizes"),
+            text.contains("Tamaños de fragmentos"),
             "the digest table and gel did not render; text: {text:?}",
         );
 

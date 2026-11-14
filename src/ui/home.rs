@@ -82,6 +82,14 @@ fn toolbar_button(
             egui::Stroke::new(1.0, p.border),
             StrokeKind::Outside,
         );
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                4.0,
+                egui::Stroke::new(2.0, p.link),
+                StrokeKind::Inside,
+            );
+        }
 
         let color = if response.hovered() { p.fg } else { p.fg_muted };
 
@@ -118,19 +126,22 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
             centered_column(ui, 400.0, |ui| {
                 ui.add_space(spacing::SP_XL);
                 ui.label(
-                    RichText::new("No folder opened")
+                    RichText::new("Sin carpeta abierta")
                         .size(20.0)
-                        .strong()
+                        .family(crate::ui::fonts::bold())
                         .color(p.fg),
                 );
                 ui.add_space(spacing::SP_SM);
-                help_text(ui, "Project files and subfolders will be shown here");
+                help_text(
+                    ui,
+                    "Aquí aparecerán los archivos y subcarpetas del proyecto.",
+                );
                 ui.add_space(spacing::SP_LG);
-                if primary_action(ui, "Open Folder…") {
+                if primary_action(ui, "Abrir carpeta…") {
                     *action = HomeAction::OpenFolder;
                 }
                 ui.add_space(spacing::SP_SM);
-                if ui.link("Open File…").clicked() {
+                if ui.link("Abrir archivo…").clicked() {
                     *action = HomeAction::OpenFile;
                 }
                 ui.add_space(spacing::SP_XL);
@@ -150,16 +161,27 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &Path, action: &mut Home
     // Título + menú
     ui.add_space(spacing::SP_XS);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(file_name(folder)).size(18.0).color(p.accent));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new("⟳").frame(false))
-                .on_hover_text("Refresh project files")
+        ui.add(
+            egui::Label::new(RichText::new(file_name(folder)).size(18.0).color(p.link)).truncate(),
+        );
+    });
+
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("Actualizar")
+            .on_hover_text("Actualizar archivos del proyecto")
+            .clicked()
+        {
+            *action = HomeAction::RefreshProjectFiles;
+        }
+        if let Some(parent) = folder.parent()
+            && ui
+                .small_button("Subir")
+                .on_hover_text("Carpeta superior")
                 .clicked()
-            {
-                *action = HomeAction::RefreshProjectFiles;
-            }
-        });
+        {
+            *action = HomeAction::OpenRecentProject(parent.to_path_buf());
+        }
     });
     ui.add_space(spacing::SP_SM);
 
@@ -173,15 +195,12 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &Path, action: &mut Home
             spacing::SP_XS as i8,
         ))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("🔍").color(p.fg_muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut search)
-                        .hint_text("Search and filter files")
-                        .frame(egui::Frame::NONE)
-                        .desired_width(f32::INFINITY),
-                );
-            });
+            ui.add(
+                egui::TextEdit::singleline(&mut search)
+                    .hint_text("Buscar y filtrar archivos")
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY),
+            );
         });
     ui.add_space(spacing::SP_SM);
 
@@ -203,16 +222,16 @@ fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &Path, action: &mut Home
                 continue;
             }
             let selected = active_path.as_ref() == Some(path);
+            let is_dir = path.is_dir();
 
-            let resp = crate::ui::layout::list_row(
-                ui,
-                Some(egui::WidgetText::from("🧬")),
-                &name,
-                None,
-                selected,
-            );
+            let resp =
+                crate::ui::layout::list_row(ui, None, &name, is_dir.then_some("Carpeta"), selected);
             if resp.clicked() {
-                *action = HomeAction::OpenRecentFile(path.clone());
+                *action = if is_dir {
+                    HomeAction::OpenRecentProject(path.clone())
+                } else {
+                    HomeAction::OpenRecentFile(path.clone())
+                };
             }
         }
     });
@@ -227,21 +246,20 @@ pub fn toolbar_contents(ui: &mut egui::Ui, action: &mut HomeAction) {
     ui.horizontal(|ui| {
         ui.add_space(spacing::SP_SM);
         ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-        if toolbar_button(ui, icons::new(), "New").clicked() {
+        if toolbar_button(ui, icons::new(), "Nueva").clicked() {
             *action = HomeAction::NewSequence;
         }
-        if toolbar_button(ui, icons::open(), "Open").clicked() {
+        if toolbar_button(ui, icons::open(), "Abrir").clicked() {
             *action = HomeAction::OpenFile;
         }
-        if toolbar_button(ui, icons::import(), "Session").clicked() {
+        if toolbar_button(ui, icons::import(), "Sesión").clicked() {
             *action = HomeAction::OpenSession;
         }
     });
     ui.add_space(spacing::SP_SM);
 }
 
-/// Backward-compatible wrapper that creates its own Panel::top.
-/// Deprecated: use toolbar_contents inside a root panel instead.
+/// Panel raíz de la toolbar; debe llamarse antes del CentralPanel.
 pub fn toolbar(ui: &mut egui::Ui, action: &mut HomeAction) {
     egui::Panel::top("toolbar")
         .frame(egui::Frame::NONE)
@@ -254,23 +272,27 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         centered_column(ui, 600.0, |ui| {
             ui.add_space(spacing::SP_2XL);
-            ui.label(RichText::new("gene-rs").size(40.0).strong());
+            ui.label(
+                RichText::new("gene-rs")
+                    .size(40.0)
+                    .family(crate::ui::fonts::bold()),
+            );
             ui.add_space(spacing::SP_XS);
             ui.label(
-                RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                RichText::new(format!("Versión {}", env!("CARGO_PKG_VERSION")))
                     .size(14.0)
                     .color(palette(ui).fg_muted),
             );
             ui.add_space(spacing::SP_2XL);
 
             // Recent projects
-            section_header(ui, "Recent projects");
+            section_header(ui, "Proyectos recientes");
             ui.add_space(spacing::SP_XS);
             if app.recent_projects.is_empty() {
                 empty_state(
                     ui,
-                    "No recent projects",
-                    Some("Open Folder…"),
+                    "Sin proyectos recientes",
+                    Some("Abrir carpeta…"),
                     Some(|_ui: &mut egui::Ui| {
                         *action = HomeAction::OpenFolder;
                     }),
@@ -279,13 +301,11 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
                 for p in &app.recent_projects {
                     if ui
                         .add(
-                            egui::Button::new(
-                                RichText::new(format!("📁 {}", file_name(p))).size(14.0),
-                            )
-                            .fill(palette(ui).surface)
-                            .stroke(egui::Stroke::new(1.0, palette(ui).border))
-                            .corner_radius(4)
-                            .sense(egui::Sense::click()),
+                            egui::Button::new(RichText::new(file_name(p)).size(14.0))
+                                .fill(palette(ui).surface)
+                                .stroke(egui::Stroke::new(1.0, palette(ui).border))
+                                .corner_radius(4)
+                                .sense(egui::Sense::click()),
                         )
                         .on_hover_text(p.display().to_string())
                         .clicked()
@@ -297,13 +317,13 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
             }
 
             ui.add_space(spacing::SP_LG);
-            section_header(ui, "Recent files");
+            section_header(ui, "Archivos recientes");
             ui.add_space(spacing::SP_XS);
             if app.recent_files.is_empty() {
                 empty_state(
                     ui,
-                    "No recent files",
-                    Some("Open File…"),
+                    "Sin archivos recientes",
+                    Some("Abrir archivo…"),
                     Some(|_ui: &mut egui::Ui| {
                         *action = HomeAction::OpenFile;
                     }),
@@ -328,10 +348,15 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
             }
 
             ui.add_space(spacing::SP_LG);
-            section_header(ui, "Recent Sessions");
+            section_header(ui, "Sesiones recientes");
             ui.add_space(spacing::SP_XS);
             if app.recent_sessions.is_empty() {
-                empty_state(ui, "No recent sessions", None, None::<fn(&mut egui::Ui)>);
+                empty_state(
+                    ui,
+                    "Sin sesiones recientes",
+                    None,
+                    None::<fn(&mut egui::Ui)>,
+                );
             } else {
                 for path in &app.recent_sessions {
                     ui.horizontal(|ui| {
@@ -347,7 +372,7 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
                         ui.add_space(spacing::SP_SM);
                         if ui
                             .small_button("×")
-                            .on_hover_text("Remove from Recent Sessions")
+                            .on_hover_text("Quitar de sesiones recientes")
                             .clicked()
                         {
                             *action = HomeAction::RemoveRecentSession(path.clone());
@@ -358,10 +383,10 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
             }
 
             ui.add_space(spacing::SP_XL);
-            egui::CollapsingHeader::new("What's New").show(ui, |ui| {
+            egui::CollapsingHeader::new("Novedades").show(ui, |ui| {
                 ui.label("Primera versión de gene-rs.");
             });
-            egui::CollapsingHeader::new("Get Started with gene-rs")
+            egui::CollapsingHeader::new("Primeros pasos con gene-rs")
                 .default_open(true)
                 .show(ui, |ui| {
                     ui.label("Abre una carpeta de proyecto o crea una secuencia nueva.");

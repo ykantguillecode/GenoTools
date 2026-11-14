@@ -77,24 +77,24 @@ pub fn feature_tip(f: &Feature) -> String {
         .join(", ");
     let mut s = format!("{} ({})\n{} = {} bp", f.name, f.strand.symbol(), ranges, bp);
     if let Some(fr) = f.qualifier("frame") {
-        s.push_str(&format!(" · frame {fr}"));
+        s.push_str(&format!(" · marco {fr}"));
     }
     if let Some(p) = translation_of(f) {
         s.push_str(&format!(
-            "\n{} amino acids = {:.1} kDa",
+            "\n{} aminoácidos = {:.1} kDa",
             p.len(),
             protein_kda(p)
         ));
     }
     for (key, label) in [
-        ("start_signal", "Start"),
-        ("chance_e", "Chance E"),
-        ("orf_verdict", "Verdict"),
+        ("start_signal", "Inicio"),
+        ("chance_e", "E esperado"),
+        ("orf_verdict", "Veredicto"),
     ] {
         if let Some(v) = f.qualifier(key) {
             s.push_str(&format!("\n{label}: {v}"));
         }
     }
-    s.push_str("\nClick to select the whole feature");
+    s.push_str("\nHaz clic para seleccionar toda la feature");
     s
 }

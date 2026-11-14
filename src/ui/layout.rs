@@ -38,18 +38,6 @@ pub fn form_grid(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// Flat card frame — single Frame, no nesting.
-/// Use for grouping related controls with a subtle background.
-pub fn card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    let p = crate::ui::theme::palette(ui);
-    egui::Frame::new()
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(4)
-        .inner_margin(spacing::SP_MD)
-        .show(ui, add_contents);
-}
-
 /// Action bar: primary action first (for RTL), then secondary actions.
 /// Returns (primary_clicked, secondary_clicked_indices).
 pub fn action_bar(ui: &mut Ui, primary: &str, secondary: &[&str]) -> (bool, Vec<bool>) {
@@ -98,18 +86,6 @@ pub fn primary_action(ui: &mut Ui, label: &str) -> bool {
     .clicked()
 }
 
-/// Secondary action button (flat, bordered).
-pub fn secondary_action(ui: &mut Ui, label: &str) -> bool {
-    let p = crate::ui::theme::palette(ui);
-    ui.add(
-        egui::Button::new(RichText::new(label).color(p.fg))
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(4),
-    )
-    .clicked()
-}
-
 /// Text/subtle action button.
 pub fn text_action(ui: &mut Ui, label: &str) -> bool {
     let p = crate::ui::theme::palette(ui);
@@ -146,6 +122,14 @@ pub fn list_row(
         ui.painter().rect_filled(rect, 4.0, p.selection);
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, 4.0, p.surface_hover);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            4.0,
+            egui::Stroke::new(2.0, p.link),
+            egui::StrokeKind::Inside,
+        );
     }
 
     let mut x = rect.left() + spacing::SP_SM;
@@ -218,19 +202,17 @@ pub fn empty_state(
         ui.label(RichText::new(message).size(14.0).color(p.fg_muted));
         if let (Some(label), Some(action)) = (action_label, on_action) {
             ui.add_space(spacing::SP_MD);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(label).color(p.on_accent))
-                            .fill(p.accent)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(4),
-                    )
-                    .clicked()
-                {
-                    action(ui);
-                }
-            });
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(label).color(p.on_accent))
+                        .fill(p.accent)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(4),
+                )
+                .clicked()
+            {
+                action(ui);
+            }
         }
         ui.add_space(spacing::SP_XL);
     });
@@ -239,13 +221,12 @@ pub fn empty_state(
 /// Section header: strong label, not heading.
 pub fn section_header(ui: &mut Ui, text: &str) {
     let p = crate::ui::theme::palette(ui);
-    ui.label(RichText::new(text).strong().size(14.0).color(p.fg));
-}
-
-/// Small/muted section header.
-pub fn section_subheader(ui: &mut Ui, text: &str) {
-    let p = crate::ui::theme::palette(ui);
-    ui.label(RichText::new(text).size(12.0).color(p.fg_muted));
+    ui.label(
+        RichText::new(text)
+            .family(crate::ui::fonts::bold())
+            .size(14.0)
+            .color(p.fg),
+    );
 }
 
 /// Divider with optional label.
@@ -274,61 +255,6 @@ pub fn divider(ui: &mut Ui, label: Option<&str>) {
         }
     });
     ui.add_space(spacing::SP_XS);
-}
-
-/// Two-column equal split.
-pub fn two_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
-    ui.columns(2, |cols| {
-        left(&mut cols[0]);
-        right(&mut cols[1]);
-    });
-}
-
-/// Three-column equal split.
-pub fn three_columns(
-    ui: &mut Ui,
-    c1: impl FnOnce(&mut Ui),
-    c2: impl FnOnce(&mut Ui),
-    c3: impl FnOnce(&mut Ui),
-) {
-    ui.columns(3, |cols| {
-        c1(&mut cols[0]);
-        c2(&mut cols[1]);
-        c3(&mut cols[2]);
-    });
-}
-
-/// Responsive panel: collapses to vertical stack below ~700px available width.
-pub fn responsive_panel(
-    ui: &mut Ui,
-    min_sidebar_width: f32,
-    sidebar: impl FnOnce(&mut Ui),
-    main: impl FnOnce(&mut Ui),
-) {
-    let available = ui.available_width();
-    if available < 700.0 {
-        // Stack vertically
-        ui.vertical(|ui| {
-            sidebar(ui);
-            ui.add_space(spacing::SP_MD);
-            main(ui);
-        });
-    } else {
-        // Side-by-side
-        ui.horizontal(|ui| {
-            let sidebar_width = available.max(min_sidebar_width).min(320.0);
-            ui.allocate_ui(Vec2::new(sidebar_width, ui.available_height()), |ui| {
-                sidebar(ui);
-            });
-            ui.add_space(spacing::SP_MD);
-            ui.allocate_ui(
-                Vec2::new(ui.available_width(), ui.available_height()),
-                |ui| {
-                    main(ui);
-                },
-            );
-        });
-    }
 }
 
 #[cfg(test)]
