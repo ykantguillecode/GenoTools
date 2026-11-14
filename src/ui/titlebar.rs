@@ -93,99 +93,104 @@ fn check_item(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> 
 fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
     let mut quit = false;
 
-    ui.menu_button("File", |ui| {
+    ui.menu_button("Archivo", |ui| {
         // Guardar actúa sobre la sesión completa, no solo sobre la
         // pestaña activa; por eso también está disponible desde Home.
         let can_save = st.sequence_docs >= 1;
 
-        if item(ui, "New Sequence", "", true) {
+        if item(ui, "Nueva secuencia", "", true) {
             *action = HomeAction::NewSequence;
         }
-        if item(ui, "Open File…", "", true) {
+        if item(ui, "Abrir archivo…", "", true) {
             *action = HomeAction::OpenFile;
         }
-        if item(ui, "Open Session…", "", true) {
+        if item(ui, "Abrir sesión…", "", true) {
             *action = HomeAction::OpenSession;
         }
-        if item(ui, "Open Folder…", "", true) {
+        if item(ui, "Abrir carpeta…", "", true) {
             *action = HomeAction::OpenFolder;
         }
         ui.separator();
-        if item(ui, "Save", "Ctrl+S", can_save) {
+        if item(ui, "Guardar", "Ctrl+S", can_save) {
             *action = HomeAction::Save;
         }
-        if item(ui, "Save As…", "Ctrl+Shift+S", can_save) {
+        if item(ui, "Guardar como…", "Ctrl+Shift+S", can_save) {
             *action = HomeAction::SaveAs;
         }
-        if item(ui, "Save All", "", can_save) {
+        if item(ui, "Guardar todo", "", can_save) {
             *action = HomeAction::SaveAll;
         }
-        if item(ui, "Export Sequence…", "", st.has_doc) {
+        if item(ui, "Exportar secuencia…", "", st.has_doc) {
             *action = HomeAction::Export;
         }
         ui.separator();
 
-        if item(ui, "Save Session", "Ctrl+Alt+S", can_save) {
+        if item(ui, "Guardar sesión", "Ctrl+Alt+S", can_save) {
             *action = HomeAction::SaveSession;
         }
 
-        if item(ui, "Save Session As…", "Ctrl+Alt+Shift+S", can_save) {
+        if item(ui, "Guardar sesión como…", "Ctrl+Alt+Shift+S", can_save) {
             *action = HomeAction::SaveSessionAs;
         }
         ui.separator();
-        if item(ui, "Close Tab", "", st.active != 0) {
+        if item(ui, "Cerrar pestaña", "", st.active != 0) {
             *action = HomeAction::CloseTab(st.active);
         }
-        if item(ui, "Quit", "", true) {
+        if item(ui, "Salir", "", true) {
             quit = true;
         }
     });
 
-    ui.menu_button("Edit", |ui| {
-        if item(ui, "Undo", "Ctrl+Z", st.can_undo) {
+    ui.menu_button("Editar", |ui| {
+        if item(ui, "Deshacer", "Ctrl+Z", st.can_undo) {
             *action = HomeAction::Undo;
         }
-        if item(ui, "Redo", "Ctrl+Y", st.can_redo) {
+        if item(ui, "Rehacer", "Ctrl+Y", st.can_redo) {
             *action = HomeAction::Redo;
         }
         ui.separator();
-        if item(ui, "Copy", "Ctrl+C", st.has_selection) {
+        if item(ui, "Copiar", "Ctrl+C", st.has_selection) {
             *action = HomeAction::Copy;
         }
-        if item(ui, "Select All", "Ctrl+A", st.has_doc) {
+        if item(ui, "Seleccionar todo", "Ctrl+A", st.has_doc) {
             *action = HomeAction::SelectAll;
         }
         ui.separator();
-        if item(ui, "Find…", "Ctrl+F", st.has_doc) {
+        if item(ui, "Buscar…", "Ctrl+F", st.has_doc) {
             *action = HomeAction::Find;
         }
         ui.separator();
-        if item(ui, "Duplicate Document", "", st.has_doc) {
+        if item(ui, "Duplicar documento", "", st.has_doc) {
             *action = HomeAction::DuplicateDocument;
         }
-        if item(ui, "Open Selection in New Tab", "", st.has_selection) {
+        if item(ui, "Abrir selección en pestaña nueva", "", st.has_selection) {
             *action = HomeAction::OpenSelection;
         }
-        if item(ui, "Create Document from Selection", "", st.has_selection) {
+        if item(
+            ui,
+            "Crear documento desde la selección",
+            "",
+            st.has_selection,
+        ) {
             *action = HomeAction::CreateFromSelection;
         }
         ui.separator();
-        if item(ui, "Create Versioned Copy", "", st.has_doc) {
+        if item(ui, "Crear copia versionada", "", st.has_doc) {
             *action = HomeAction::CreateVersionedCopy;
         }
-        if item(ui, "Generate Report…", "", st.has_doc) {
+        if item(ui, "Generar informe…", "", st.has_doc) {
             *action = HomeAction::GenerateReport;
         }
-        if item(ui, "Save Versioned Copy…", "", st.has_session_path) {
+        if item(ui, "Guardar copia versionada…", "", st.has_session_path) {
             *action = HomeAction::SaveVersionedCopy;
         }
     });
 
-    ui.menu_button("View", |ui| {
+    ui.menu_button("Ver", |ui| {
         for (tab, name) in [
-            (DocTab::Map, "Map"),
-            (DocTab::Sequence, "Sequence"),
-            (DocTab::Enzymes, "Enzymes"),
+            (DocTab::Map, "Mapa"),
+            (DocTab::Sequence, "Secuencia"),
+            (DocTab::Enzymes, "Enzimas"),
             (DocTab::Primers, "Primers"),
         ] {
             if check_item(ui, name, st.tab == Some(tab), st.has_doc) {
@@ -193,40 +198,40 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
             }
         }
         ui.separator();
-        if item(ui, "Reset Zoom", "", st.has_doc) {
+        if item(ui, "Restablecer zoom", "", st.has_doc) {
             *action = HomeAction::ResetZoom;
         }
     });
 
-    ui.menu_button("Actions", |ui| {
+    ui.menu_button("Acciones", |ui| {
         if item(ui, "PCR", "", st.has_doc) {
             *action = HomeAction::TogglePcrPanel;
         }
         if item(ui, "Gel", "", st.has_doc) {
             *action = HomeAction::ToggleGelPanel;
         }
-        if item(ui, "Overlap Extension PCR", "", st.sequence_docs >= 2) {
+        if item(ui, "PCR por solapamiento", "", st.sequence_docs >= 2) {
             *action = HomeAction::OpenAssembly;
         }
     });
 
-    ui.menu_button("Tools", |ui| {
-        if item(ui, "Align Sequences…", "", st.sequence_docs >= 1) {
+    ui.menu_button("Herramientas", |ui| {
+        if item(ui, "Alinear secuencias…", "", st.sequence_docs >= 1) {
             *action = HomeAction::OpenAlignmentDialog;
         }
         ui.separator();
-        if item(ui, "Common Features Panel", "", st.sequence_docs >= 1) {
+        if item(ui, "Panel de features comunes", "", st.sequence_docs >= 1) {
             *action = HomeAction::ToggleCommonFeaturesPanel;
         }
-        if item(ui, "Scan for Common Features", "", st.sequence_docs >= 1) {
+        if item(ui, "Buscar features comunes", "", st.sequence_docs >= 1) {
             *action = HomeAction::ScanCommonFeatures;
         }
-        if item(ui, "Feature Library…", "", st.sequence_docs >= 1) {
+        if item(ui, "Biblioteca de features…", "", st.sequence_docs >= 1) {
             *action = HomeAction::OpenFeatureLibrary;
         }
     });
 
-    ui.menu_button("Window", |ui| {
+    ui.menu_button("Ventana", |ui| {
         for (i, name) in st.tabs.iter().enumerate() {
             if check_item(ui, name, i == st.active, true) {
                 *action = HomeAction::SelectTab(i);
@@ -234,7 +239,7 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
         }
     });
 
-    ui.menu_button("Help", |ui| {
+    ui.menu_button("Ayuda", |ui| {
         ui.label(format!("gene-rs {}", env!("CARGO_PKG_VERSION")));
     });
 
@@ -255,7 +260,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let group_hovered = ui.rect_contains_pointer(group);
 
     let colors = traffic_colors(&p);
-    let labels = ["Close", "Minimize", "Maximize"];
+    let labels = ["Cerrar", "Minimizar", "Maximizar"];
     let glyphs = ["×", "–", "+"];
 
     for (i, (color, label, glyph)) in colors
@@ -274,6 +279,10 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             *color
         };
         ui.painter().circle_filled(center, radius, fill);
+        if resp.has_focus() {
+            ui.painter()
+                .circle_stroke(center, radius + 2.0, egui::Stroke::new(2.0, p.link));
+        }
 
         // Accessibility: mark as button with label
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));

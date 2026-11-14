@@ -33,6 +33,8 @@ pub(crate) fn header(
 
     ui.add_space(spacing::SP_SM);
 
+    let compact_header = ui.available_width() < 560.0;
+
     ui.horizontal(|ui| {
         ui.heading(&sequence.name);
 
@@ -43,16 +45,16 @@ pub(crate) fn header(
             sequence.kind.unit(),
         ));
 
-        if sequence.kind != SeqKind::Protein {
+        if !compact_header && sequence.kind != SeqKind::Protein {
             ui.separator();
 
-            ui.selectable_value(&mut sequence.topology, Topology::Linear, "Linear");
+            ui.selectable_value(&mut sequence.topology, Topology::Linear, "Lineal");
 
             ui.selectable_value(&mut sequence.topology, Topology::Circular, "Circular");
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let response = ui.selectable_label(view.display_open, "Display");
+            let response = ui.selectable_label(view.display_open, "Visualización");
 
             if response.clicked() {
                 view.display_open = !view.display_open;
@@ -61,6 +63,14 @@ pub(crate) fn header(
             anchor = Some(response.rect.right_bottom());
         });
     });
+
+    if compact_header && sequence.kind != SeqKind::Protein {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut sequence.topology, Topology::Linear, "Lineal");
+
+            ui.selectable_value(&mut sequence.topology, Topology::Circular, "Circular");
+        });
+    }
 
     if view.display_open
         && let Some(anchor) = anchor
@@ -71,7 +81,7 @@ pub(crate) fn header(
 
         let mut close = false;
 
-        egui::Area::new(id)
+        let popup = egui::Area::new(id)
             .order(egui::Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(anchor + vec2(0.0, 4.0))
@@ -80,7 +90,9 @@ pub(crate) fn header(
                     ui.set_min_width(230.0);
 
                     ui.horizontal(|ui| {
-                        ui.strong("Display");
+                        ui.label(
+                            egui::RichText::new("Visualización").family(crate::ui::fonts::bold()),
+                        );
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("×").clicked() {
@@ -95,7 +107,10 @@ pub(crate) fn header(
                 });
             });
 
-        if close {
+        if close
+            || ctx.input(|input| input.key_pressed(egui::Key::Escape))
+            || popup.response.clicked_elsewhere()
+        {
             view.display_open = false;
         }
     }
@@ -151,7 +166,7 @@ fn display_contents(
     if ui
         .checkbox(
             &mut view.layers.annotations,
-            format!("Annotations ({annotation_count})",),
+            format!("Anotaciones ({annotation_count})",),
         )
         .changed()
     {
@@ -166,7 +181,7 @@ fn display_contents(
 
     ui.separator();
 
-    ui.checkbox(&mut view.layers.restriction, "Restriction sites");
+    ui.checkbox(&mut view.layers.restriction, "Sitios de restricción");
 
     ui.add_enabled_ui(view.layers.restriction, |ui| {
         egui::ComboBox::from_id_salt("enz_filter")
@@ -193,7 +208,7 @@ fn display_contents(
 
     ui.add_enabled_ui(view.layers.orfs, |ui| {
         ui.horizontal(|ui| {
-            ui.label("Min. length");
+            ui.label("Longitud mín.");
 
             egui::ComboBox::from_id_salt("orf_min")
                 .selected_text(format!("≥ {} aa", view.orf_min_aa,))
@@ -213,7 +228,7 @@ fn display_contents(
                 });
         });
 
-        ui.label("Genetic code");
+        ui.label("Código genético");
 
         let code_idx = view.code_idx.min(CODES.len() - 1);
 
@@ -238,20 +253,20 @@ fn display_contents(
             });
 
         if ui
-            .checkbox(&mut view.alt_starts, "Alternative start codons")
+            .checkbox(&mut view.alt_starts, "Codones de inicio alternativos")
             .changed()
         {
             changes.analysis = true;
         }
 
         if ui
-            .checkbox(&mut view.show_truncated, "Truncated ORFs")
+            .checkbox(&mut view.show_truncated, "ORFs truncados")
             .changed()
         {
             changes.analysis = true;
         }
 
-        ui.label("Start signal");
+        ui.label("Señal de inicio");
 
         egui::ComboBox::from_id_salt("orf_organism")
             .width(190.0)
@@ -268,7 +283,7 @@ fn display_contents(
             });
 
         if ui
-            .checkbox(&mut view.layers.hide_unlikely, "Hide unlikely ORFs")
+            .checkbox(&mut view.layers.hide_unlikely, "Ocultar ORFs improbables")
             .changed()
         {
             changes.layout = true;
@@ -281,16 +296,16 @@ fn display_contents(
 
 fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState) {
     if ui
-        .checkbox(&mut view.pcr_panel_open, "PCR Panel")
-        .on_hover_text("Show/hide the PCR primer panel at the bottom")
+        .checkbox(&mut view.pcr_panel_open, "Panel de PCR")
+        .on_hover_text("Mostrar u ocultar el panel de primers de PCR en la parte inferior")
         .changed()
     {
         // Panel state changes are persisted via WorkspaceState
     }
 
     if ui
-        .checkbox(&mut view.gel_panel_open, "Gel Panel")
-        .on_hover_text("Show/hide the agarose gel panel on the right")
+        .checkbox(&mut view.gel_panel_open, "Panel de gel")
+        .on_hover_text("Mostrar u ocultar el panel de gel de agarosa a la derecha")
         .changed()
     {
         // Panel state changes are persisted via WorkspaceState

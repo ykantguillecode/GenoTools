@@ -8,28 +8,36 @@ use crate::home::HomeAction;
 /// Call this inside a root Panel::top for proper layout.
 pub fn show_contents(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     ui.add_space(spacing::SP_XS);
-    ui.horizontal(|ui| {
-        for (i, tab) in app.tabs.iter().enumerate() {
-            let resp = ui.selectable_label(i == app.active, tab.title());
-            if resp.clicked() {
-                *action = HomeAction::SelectTab(i);
-            }
-            if !matches!(tab, Tab::Home)
-                && (resp.middle_clicked() || ui.small_button("×").clicked())
-            {
-                *action = HomeAction::CloseTab(i);
-            }
-            ui.add_space(spacing::SP_SM);
-        }
-        if ui.small_button("+").on_hover_text("New sequence").clicked() {
-            *action = HomeAction::NewSequence;
-        }
-    });
+    egui::ScrollArea::horizontal()
+        .id_salt("document_tabs_scroll")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, tab) in app.tabs.iter().enumerate() {
+                    let resp = ui.selectable_label(i == app.active, tab.title());
+                    if resp.clicked() {
+                        *action = HomeAction::SelectTab(i);
+                    }
+                    if !matches!(tab, Tab::Home)
+                        && (resp.middle_clicked() || ui.small_button("×").clicked())
+                    {
+                        *action = HomeAction::CloseTab(i);
+                    }
+                    ui.add_space(spacing::SP_SM);
+                }
+                if ui
+                    .small_button("+")
+                    .on_hover_text("Nueva secuencia")
+                    .clicked()
+                {
+                    *action = HomeAction::NewSequence;
+                }
+            });
+        });
     ui.add_space(spacing::SP_XS);
 }
 
-/// Backward-compatible wrapper that creates its own Panel::top.
-/// Deprecated: use show_contents inside a root panel instead.
+/// Panel raíz de pestañas; debe llamarse antes del CentralPanel.
 pub fn show(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     egui::Panel::top("tab_bar")
         .frame(egui::Frame::NONE)

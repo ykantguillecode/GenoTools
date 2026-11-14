@@ -235,10 +235,6 @@ impl FeatureLibrary {
         &self.entries
     }
 
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
-    }
-
     pub fn types(&self) -> Vec<String> {
         let mut types: Vec<String> = self
             .entries

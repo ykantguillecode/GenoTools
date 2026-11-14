@@ -153,7 +153,7 @@ impl<'a> PrimerPreview<'a> {
             .data_mut(|data| data.get_temp::<usize>(options_id).unwrap_or(1));
 
         ui.horizontal(|ui| {
-            ui.weak("Mismatches");
+            ui.weak("Diferencias");
             ui.add(
                 egui::DragValue::new(&mut max_mismatches)
                     .range(0..=3)
@@ -514,7 +514,7 @@ impl<'a> PrimerPreview<'a> {
                     let mut tooltip = primer_tooltip(&marks[fragment.mark_index], seq.len());
 
                     if !hit.is_exact() {
-                        tooltip.push_str("\n\nMismatches:");
+                        tooltip.push_str("\n\nDiferencias:");
 
                         for mismatch in &hit.mismatches {
                             tooltip.push_str(&format!(

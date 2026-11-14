@@ -53,10 +53,6 @@ impl SubstitutionMatrix {
         full: Some(&BLOSUM62),
     };
 
-    /// Auto-detect matrix based on sequence type.
-    /// Use with caution - prefers DNA matrix.
-    pub const AUTO: Self = Self::NUC_4_4;
-
     /// Score for aligning two residues using simple match/mismatch.
     pub fn score(&self, a: u8, b: u8) -> i32 {
         if a == b {
@@ -267,6 +263,14 @@ pub struct Alignment {
 }
 
 impl Alignment {
+    /// True when conservative substitutions make similarity differ from identity.
+    ///
+    /// DNA matrices have no conservative substitutions, so both percentages are
+    /// the same and the UI must not present them as two different measures.
+    pub fn has_distinct_similarity(&self) -> bool {
+        self.similarity > self.identity + 0.05
+    }
+
     /// Length of the aligned region (including gaps).
     pub fn aligned_len(&self) -> usize {
         self.query_aligned.len()
@@ -322,7 +326,8 @@ impl Default for AlignmentConfig {
 }
 
 impl AlignmentConfig {
-    /// Create a config for DNA global alignment.
+    /// Create a config for DNA global alignment (tests).
+    #[cfg(test)]
     pub fn dna_global() -> Self {
         Self::default()
     }
@@ -335,7 +340,8 @@ impl AlignmentConfig {
         }
     }
 
-    /// Create a config for protein global alignment (BLOSUM62-like).
+    /// Create a config for protein global alignment (BLOSUM62-like, tests).
+    #[cfg(test)]
     pub fn protein_global() -> Self {
         Self {
             matrix: SubstitutionMatrix::BLOSUM62_SIMPLE,
@@ -791,23 +797,21 @@ fn check_cancel(cancel: Option<&AtomicBool>) -> Option<()> {
 }
 
 /// Convenience function for global DNA alignment.
+#[cfg(test)]
 pub fn align_global_dna(query: &str, target: &str) -> Alignment {
     align_pairwise(query, target, &AlignmentConfig::dna_global())
 }
 
 /// Convenience function for local DNA alignment.
+#[cfg(test)]
 pub fn align_local_dna(query: &str, target: &str) -> Alignment {
     align_pairwise(query, target, &AlignmentConfig::dna_local())
 }
 
 /// Convenience function for global protein alignment.
+#[cfg(test)]
 pub fn align_global_protein(query: &str, target: &str) -> Alignment {
     align_pairwise(query, target, &AlignmentConfig::protein_global())
-}
-
-/// Convenience function for local protein alignment.
-pub fn align_local_protein(query: &str, target: &str) -> Alignment {
-    align_pairwise(query, target, &AlignmentConfig::protein_local())
 }
 
 /// Find the best local match for `query` inside a larger `target`.
@@ -1242,6 +1246,25 @@ mod tests {
         let a = align_global_protein("ACDE", "ACDE");
         assert_eq!(a.identity, 100.0);
         assert_eq!(a.score, 16); // 4 * 4
+    }
+
+    #[test]
+    fn similarity_only_differs_with_conservative_matrix() {
+        let dna = align_global_dna("ACGT", "ACGT");
+        assert_eq!(dna.similarity, dna.identity);
+        assert!(!dna.has_distinct_similarity());
+
+        let config = AlignmentConfig {
+            matrix: SubstitutionMatrix::BLOSUM62_FULL,
+            gap_open: 10,
+            gap_extend: 1,
+            mode: AlignmentMode::Global,
+        };
+        let protein = align_pairwise("IL", "LL", &config);
+
+        assert_eq!(protein.identity, 50.0);
+        assert_eq!(protein.similarity, 100.0);
+        assert!(protein.has_distinct_similarity());
     }
 
     #[test]

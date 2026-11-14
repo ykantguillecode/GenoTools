@@ -2,10 +2,13 @@
 
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke};
 
-use crate::analysis::anneal::{self, BindingSite, Mismatch};
+#[cfg(test)]
+use crate::analysis::anneal;
+use crate::analysis::anneal::{BindingSite, Mismatch};
 use crate::analysis::codons::translation_of;
 use crate::analysis::iupac::complement;
 use crate::analysis::layout::HIDDEN;
+#[cfg(test)]
 use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
 use crate::ui::colors::display_color;
@@ -34,6 +37,7 @@ pub(crate) fn primer_display_color(color: Option<[u8; 3]>, direction: Strand) ->
     }
 }
 
+#[cfg(test)]
 pub(crate) fn primer_marks(seq: &Sequence, primers: &[Primer]) -> (Vec<PrimerMark>, usize) {
     let mut marks = Vec::new();
 

@@ -34,21 +34,17 @@ pub struct FeatureMatch {
     pub ranges: Vec<Range<usize>>,
     pub strand: Strand,
     pub identity: f32,
-    pub coverage: f32,
 }
 
 impl FeatureMatch {
     pub fn start(&self) -> usize {
         self.ranges.first().map_or(0, |range| range.start)
     }
-
-    pub fn end(&self) -> usize {
-        self.ranges.last().map_or(0, |range| range.end)
-    }
 }
 
 /// Busca las entradas de la biblioteca en una secuencia y en su
 /// hebra reversa. Los resultados se ordenan por posición.
+#[cfg(test)]
 pub fn scan(
     entries: &[FeatureLibraryEntry],
     target: &str,
@@ -114,7 +110,6 @@ fn scan_impl(
                 ranges: crate::model::single_range(alignment.target_start..alignment.target_end),
                 strand: Strand::Forward,
                 identity: alignment.identity,
-                coverage,
             });
         }
 
@@ -145,7 +140,6 @@ fn scan_impl(
                 ranges: crate::model::single_range(start..end),
                 strand: Strand::Reverse,
                 identity: alignment.identity,
-                coverage,
             });
         }
     }

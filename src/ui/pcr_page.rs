@@ -170,6 +170,7 @@ pub(crate) struct PcrDerived {
 }
 
 impl PcrDerived {
+    #[cfg(test)]
     fn results(
         &mut self,
         data: &DocumentData,
@@ -281,7 +282,7 @@ pub(crate) fn show(
         return None;
     }
 
-    ui.strong("PCR clásica");
+    ui.label(egui::RichText::new("PCR clásica").family(crate::ui::fonts::bold()));
 
     ui.weak(format!(
         "Plantilla: {} · {} · {} pb",
@@ -501,7 +502,7 @@ pub(crate) fn show(
                     for title in [
                         "#", "Directo", "Inverso", "Longitud", "Dif.", "3′", "Tm (Δ)", "Estado",
                     ] {
-                        ui.strong(title);
+                        ui.label(egui::RichText::new(title).family(crate::ui::fonts::bold()));
                     }
 
                     ui.end_row();
@@ -683,12 +684,15 @@ fn product_details(
     three_prime_window: usize,
 ) {
     let p = palette(ui);
-    ui.strong(format!(
-        "Pareja seleccionada: {} pb, {} pb de plantilla y {} pb de colas",
-        product.product_len(),
-        product.span_len,
-        product.tail_len,
-    ));
+    ui.label(
+        egui::RichText::new(format!(
+            "Pareja seleccionada: {} pb, {} pb de plantilla y {} pb de colas",
+            product.product_len(),
+            product.span_len,
+            product.tail_len,
+        ))
+        .family(crate::ui::fonts::bold()),
+    );
 
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
@@ -790,7 +794,7 @@ pub(crate) fn product_document(
     let residues = product.sequence.clone()?;
 
     let sequence = Sequence {
-        name: format!("{} amplicon", data.sequence.name),
+        name: format!("amplicón de {}", data.sequence.name),
         description: format!("Producto de PCR de «{}»", data.sequence.name),
         kind: SeqKind::Dna,
         topology: Topology::Linear,
@@ -927,7 +931,7 @@ mod tests {
 
         assert_eq!(document.data.sequence.residues, "CCCCGGGG");
         assert_eq!(document.data.sequence.topology, Topology::Linear);
-        assert!(document.data.sequence.name.contains("amplicon"));
+        assert!(document.data.sequence.name.contains("amplicón"));
         assert_eq!(document.data.sequence.features, product.features);
         match &document.data.provenance {
             Some(Provenance::Pcr(provenance)) => {
@@ -1023,7 +1027,13 @@ mod tests {
         let document = product_document(&data, product, provenance).unwrap();
 
         assert_ne!(document.data.sequence.name, data.sequence.name);
-        assert!(document.data.sequence.name.starts_with("Template amplicon"));
+        assert!(
+            document
+                .data
+                .sequence
+                .name
+                .starts_with("amplicón de Template")
+        );
     }
 
     #[test]

@@ -7,11 +7,13 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use zip::{CompressionMethod, ZipWriter, read::ZipArchive, write::SimpleFileOptions};
 
-use super::{MANIFEST_ENTRY, SESSION_EXTENSION};
+#[cfg(test)]
+use super::MANIFEST_ENTRY;
+use super::SESSION_EXTENSION;
 
 /// Contenedor asociado a una ruta de sesión.
 pub struct SessionContainer {
@@ -24,10 +26,6 @@ pub struct SessionReader<R: Read + Seek> {
 }
 
 impl SessionContainer {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
 
@@ -55,31 +53,6 @@ impl SessionContainer {
         let archive = ZipArchive::new(file)?;
 
         Ok(SessionReader { archive })
-    }
-
-    pub fn create(path: impl Into<PathBuf>) -> io::Result<Self> {
-        let path = path.into();
-
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let file = File::create(&path)?;
-
-        let mut writer = ZipWriter::new(file);
-
-        writer.start_file(
-            MANIFEST_ENTRY,
-            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-        )?;
-
-        writer.write_all(b"{}\n")?;
-
-        writer.finish()?;
-
-        Ok(Self { path })
     }
 }
 

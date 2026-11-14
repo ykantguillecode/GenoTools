@@ -19,6 +19,7 @@ pub mod home;
 pub mod icons;
 pub mod job;
 pub mod layout;
+pub mod map_panels;
 pub mod mapview;
 pub mod msa_results_page;
 pub mod newseq;
@@ -35,5 +36,7 @@ pub mod seqview;
 pub mod status_bar;
 pub mod tabs;
 pub mod theme;
+#[cfg(test)]
+mod theme_contrast_tests;
 pub mod titlebar;
 pub mod window_frame;

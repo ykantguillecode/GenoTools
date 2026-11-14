@@ -46,12 +46,6 @@ pub enum Theme {
     Light,
 }
 
-impl Theme {
-    pub fn all() -> [Theme; 2] {
-        [Theme::Dark, Theme::Light]
-    }
-}
-
 /// Semantic color palette.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -67,19 +61,14 @@ pub struct Palette {
     pub fg_subtle: Color32, // Placeholders, disabled
 
     // Brand / Accent
-    pub accent: Color32, // Primary action, links, focus rings
-    pub accent_hover: Color32,
-    pub accent_active: Color32,
+    pub accent: Color32,    // Primary action/focus rings (also a background)
     pub on_accent: Color32, // Text on accent background
+    pub link: Color32,      // Accent text/links on the current surface
 
     // Semantic states
-    pub danger: Color32, // Errors, destructive actions
-    pub danger_hover: Color32,
-    pub danger_bg: Color32, // Error message background
-    pub success: Color32,   // Accepted, confirmed
-    pub success_bg: Color32,
+    pub danger: Color32,  // Errors, destructive actions
+    pub success: Color32, // Accepted, confirmed
     pub warning: Color32, // Warnings, pending
-    pub warning_bg: Color32,
 
     // Borders / dividers
     pub border: Color32,        // Default border
@@ -88,10 +77,8 @@ pub struct Palette {
 
     // Selection / highlights
     pub selection: Color32, // Text selection, row highlight
-    pub selection_inactive: Color32,
 
     // Overlays (modals, tooltips, dropdowns)
-    pub overlay_bg: Color32,
     pub overlay_shadow: Color32,
 
     // Code / monospace
@@ -108,29 +95,22 @@ impl Palette {
 
         fg: Color32::from_rgb(0xcc, 0xcc, 0xcc),
         fg_muted: Color32::from_rgb(0x9a, 0x9a, 0x9a),
-        fg_subtle: Color32::from_rgb(0x6a, 0x6a, 0x6a),
+        fg_subtle: Color32::from_rgb(0x8c, 0x8c, 0x8c),
 
         accent: Color32::from_rgb(0x00, 0x7a, 0xcc),
-        accent_hover: Color32::from_rgb(0x00, 0x8f, 0xee),
-        accent_active: Color32::from_rgb(0x00, 0x66, 0xaa),
         on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
+        link: Color32::from_rgb(0x4d, 0xa3, 0xe0),
 
-        danger: Color32::from_rgb(0xf1, 0x4c, 0x4c),
-        danger_hover: Color32::from_rgb(0xf5, 0x6b, 0x6b),
-        danger_bg: Color32::from_rgba_premultiplied(0xf1, 0x4c, 0x4c, 0x26),
+        danger: Color32::from_rgb(0xf5, 0x6b, 0x6b),
         success: Color32::from_rgb(0x4e, 0xc9, 0x94),
-        success_bg: Color32::from_rgba_premultiplied(0x4e, 0xc9, 0x94, 0x26),
         warning: Color32::from_rgb(0xdb, 0xab, 0x09),
-        warning_bg: Color32::from_rgba_premultiplied(0xdb, 0xab, 0x09, 0x26),
 
         border: Color32::from_rgb(0x3c, 0x3c, 0x3c),
         border_strong: Color32::from_rgb(0x5a, 0x5a, 0x5a),
         divider: Color32::from_rgb(0x2d, 0x2d, 0x2d),
 
         selection: rgba_unmultiplied(0x00, 0x7a, 0xcc, 0x40),
-        selection_inactive: rgba_unmultiplied(0x6a, 0x6a, 0x6a, 0x40),
 
-        overlay_bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
         overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x80),
 
         code_bg: Color32::from_rgb(0x18, 0x18, 0x18),
@@ -145,29 +125,22 @@ impl Palette {
 
         fg: Color32::from_rgb(0x1a, 0x1a, 0x1a),
         fg_muted: Color32::from_rgb(0x5a, 0x5a, 0x5a),
-        fg_subtle: Color32::from_rgb(0x8a, 0x8a, 0x8a),
+        fg_subtle: Color32::from_rgb(0x70, 0x70, 0x70),
 
         accent: Color32::from_rgb(0x00, 0x66, 0xaa),
-        accent_hover: Color32::from_rgb(0x00, 0x7a, 0xcc),
-        accent_active: Color32::from_rgb(0x00, 0x55, 0x88),
         on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
+        link: Color32::from_rgb(0x00, 0x66, 0xaa),
 
-        danger: Color32::from_rgb(0xd1, 0x3a, 0x3a),
-        danger_hover: Color32::from_rgb(0xe0, 0x55, 0x55),
-        danger_bg: Color32::from_rgba_premultiplied(0xd1, 0x3a, 0x3a, 0x1a),
-        success: Color32::from_rgb(0x3a, 0x9e, 0x6c),
-        success_bg: Color32::from_rgba_premultiplied(0x3a, 0x9e, 0x6c, 0x1a),
-        warning: Color32::from_rgb(0xb8, 0x8b, 0x00),
-        warning_bg: Color32::from_rgba_premultiplied(0xb8, 0x8b, 0x00, 0x1a),
+        danger: Color32::from_rgb(0xc9, 0x30, 0x30),
+        success: Color32::from_rgb(0x2f, 0x7f, 0x57),
+        warning: Color32::from_rgb(0x8a, 0x65, 0x00),
 
         border: Color32::from_rgb(0xd0, 0xce, 0xca),
         border_strong: Color32::from_rgb(0xaa, 0xa8, 0xa4),
         divider: Color32::from_rgb(0xe8, 0xe6, 0xe2),
 
         selection: rgba_unmultiplied(0x00, 0x66, 0xaa, 0x33),
-        selection_inactive: rgba_unmultiplied(0xaa, 0xa8, 0xa4, 0x33),
 
-        overlay_bg: Color32::from_rgb(0xff, 0xff, 0xff),
         overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x40),
 
         code_bg: Color32::from_rgb(0xf0, 0xee, 0xeb),
@@ -189,11 +162,6 @@ pub fn palette(ui: &egui::Ui) -> Palette {
     }
 }
 
-/// Return the palette for a specific theme (useful for custom painting).
-pub fn palette_for(theme: Theme) -> Palette {
-    Palette::for_theme(theme)
-}
-
 /// Complete Visuals for a theme.
 /// Uses 4px radius, 1px stroke, flat widgets with subtle hover.
 pub fn visuals_for_theme(theme: Theme) -> Visuals {
@@ -202,7 +170,6 @@ pub fn visuals_for_theme(theme: Theme) -> Visuals {
 
     let mut visuals = Visuals {
         dark_mode: dark,
-        override_text_color: Some(p.fg),
         window_corner_radius: CornerRadius::same(4),
         window_shadow: egui::epaint::Shadow {
             offset: [0, 8],
@@ -273,10 +240,10 @@ pub fn visuals_for_theme(theme: Theme) -> Visuals {
 
     // Selection
     visuals.selection.bg_fill = p.selection;
-    visuals.selection.stroke = Stroke::new(1.0, p.accent);
+    visuals.selection.stroke = Stroke::new(1.0, p.link);
 
     // Hyperlinks
-    visuals.hyperlink_color = p.accent;
+    visuals.hyperlink_color = p.link;
 
     // Code / monospace background
     visuals.code_bg_color = p.code_bg;
@@ -288,29 +255,6 @@ pub fn visuals_for_theme(theme: Theme) -> Visuals {
     visuals.error_fg_color = p.danger;
 
     visuals
-}
-
-/// Helper: create a primary button with theme colors.
-/// Call as `theme::primary_button(ui, "Label")`.
-pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let p = palette(ui);
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(p.on_accent))
-            .fill(p.accent)
-            .corner_radius(4)
-            .stroke(Stroke::NONE),
-    )
-}
-
-/// Helper: secondary (flat) button.
-pub fn secondary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let p = palette(ui);
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(p.fg))
-            .fill(p.surface)
-            .corner_radius(4)
-            .stroke(Stroke::new(1.0, p.border)),
-    )
 }
 
 /// Helper: subtle/text button (for toolbar, inline actions).
@@ -333,7 +277,7 @@ pub fn setup_text_styles(ctx: &egui::Context) {
         style.text_styles = [
             (
                 TextStyle::Heading,
-                FontId::new(22.0, FontFamily::Proportional),
+                FontId::new(22.0, crate::ui::fonts::bold()),
             ),
             (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
             (
@@ -342,7 +286,7 @@ pub fn setup_text_styles(ctx: &egui::Context) {
             ),
             (
                 TextStyle::Button,
-                FontId::new(14.0, FontFamily::Proportional),
+                FontId::new(14.0, crate::ui::fonts::bold()),
             ),
             (
                 TextStyle::Small,

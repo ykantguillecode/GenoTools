@@ -8,26 +8,10 @@ pub enum DocTab {
     Sequence,
     Enzymes,
     Digest,
-    Features,
     Primers,
-    History,
-    Alignment,
-    AlignmentResults,
 }
 
 impl DocTab {
-    const ALL: [DocTab; 9] = [
-        DocTab::Map,
-        DocTab::Sequence,
-        DocTab::Enzymes,
-        DocTab::Digest,
-        DocTab::Features,
-        DocTab::Primers,
-        DocTab::History,
-        DocTab::Alignment,
-        DocTab::AlignmentResults,
-    ];
-
     /// Tabs shown in the floating selector (excludes Digest per design)
     const SELECTOR: [DocTab; 4] = [
         DocTab::Map,
@@ -38,15 +22,11 @@ impl DocTab {
 
     fn label(self) -> &'static str {
         match self {
-            DocTab::Map => "Map",
-            DocTab::Sequence => "Sequence",
-            DocTab::Enzymes => "Enzymes",
-            DocTab::Digest => "Digest",
-            DocTab::Features => "Features",
+            DocTab::Map => "Mapa",
+            DocTab::Sequence => "Secuencia",
+            DocTab::Enzymes => "Enzimas",
+            DocTab::Digest => "Digesto",
             DocTab::Primers => "Primers",
-            DocTab::History => "History",
-            DocTab::Alignment => "Alignment",
-            DocTab::AlignmentResults => "Alignment",
         }
     }
 }
@@ -130,6 +110,14 @@ pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
             font.clone(),
             color,
         );
+        if resp.has_focus() {
+            painter.rect_stroke(
+                item.shrink(1.0),
+                egui::CornerRadius::same(6),
+                Stroke::new(2.0, accent),
+                StrokeKind::Inside,
+            );
+        }
         if active {
             painter.line_segment(
                 [

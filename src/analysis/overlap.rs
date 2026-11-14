@@ -55,6 +55,7 @@ pub struct AssemblyFragment<'a> {
 }
 
 impl<'a> AssemblyFragment<'a> {
+    #[cfg(test)]
     pub fn forward(sequence: &'a Sequence) -> Self {
         Self {
             sequence,
@@ -62,6 +63,7 @@ impl<'a> AssemblyFragment<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn reverse(sequence: &'a Sequence) -> Self {
         Self {
             sequence,
@@ -278,10 +280,6 @@ pub struct Assembly {
 impl Assembly {
     pub fn len(&self) -> usize {
         self.residues.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.residues.is_empty()
     }
 }
 

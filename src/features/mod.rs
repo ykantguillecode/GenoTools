@@ -4,4 +4,6 @@ pub mod library;
 pub mod matcher;
 
 pub use library::{FeatureLibrary, FeatureLibraryEntry, FeatureType};
-pub use matcher::{FeatureMatch, MatchOptions, scan};
+#[cfg(test)]
+pub use matcher::scan;
+pub use matcher::{FeatureMatch, MatchOptions};

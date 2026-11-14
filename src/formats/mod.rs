@@ -56,6 +56,7 @@ impl From<std::io::Error> for ParseError {
     }
 }
 
+#[cfg(test)]
 pub fn read_path(path: &Path) -> Result<Vec<Sequence>, ParseError> {
     Ok(read_imported_path(path)?
         .into_iter()

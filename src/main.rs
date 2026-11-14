@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 mod analysis;
 mod export;
 mod features;
@@ -23,7 +21,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 600.0])
-            .with_min_inner_size([600.0, 400.0])
+            .with_min_inner_size([900.0, 600.0])
             .with_decorations(false)
             .with_transparent(true),
         ..Default::default()

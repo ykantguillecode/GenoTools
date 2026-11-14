@@ -13,8 +13,6 @@ use super::{
 
 /// Sesión válida, lista para incorporarse a la aplicación.
 pub struct LoadedSession {
-    pub path: PathBuf,
-
     pub documents: Vec<Document>,
 
     pub active_document: Option<usize>,
@@ -152,8 +150,6 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
     }
 
     Ok(LoadedSession {
-        path,
-
         documents,
 
         active_document: manifest.active_document,

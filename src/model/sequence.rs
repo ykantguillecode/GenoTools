@@ -105,7 +105,7 @@ pub struct Sequence {
 impl Sequence {
     pub fn new_empty(kind: SeqKind) -> Self {
         Self {
-            name: format!("New {} file", kind.label(),),
+            name: format!("Nuevo archivo de {}", kind.label(),),
             description: String::new(),
             kind,
             topology: Topology::Linear,

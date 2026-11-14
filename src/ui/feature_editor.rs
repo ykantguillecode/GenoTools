@@ -121,7 +121,7 @@ impl FeatureEditor {
 
         let validation = self.build(sequence_len);
 
-        egui::Window::new("Edit Feature")
+        egui::Window::new("Editar feature")
             .id(egui::Id::unique("feature_editor"))
             .open(&mut open)
             .collapsible(false)
@@ -140,16 +140,16 @@ impl FeatureEditor {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Name");
+                        ui.label("Nombre");
                         ui.add(TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
                         ui.end_row();
 
-                        ui.label("Type");
+                        ui.label("Tipo");
                         ui.horizontal(|ui| {
                             ui.add(TextEdit::singleline(&mut self.kind).desired_width(160.0));
 
                             egui::ComboBox::from_id_salt("feature_kind_preset")
-                                .selected_text("Common…")
+                                .selected_text("Comunes…")
                                 .show_ui(ui, |ui| {
                                     for kind in COMMON_KINDS {
                                         if ui.selectable_label(self.kind == *kind, *kind).clicked()
@@ -161,23 +161,23 @@ impl FeatureEditor {
                         });
                         ui.end_row();
 
-                        ui.label("Strand");
+                        ui.label("Hebra");
                         let previous_strand = self.strand;
                         egui::ComboBox::from_id_salt("feature_strand")
                             .selected_text(match self.strand {
-                                Strand::Forward => "Forward (+)",
-                                Strand::Reverse => "Reverse (−)",
+                                Strand::Forward => "Directa (+)",
+                                Strand::Reverse => "Inversa (−)",
                             })
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut self.strand,
                                     Strand::Forward,
-                                    "Forward (+)",
+                                    "Directa (+)",
                                 );
                                 ui.selectable_value(
                                     &mut self.strand,
                                     Strand::Reverse,
-                                    "Reverse (−)",
+                                    "Inversa (−)",
                                 );
                             });
                         if self.strand != previous_strand {
@@ -185,7 +185,7 @@ impl FeatureEditor {
                         }
                         ui.end_row();
 
-                        ui.label("Location");
+                        ui.label("Localización");
                         location_changed = ui
                             .add(
                                 TextEdit::singleline(&mut self.location)
@@ -201,7 +201,7 @@ impl FeatureEditor {
                     self.strand = strand;
                 }
 
-                ui.label("Qualifiers");
+                ui.label("Calificadores");
 
                 let mut remove = None;
                 egui::ScrollArea::vertical()
@@ -212,8 +212,8 @@ impl FeatureEditor {
                             .num_columns(3)
                             .spacing([6.0, 4.0])
                             .show(ui, |ui| {
-                                ui.label(RichText::new("Key").weak());
-                                ui.label(RichText::new("Value").weak());
+                                ui.label(RichText::new("Clave").weak());
+                                ui.label(RichText::new("Valor").weak());
                                 ui.label("");
                                 ui.end_row();
 
@@ -238,7 +238,7 @@ impl FeatureEditor {
                 let mut add = None;
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("feature_add_qualifier")
-                        .selected_text("Add qualifier…")
+                        .selected_text("Añadir calificador…")
                         .show_ui(ui, |ui| {
                             for key in COMMON_QUALIFIERS {
                                 if ui.selectable_label(false, *key).clicked() {
@@ -247,7 +247,7 @@ impl FeatureEditor {
                             }
                         });
 
-                    if ui.button("Custom qualifier").clicked() {
+                    if ui.button("Calificador personalizado").clicked() {
                         add = Some(String::new());
                     }
                 });
@@ -272,12 +272,12 @@ impl FeatureEditor {
                 }
 
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("Cancelar").clicked() {
                         cancel = true;
                     }
 
                     if ui
-                        .add_enabled(validation.is_ok(), egui::Button::new("Save"))
+                        .add_enabled(validation.is_ok(), egui::Button::new("Guardar"))
                         .clicked()
                     {
                         save = true;

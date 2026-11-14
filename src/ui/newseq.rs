@@ -14,13 +14,13 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
 
     ui.add_space(top);
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add_space(pad);
         ui.spacing_mut().item_spacing.x = GAP;
         if card(
             ui,
             icons::dna(),
-            "+ DNA file",
+            "+ archivo de ADN",
             Color32::from_rgb(220, 70, 60),
         )
         .clicked()
@@ -30,7 +30,7 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
         if card(
             ui,
             icons::rna(),
-            "+ RNA file",
+            "+ archivo de ARN",
             Color32::from_rgb(60, 180, 90),
         )
         .clicked()
@@ -40,7 +40,7 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
         if card(
             ui,
             icons::protein(),
-            "+ protein file",
+            "+ archivo de proteína",
             Color32::from_rgb(70, 170, 210),
         )
         .clicked()
@@ -52,8 +52,8 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
     ui.add_space(14.0);
     ui.horizontal(|ui| {
         ui.add_space(pad);
-        ui.weak("Want to open a file instead?");
-        if ui.link("Open").clicked() {
+        ui.weak("¿Prefieres abrir un archivo?");
+        if ui.link("Abrir").clicked() {
             *action = HomeAction::OpenFile;
         }
     });
@@ -78,6 +78,14 @@ fn card(
         }
         ui.painter()
             .rect_stroke(rect, radius, Stroke::new(1.0, color), StrokeKind::Inside);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                radius,
+                Stroke::new(2.0, crate::ui::theme::palette(ui).link),
+                StrokeKind::Inside,
+            );
+        }
 
         let icon_rect = egui::Rect::from_center_size(
             rect.center() - egui::vec2(0.0, 14.0),

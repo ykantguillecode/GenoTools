@@ -4,8 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{DOCUMENT_EXTENSION, DOCUMENT_PREFIX, DOCUMENTS_DIR, SESSION_FORMAT_VERSION};
 
-pub const MANIFEST_FILE_NAME: &str = "manifest.json";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionManifest {
     pub format: String,
