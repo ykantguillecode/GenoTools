@@ -33,6 +33,8 @@ pub struct Metrics {
     pub len: usize,
     pub forward_h: f32,
     pub reverse_h: f32,
+    /// Height of chromatogram track (0 if not shown).
+    pub chromatogram_h: f32,
 }
 
 impl Metrics {
@@ -40,8 +42,12 @@ impl Metrics {
         self.len.div_ceil(self.bpl)
     }
 
-    pub fn forward_top(&self) -> f32 {
+    pub fn chromatogram_top(&self) -> f32 {
         self.ruler_h + self.enz_h
+    }
+
+    pub fn forward_top(&self) -> f32 {
+        self.chromatogram_top() + self.chromatogram_h
     }
 
     pub fn sequence_top(&self) -> f32 {

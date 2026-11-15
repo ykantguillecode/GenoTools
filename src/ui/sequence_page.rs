@@ -207,7 +207,8 @@ pub(crate) fn show(
     {
         cached.clone()
     } else {
-        // Recompute metrics
+        // Recompute metrics (chromatogram_h = 0 for standard sequence view)
+        let chromatogram_h = 0.0;
         let new_metrics = Metrics {
             cw,
             row_h,
@@ -215,6 +216,7 @@ pub(crate) fn show(
 
             block_h: ruler_h
                 + enz_h
+                + chromatogram_h
                 + forward_h
                 + n_rows as f32 * row_h
                 + 4.0
@@ -237,6 +239,7 @@ pub(crate) fn show(
 
             forward_h,
             reverse_h,
+            chromatogram_h,
         };
 
         // Update cache

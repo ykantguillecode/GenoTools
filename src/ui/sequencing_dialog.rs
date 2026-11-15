@@ -9,11 +9,54 @@ use crate::ui::layout::{dialog_action_bar, icon_button, primary_action};
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, RichText};
 
+/// A paired or single sequencing file entry.
+#[derive(Clone, Debug)]
+pub struct SequencingFilePair {
+    /// Forward read file (always present).
+    pub forward: PathBuf,
+    /// Reverse read file (None for single-ended).
+    pub reverse: Option<PathBuf>,
+    /// Display name for the pair.
+    pub name: String,
+    /// Whether this is a paired-end read.
+    pub is_paired: bool,
+}
+
+impl SequencingFilePair {
+    /// Create a new single-ended entry.
+    pub fn single(forward: PathBuf) -> Self {
+        let name = forward
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| forward.display().to_string());
+        Self {
+            forward,
+            reverse: None,
+            name,
+            is_paired: false,
+        }
+    }
+
+    /// Create a new paired-end entry.
+    pub fn paired(forward: PathBuf, reverse: PathBuf) -> Self {
+        let name = forward
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| forward.display().to_string());
+        Self {
+            forward,
+            reverse: Some(reverse),
+            name,
+            is_paired: true,
+        }
+    }
+}
+
 /// State for the sequencing import dialog.
 #[derive(Default)]
 pub struct SequencingDialogState {
     pub open: bool,
-    pub paths: Vec<PathBuf>,
+    pub pairs: Vec<SequencingFilePair>,
     pub quality_encoding: QualityEncoding,
     pub error: Option<String>,
 }
@@ -22,7 +65,7 @@ impl SequencingDialogState {
     pub fn new() -> Self {
         Self {
             open: false,
-            paths: Vec::new(),
+            pairs: Vec::new(),
             quality_encoding: QualityEncoding::Phred33,
             error: None,
         }
@@ -39,16 +82,149 @@ impl SequencingDialogState {
 
     #[allow(dead_code)]
     pub fn clear(&mut self) {
-        self.paths.clear();
+        self.pairs.clear();
         self.error = None;
         self.quality_encoding = QualityEncoding::Phred33;
+    }
+
+    /// Get all file paths (for backward compatibility).
+    pub fn all_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for pair in &self.pairs {
+            paths.push(pair.forward.clone());
+            if let Some(reverse) = &pair.reverse {
+                paths.push(reverse.clone());
+            }
+        }
+        paths
+    }
+
+    /// Check if all files are ABI format.
+    pub fn only_abi(&self) -> bool {
+        self.pairs.iter().all(|pair| {
+            let is_abi = |p: &PathBuf| {
+                matches!(p.extension().and_then(|e| e.to_str()), Some("ab1" | "abi"))
+            };
+            is_abi(&pair.forward) && pair.reverse.as_ref().map_or(true, is_abi)
+        })
+    }
+
+    /// Add files as single-ended entries.
+    pub fn add_single_files(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            if !self.all_paths().contains(&path) && self.pairs.len() < 16 {
+                self.pairs.push(SequencingFilePair::single(path));
+            }
+        }
+    }
+
+    /// Add a paired-end entry.
+    pub fn add_pair(&mut self, forward: PathBuf, reverse: PathBuf) {
+        if self.pairs.len() < 16 {
+            self.pairs.push(SequencingFilePair::paired(forward, reverse));
+        }
+    }
+
+    /// Remove a pair by index.
+    pub fn remove_pair(&mut self, idx: usize) {
+        if idx < self.pairs.len() {
+            self.pairs.remove(idx);
+        }
+    }
+
+    /// Try to auto-pair files by naming convention.
+    pub fn auto_pair(&mut self) {
+        let paths = self.all_paths();
+        self.pairs.clear();
+
+        let mut unpaired = Vec::new();
+        for path in paths {
+            unpaired.push(path);
+        }
+
+        // Sort by name for consistent pairing
+        unpaired.sort_by(|a, b| {
+            a.file_name().and_then(|n| n.to_str()).unwrap_or("").cmp(
+                &b.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            )
+        });
+
+        let mut used = vec![false; unpaired.len()];
+        for i in 0..unpaired.len() {
+            if used[i] {
+                continue;
+            }
+            let path_i = &unpaired[i];
+            let stem_i = path_i.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+
+            // Look for a matching reverse
+            let mut found = false;
+            for j in (i + 1)..unpaired.len() {
+                if used[j] {
+                    continue;
+                }
+                let path_j = &unpaired[j];
+                let stem_j = path_j.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+
+                if Self::is_pair(stem_i, stem_j) {
+                    self.pairs.push(SequencingFilePair::paired(path_i.clone(), path_j.clone()));
+                    used[i] = true;
+                    used[j] = true;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                self.pairs.push(SequencingFilePair::single(path_i.clone()));
+                used[i] = true;
+            }
+        }
+    }
+
+    /// Check if two filenames represent a forward/reverse pair.
+    fn is_pair(a: &str, b: &str) -> bool {
+        let a_lower = a.to_lowercase();
+        let b_lower = b.to_lowercase();
+
+        // Common naming patterns
+        let patterns = [
+            ("_r1_", "_r2_"),
+            ("_1.", "_2."),
+            ("_fwd", "_rev"),
+            ("_forward", "_reverse"),
+            ("_f.", "_r."),
+            (".fwd", ".rev"),
+        ];
+
+        for (fwd, rev) in patterns {
+            if (a_lower.contains(fwd) && b_lower.contains(rev))
+                || (a_lower.contains(rev) && b_lower.contains(fwd))
+            {
+                return true;
+            }
+        }
+        false
     }
 }
 
 /// Request to start a sequencing analysis job.
 pub struct SequencingRequest {
-    pub paths: Vec<PathBuf>,
+    pub pairs: Vec<SequencingFilePair>,
     pub options: SequencingOptions,
+}
+
+impl SequencingRequest {
+    /// Get all file paths (for backward compatibility).
+    pub fn all_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for pair in &self.pairs {
+            paths.push(pair.forward.clone());
+            if let Some(reverse) = &pair.reverse {
+                paths.push(reverse.clone());
+            }
+        }
+        paths
+    }
 }
 
 /// Show the sequencing dialog. Returns `Some(SequencingRequest)` when the user confirms.
@@ -61,18 +237,18 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
     egui::Modal::new(egui::Id::unique("sequencing_dialog"))
         .show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.set_min_height(300.0);
+            ui.set_width(600.0);
+            ui.set_min_height(350.0);
 
             let p = palette(ui);
 
             ui.heading(RichText::new("Analizar secuenciación").size(20.0).color(p.fg));
             ui.add_space(spacing::SP_SM);
 
-            help_text(ui, "Selecciona uno o varios archivos FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) o Sanger (.ab1, .abi) para analizar.");
+            help_text(ui, "Selecciona archivos FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) o Sanger (.ab1, .abi). Los archivos pareados (forward/reverse) se detectan automáticamente o se pueden emparejar manualmente.");
             ui.add_space(spacing::SP_MD);
 
-            // File list
+            // File list with pairs
             egui::Frame::new()
                 .fill(p.surface)
                 .stroke(egui::Stroke::new(1.0, p.border))
@@ -82,30 +258,63 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                     ui.set_min_height(150.0);
                     ui.set_max_height(250.0);
 
-                    if state.paths.is_empty() {
+                    if state.pairs.is_empty() {
                         ui.centered_and_justified(|ui| {
-                            ui.weak("Ningún archivo seleccionado. Usa \"Añadir FASTQ…\"");
+                            ui.weak("Ningún archivo seleccionado. Usa \"Añadir archivos…\"");
                         });
                     } else {
                         let to_remove = {
                             let mut idx_to_remove = None;
                             egui::ScrollArea::vertical().show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = spacing::SP_XS;
-                                for (idx, path) in state.paths.iter().enumerate() {
+                                for (idx, pair) in state.pairs.iter().enumerate() {
                                     ui.horizontal(|ui| {
-                                        let name = path.file_name()
-                                            .map(|n| n.to_string_lossy().to_string())
-                                            .unwrap_or_else(|| path.display().to_string());
+                                        // Pair indicator
+                                        if pair.is_paired {
+                                            ui.label(RichText::new("⟷").size(14.0).color(p.accent))
+                                                .on_hover_text("Lecturas pareadas (forward/reverse)");
+                                        } else {
+                                            ui.label(RichText::new("→").size(14.0).color(p.fg_muted))
+                                                .on_hover_text("Lectura simple (single-end)");
+                                        }
 
-                                        // File size
-                                        let size_str = std::fs::metadata(path)
+                                        // Forward file
+                                        let fwd_name = pair.forward.file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| pair.forward.display().to_string());
+                                        let fwd_size = std::fs::metadata(&pair.forward)
                                             .map(|m| format_size(m.len()))
                                             .unwrap_or_else(|_| "?".to_string());
+                                        ui.label(RichText::new(fwd_name).size(13.0));
+                                        ui.weak(format!("({fwd_size})"));
 
-                                        ui.label(RichText::new(name).size(13.0));
-                                        ui.weak(format!("({size_str})"));
+                                        // Reverse file if paired
+                                        if let Some(reverse) = &pair.reverse {
+                                            let rev_name = reverse.file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| reverse.display().to_string());
+                                            let rev_size = std::fs::metadata(reverse)
+                                                .map(|m| format_size(m.len()))
+                                                .unwrap_or_else(|_| "?".to_string());
+                                            ui.label(RichText::new("←").size(12.0).color(p.fg_muted));
+                                            ui.label(RichText::new(rev_name).size(13.0));
+                                            ui.weak(format!("({rev_size})"));
+                                        } else {
+                                            ui.weak("(sin reverse)");
+                                        }
+
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if icon_button(ui, "×", "Eliminar archivo").clicked() {
+                                            // Pair/unpair button
+                                            if pair.is_paired {
+                                                if icon_button(ui, "⟳", "Desemparejar").clicked() {
+                                                    idx_to_remove = Some(idx);
+                                                }
+                                            } else {
+                                                if icon_button(ui, "⟷", "Emparejar con otro").clicked() {
+                                                    // TODO: open file picker for reverse
+                                                }
+                                            }
+                                            if icon_button(ui, "×", "Eliminar").clicked() {
                                                 idx_to_remove = Some(idx);
                                             }
                                         });
@@ -115,35 +324,52 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                             idx_to_remove
                         };
                         if let Some(idx) = to_remove {
-                            state.paths.remove(idx);
+                            if idx < state.pairs.len() {
+                                // If paired, just unpair; if single, remove
+                                if state.pairs[idx].is_paired {
+                                    state.pairs[idx].reverse = None;
+                                    state.pairs[idx].is_paired = false;
+                                } else {
+                                    state.pairs.remove(idx);
+                                }
+                            }
                         }
                     }
                 });
 
             ui.add_space(spacing::SP_SM);
 
-            // Add file button
-            if primary_action(ui, "Añadir archivos…")
-                && let Some(paths) = rfd::FileDialog::new()
-                    .add_filter("Secuenciación", &["fastq", "fq", "gz", "ab1", "abi"])
-                    .add_filter("FASTQ", &["fastq", "fq", "gz"])
-                    .add_filter("Sanger (ABI)", &["ab1", "abi"])
-                    .pick_files()
+            // Add file buttons
+            ui.horizontal(|ui| {
+                if primary_action(ui, "Añadir archivos…")
+                    && let Some(paths) = rfd::FileDialog::new()
+                        .add_filter("Secuenciación", &["fastq", "fq", "gz", "ab1", "abi"])
+                        .add_filter("FASTQ", &["fastq", "fq", "gz"])
+                        .add_filter("Sanger (ABI)", &["ab1", "abi"])
+                        .pick_files()
                 {
-                    for path in paths {
-                        if !state.paths.contains(&path) && state.paths.len() < 16 {
-                            state.paths.push(path);
-                        }
+                    state.add_single_files(paths);
+                }
+
+                if ui.button("Auto-emparejar").clicked() {
+                    state.auto_pair();
+                }
+
+                if ui.button("Añadir pareado…").clicked()
+                    && let Some(paths) = rfd::FileDialog::new()
+                        .add_filter("Secuenciación", &["fastq", "fq", "gz", "ab1", "abi"])
+                        .pick_files()
+                {
+                    if paths.len() >= 2 {
+                        state.add_pair(paths[0].clone(), paths[1].clone());
                     }
                 }
+            });
 
             ui.add_space(spacing::SP_MD);
 
             // Determine if only ABI files are selected (no quality encoding needed)
-            let only_abi = state
-                .paths
-                .iter()
-                .all(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("ab1" | "abi")));
+            let only_abi = state.only_abi();
 
             // Quality encoding selector (only relevant for FASTQ)
             if only_abi {
@@ -187,14 +413,14 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
             );
 
             if analyze {
-                if state.paths.is_empty() {
+                if state.pairs.is_empty() {
                     state.error = Some("Selecciona al menos un archivo de secuenciación (FASTQ o Sanger).".to_string());
                 } else {
                     let options = SequencingOptions {
                         quality_encoding: state.quality_encoding,
                     };
                     request = Some(SequencingRequest {
-                        paths: state.paths.clone(),
+                        pairs: state.pairs.clone(),
                         options,
                     });
                     state.close();

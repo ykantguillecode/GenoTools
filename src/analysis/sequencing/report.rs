@@ -1,5 +1,6 @@
 //! Sequencing report types.
 
+use crate::formats::abi::ChromatogramData;
 use crate::formats::fastq::QualityEncoding;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -119,6 +120,19 @@ impl ConsensusSequence {
     }
 }
 
+/// Paired-read consensus with merged chromatogram data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedConsensus {
+    pub sequence: String,
+    pub quality: Vec<f32>,
+    pub confidence: Vec<f32>,
+    pub coverage: Vec<usize>,        // 1 or 2 (forward only, reverse only, or both)
+    pub chromatogram: Option<ChromatogramData>,  // merged traces
+    pub forward_chromatogram: Option<ChromatogramData>,
+    pub reverse_chromatogram: Option<ChromatogramData>,
+    pub alignment: Vec<(usize, usize)>,  // (forward_pos, reverse_pos) alignment pairs
+}
+
 /// Complete sequencing analysis report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequencingReport {
@@ -130,8 +144,10 @@ pub struct SequencingReport {
     pub length_histogram: Histogram,
     pub gc_histogram: Histogram,
     pub warnings: Vec<SequencingWarning>,
-    /// Consensus sequence derived from all reads.
+    /// Consensus sequence derived from all reads (single-end or merged paired-end).
     pub consensus: Option<ConsensusSequence>,
+    /// Paired-read consensuses for each forward/reverse pair.
+    pub paired_consensuses: Vec<PairedConsensus>,
 }
 
 impl SequencingReport {

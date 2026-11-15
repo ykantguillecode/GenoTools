@@ -221,6 +221,7 @@ mod tests {
             },
             warnings: vec![],
             consensus: None,
+            paired_consensuses: Vec::new(),
         }
     }
 

@@ -3,14 +3,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::analysis::alignment;
 use crate::analysis::sequencing::histogram::{GcHistogram, LengthHistogram, QualityHistogram};
-use crate::analysis::sequencing::report::ConsensusSequence;
+use crate::analysis::sequencing::report::{ConsensusSequence, PairedConsensus};
 use crate::analysis::sequencing::{
     CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, SequencingOptions,
     SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning,
 };
-use crate::formats::abi::{open_abi, read_base_calls};
+use crate::formats::abi::{open_abi, read_base_calls, ChromatogramData};
 use crate::formats::fastq::{FastqReader, FastqRecord, open_fastq};
+use crate::analysis::iupac::reverse_complement;
 
 /// Accumulates metrics across multiple FASTQ files.
 pub struct SequencingAccumulator {
@@ -582,6 +584,7 @@ impl SequencingAccumulator {
             },
             warnings: self.warnings,
             consensus,
+            paired_consensuses: Vec::new(),
         }
     }
 }
@@ -666,6 +669,276 @@ pub fn analyze_paths(
     });
 
     Ok(accumulator.finalize())
+}
+
+/// Analyze paired sequencing files and generate paired consensuses.
+pub fn analyze_paired_paths(
+    pairs: &[crate::ui::sequencing_dialog::SequencingFilePair],
+    options: &SequencingOptions,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(SequencingProgress),
+) -> Result<SequencingReport, String> {
+    // First, run the standard analysis on all files
+    let all_paths: Vec<PathBuf> = pairs.iter().flat_map(|p| {
+        let mut v = vec![p.forward.clone()];
+        if let Some(rev) = &p.reverse {
+            v.push(rev.clone());
+        }
+        v
+    }).collect();
+
+    let mut report = analyze_paths(&all_paths, options, cancel, progress)?;
+
+    // Now generate paired consensuses for each pair
+    let mut paired_consensuses = Vec::new();
+
+    for pair in pairs {
+        if pair.is_paired {
+            if let Some(reverse_path) = &pair.reverse {
+                if let Ok(paired_consensus) = process_paired_files(
+                    &pair.forward,
+                    reverse_path,
+                    options,
+                    cancel,
+                ) {
+                    paired_consensuses.push(paired_consensus);
+                }
+            }
+        }
+    }
+
+    report.paired_consensuses = paired_consensuses;
+    Ok(report)
+}
+
+/// Process a single forward/reverse pair and generate a paired consensus.
+fn process_paired_files(
+    forward_path: &Path,
+    reverse_path: &Path,
+    options: &SequencingOptions,
+    cancel: &AtomicBool,
+) -> Result<PairedConsensus, String> {
+    // Read forward file
+    let mut forward_progress = |_p: SequencingProgress| {};
+    let mut forward_accumulator = SequencingAccumulator::new(options.clone(), &[forward_path.to_path_buf()]);
+    forward_accumulator.process_file(forward_path, cancel, &mut forward_progress)?;
+
+    // Read reverse file
+    let mut reverse_progress = |_p: SequencingProgress| {};
+    let mut reverse_accumulator = SequencingAccumulator::new(options.clone(), &[reverse_path.to_path_buf()]);
+    reverse_accumulator.process_file(reverse_path, cancel, &mut reverse_progress)?;
+
+    // For ABI files, we can get chromatogram data
+    let (forward_chrom, reverse_chrom) = match (
+        forward_path.extension().and_then(|e| e.to_str()),
+        reverse_path.extension().and_then(|e| e.to_str()),
+    ) {
+        (Some(ext_fwd), Some(ext_rev)) if matches!(ext_fwd.to_lowercase().as_str(), "ab1" | "abi") && matches!(ext_rev.to_lowercase().as_str(), "ab1" | "abi") => {
+            // Read ABI chromatograms
+            let mut fwd_dataset = open_abi(forward_path).map_err(|e| format!("No se pudo abrir {}: {}", forward_path.display(), e))?;
+            let (fwd_seq, fwd_qual, fwd_chrom) = read_base_calls(&mut *fwd_dataset, forward_path).map_err(|e| e.to_string())?;
+
+            let mut rev_dataset = open_abi(reverse_path).map_err(|e| format!("No se pudo abrir {}: {}", reverse_path.display(), e))?;
+            let (rev_seq, rev_qual, rev_chrom) = read_base_calls(&mut *rev_dataset, reverse_path).map_err(|e| e.to_string())?;
+
+            (Some(fwd_chrom), Some(rev_chrom))
+        }
+        _ => (None, None),
+    };
+
+    // Get consensus sequences from accumulators
+    let forward_report = forward_accumulator.finalize();
+    let reverse_report = reverse_accumulator.finalize();
+
+    let forward_consensus = forward_report.consensus.ok_or("No forward consensus")?;
+    let reverse_consensus = reverse_report.consensus.ok_or("No reverse consensus")?;
+
+    // Reverse complement the reverse consensus
+    let reverse_complement_seq = reverse_complement(&reverse_consensus.sequence, false);
+    let mut reverse_complement_quality = reverse_consensus.quality.clone();
+    reverse_complement_quality.reverse();
+    let mut reverse_complement_confidence = reverse_consensus.confidence.clone();
+    reverse_complement_confidence.reverse();
+
+    // Align forward and reverse complement
+    let config = alignment::AlignmentConfig::default(); // dna_global
+    let alignment = alignment::align_pairwise_cancellable(
+        &forward_consensus.sequence,
+        &reverse_complement_seq,
+        &config,
+        cancel,
+    ).ok_or("Alignment cancelled")?;
+
+    // Build consensus from alignment
+    let (consensus_seq, consensus_qual, consensus_conf, consensus_cov) = build_paired_consensus(
+        &forward_consensus.sequence,
+        &forward_consensus.quality,
+        &forward_consensus.confidence,
+        &reverse_complement_seq,
+        &reverse_complement_quality,
+        &reverse_complement_confidence,
+        &alignment,
+    );
+
+    // Merge chromatograms if available
+    let merged_chromatogram = if let (Some(fwd_chrom), Some(rev_chrom)) = (&forward_chrom, &reverse_chrom) {
+        Some(merge_chromatograms(fwd_chrom, rev_chrom, &alignment))
+    } else {
+        None
+    };
+
+    // Extract alignment pairs from aligned strings
+    let alignment_pairs = extract_alignment_pairs(&alignment);
+
+    Ok(crate::analysis::sequencing::report::PairedConsensus {
+        sequence: consensus_seq,
+        quality: consensus_qual,
+        confidence: consensus_conf,
+        coverage: consensus_cov,
+        chromatogram: merged_chromatogram,
+        forward_chromatogram: forward_chrom,
+        reverse_chromatogram: reverse_chrom,
+        alignment: alignment_pairs,
+    })
+}
+
+/// Build consensus from forward and reverse complement alignment.
+fn build_paired_consensus(
+    fwd_seq: &str,
+    fwd_qual: &[f32],
+    fwd_conf: &[f32],
+    rev_seq: &str,
+    rev_qual: &[f32],
+    rev_conf: &[f32],
+    alignment: &alignment::Alignment,
+) -> (String, Vec<f32>, Vec<f32>, Vec<usize>) {
+    let mut consensus_seq = String::new();
+    let mut consensus_qual = Vec::new();
+    let mut consensus_conf = Vec::new();
+    let mut consensus_cov = Vec::new();
+
+    let q_aligned = alignment.query_aligned.as_bytes();
+    let t_aligned = alignment.target_aligned.as_bytes();
+    let midline = alignment.midline.as_bytes();
+
+    let mut fwd_pos = alignment.query_start;
+    let mut rev_pos = alignment.target_start;
+
+    for i in 0..q_aligned.len().min(t_aligned.len()).min(midline.len()) {
+        let q_char = q_aligned[i] as char;
+        let t_char = t_aligned[i] as char;
+        let mid_char = midline[i] as char;
+
+        if q_char != '-' && t_char != '-' {
+            // Match or mismatch - both have bases
+            let fwd_base = q_char;
+            let rev_base = t_char;
+
+            let fwd_q = if fwd_pos < fwd_qual.len() { fwd_qual[fwd_pos] } else { 0.0 };
+            let rev_q = if rev_pos < rev_qual.len() { rev_qual[rev_pos] } else { 0.0 };
+            let fwd_c = if fwd_pos < fwd_conf.len() { fwd_conf[fwd_pos] } else { 0.0 };
+            let rev_c = if rev_pos < rev_conf.len() { rev_conf[rev_pos] } else { 0.0 };
+
+            // Pick base with higher quality
+            let (base, qual, conf) = if fwd_q >= rev_q {
+                (fwd_base, fwd_q, fwd_c)
+            } else {
+                (rev_base, rev_q, rev_c)
+            };
+
+            consensus_seq.push(base);
+            consensus_qual.push(qual);
+            consensus_conf.push(conf);
+            consensus_cov.push(2);
+
+            fwd_pos += 1;
+            rev_pos += 1;
+        } else if q_char != '-' {
+            // Insertion in forward (gap in reverse)
+            let base = q_char;
+            let qual = if fwd_pos < fwd_qual.len() { fwd_qual[fwd_pos] } else { 0.0 };
+            let conf = if fwd_pos < fwd_conf.len() { fwd_conf[fwd_pos] } else { 0.0 };
+            consensus_seq.push(base);
+            consensus_qual.push(qual);
+            consensus_conf.push(conf * 0.5); // Lower confidence for single-read
+            consensus_cov.push(1);
+            fwd_pos += 1;
+        } else if t_char != '-' {
+            // Deletion in forward (gap in forward, base in reverse)
+            let base = t_char;
+            let qual = if rev_pos < rev_qual.len() { rev_qual[rev_pos] } else { 0.0 };
+            let conf = if rev_pos < rev_conf.len() { rev_conf[rev_pos] } else { 0.0 };
+            consensus_seq.push(base);
+            consensus_qual.push(qual);
+            consensus_conf.push(conf * 0.5); // Lower confidence for single-read
+            consensus_cov.push(1);
+            rev_pos += 1;
+        }
+    }
+
+    // Add remaining forward bases
+    while fwd_pos < fwd_seq.len() {
+        let base = fwd_seq.as_bytes()[fwd_pos] as char;
+        let qual = if fwd_pos < fwd_qual.len() { fwd_qual[fwd_pos] } else { 0.0 };
+        let conf = if fwd_pos < fwd_conf.len() { fwd_conf[fwd_pos] } else { 0.0 };
+        consensus_seq.push(base);
+        consensus_qual.push(qual);
+        consensus_conf.push(conf * 0.5);
+        consensus_cov.push(1);
+        fwd_pos += 1;
+    }
+
+    // Add remaining reverse bases
+    while rev_pos < rev_seq.len() {
+        let base = rev_seq.as_bytes()[rev_pos] as char;
+        let qual = if rev_pos < rev_qual.len() { rev_qual[rev_pos] } else { 0.0 };
+        let conf = if rev_pos < rev_conf.len() { rev_conf[rev_pos] } else { 0.0 };
+        consensus_seq.push(base);
+        consensus_qual.push(qual);
+        consensus_conf.push(conf * 0.5);
+        consensus_cov.push(1);
+        rev_pos += 1;
+    }
+
+    (consensus_seq, consensus_qual, consensus_conf, consensus_cov)
+}
+
+/// Extract alignment pairs (forward_pos, reverse_pos) from alignment strings.
+fn extract_alignment_pairs(alignment: &alignment::Alignment) -> Vec<(usize, usize)> {
+    let q_aligned = alignment.query_aligned.as_bytes();
+    let t_aligned = alignment.target_aligned.as_bytes();
+
+    let mut fwd_pos = alignment.query_start;
+    let mut rev_pos = alignment.target_start;
+    let mut pairs = Vec::new();
+
+    for i in 0..q_aligned.len().min(t_aligned.len()) {
+        let q_char = q_aligned[i] as char;
+        let t_char = t_aligned[i] as char;
+
+        if q_char != '-' && t_char != '-' {
+            pairs.push((fwd_pos, rev_pos));
+            fwd_pos += 1;
+            rev_pos += 1;
+        } else if q_char != '-' {
+            fwd_pos += 1;
+        } else if t_char != '-' {
+            rev_pos += 1;
+        }
+    }
+
+    pairs
+}
+
+/// Merge forward and reverse chromatograms based on alignment.
+fn merge_chromatograms(
+    fwd_chrom: &ChromatogramData,
+    rev_chrom: &ChromatogramData,
+    _alignment: &alignment::Alignment,
+) -> ChromatogramData {
+    // This is a simplified merge - in reality you'd map traces through the alignment
+    // For now, just return the forward chromatogram as the primary
+    fwd_chrom.clone()
 }
 
 #[cfg(test)]

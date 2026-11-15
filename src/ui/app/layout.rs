@@ -78,6 +78,11 @@ impl GeneRs {
                     5u8.hash(&mut hasher);
                     state.report.dataset_name.hash(&mut hasher);
                 }
+                Tab::SequenceEditor(state) => {
+                    6u8.hash(&mut hasher);
+                    state.document.data.sequence.name.hash(&mut hasher);
+                    state.document.is_dirty().hash(&mut hasher);
+                }
             }
         }
 
@@ -278,8 +283,9 @@ impl GeneRs {
 }
 
 impl eframe::App for GeneRs {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::TRANSPARENT.to_array()
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let c = visuals.window_fill;
+        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, c.a() as f32 / 255.0]
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -816,6 +822,14 @@ impl eframe::App for GeneRs {
         self.alignment_dialog(&ctx);
         self.sequencing_dialog(&ctx);
         self.background_job_ui(&ctx);
+
+        // Check for "Open in Editor" signal from sequencing results
+        if let Some(paired) = ctx.memory(|mem| {
+            mem.data
+                .get_temp::<crate::analysis::sequencing::PairedConsensus>(egui::Id::unique("open_sequencing_editor"))
+        }) {
+            self.open_sequence_editor(paired);
+        }
 
         window_frame.finish(ui);
     }

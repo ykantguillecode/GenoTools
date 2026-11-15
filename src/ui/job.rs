@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::analysis::alignment::{self, Alignment, AlignmentConfig};
 use crate::analysis::msa::{self, MsaInput, MsaResult};
-use crate::analysis::sequencing::{SequencingOptions, SequencingReport, analyze_paths};
+use crate::analysis::sequencing::{SequencingOptions, SequencingReport, analyze_paired_paths};
 use crate::features::{FeatureLibrary, FeatureMatch, MatchOptions};
 use crate::model::{Feature, SeqKind, Sequence};
 use crate::session::{StoredDocument, save_session_snapshots};
@@ -70,7 +70,7 @@ pub(crate) struct FeatureAlignmentsJob {
 }
 
 pub(crate) struct SequencingJob {
-    pub paths: Vec<PathBuf>,
+    pub pairs: Vec<crate::ui::sequencing_dialog::SequencingFilePair>,
     pub options: SequencingOptions,
 }
 
@@ -103,7 +103,8 @@ impl JobRequest {
                 format!("Alineando la feature «{}»…", job.feature.name)
             }
             Self::Sequencing(job) => {
-                format!("Analizando {} archivo(s) FASTQ…", job.paths.len())
+                let total_files: usize = job.pairs.iter().map(|p| if p.is_paired { 2 } else { 1 }).sum();
+                format!("Analizando {} archivo(s) de secuenciación…", total_files)
             }
             Self::Autosave(_) => "Autoguardando sesión…".to_owned(),
         }
@@ -424,7 +425,7 @@ fn run_find_similar(job: FindSimilarJob, cancel: &AtomicBool, progress: &Arc<Ato
 
 fn run_sequencing(job: SequencingJob, cancel: &AtomicBool, _progress: &Arc<AtomicU32>) -> JobResult {
     let mut progress = |_p: crate::analysis::sequencing::SequencingProgress| {};
-    let report = analyze_paths(&job.paths, &job.options, cancel, &mut progress);
+    let report = analyze_paired_paths(&job.pairs, &job.options, cancel, &mut progress);
     JobResult::Sequencing(Box::new(report))
 }
 

@@ -1,7 +1,9 @@
 use super::*;
 
+use crate::analysis::sequencing::PairedConsensus;
 use crate::ui::layout;
 use crate::ui::overlay;
+use crate::ui::sequence_editor::SequenceEditorState;
 
 impl GeneRs {
     pub(super) fn open_sequence(&mut self, path: PathBuf) {
@@ -60,6 +62,34 @@ impl GeneRs {
                 self.error = Some(format!("{}: {error}", home::file_name(&path),));
             }
         }
+    }
+
+    /// Open a sequence editor tab from a paired consensus result.
+    pub(super) fn open_sequence_editor(&mut self, paired: PairedConsensus) {
+        // Extract chromatogram data from the paired consensus
+        let forward_chromatogram = paired.forward_chromatogram.clone().unwrap_or_default();
+        let reverse_chromatogram = paired.reverse_chromatogram.clone().unwrap_or_default();
+
+        // We need the forward sequence and quality scores.
+        // The forward chromatogram's base_positions correspond to the forward sequence.
+        // For now, use the consensus sequence as the primary sequence.
+        let name = format!("{} (consenso)", paired.sequence.chars().take(20).collect::<String>());
+
+        let state = SequenceEditorState::from_paired_consensus(
+            forward_chromatogram,
+            paired.sequence.clone(),  // forward sequence (using consensus as approximation)
+            vec![30; paired.sequence.len()],  // placeholder quality
+            reverse_chromatogram,
+            String::new(),  // reverse sequence
+            vec![],         // reverse quality
+            paired.sequence.clone(),
+            paired.quality,
+            paired.confidence,
+            name,
+        );
+
+        self.tabs.push(Tab::SequenceEditor(Box::new(state)));
+        self.active = self.tabs.len() - 1;
     }
 
     pub(super) fn remember_session(&mut self, path: &PathBuf) {

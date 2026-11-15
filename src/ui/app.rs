@@ -25,6 +25,7 @@ use crate::ui::msa_results_page;
 use crate::ui::msa_results_page::MsaResultsState;
 use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
+use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::status_bar;
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
@@ -59,6 +60,7 @@ pub enum Tab {
     AlignmentResults(Box<AlignmentResultsState>),
     MsaResults(Box<MsaResultsState>),
     SequencingResults(Box<SequencingResultsState>),
+    SequenceEditor(Box<SequenceEditorState>),
 }
 
 impl Tab {
@@ -121,6 +123,16 @@ impl Tab {
 
             Self::SequencingResults(state) => {
                 format!("Secuenciación: {}", state.report.dataset_name)
+            }
+
+            Self::SequenceEditor(state) => {
+                let name = &state.document.data.sequence.name;
+
+                if state.document.is_dirty() {
+                    format!("{name} •")
+                } else {
+                    name.clone()
+                }
             }
         }
     }

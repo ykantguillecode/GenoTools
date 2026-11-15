@@ -1,4 +1,13 @@
-/target
+/target/
+/graphify-out/
+/.freebuff/
+/.github/
+/.idea/
+/tests/
+
+*.fa
+*.ab1
+
 **/tests/snapshots/**/*.diff.png
 **/tests/snapshots/**/*.new.png
 **/tests/snapshots/**/*.old.png
