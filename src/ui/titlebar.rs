@@ -1,10 +1,13 @@
 use crate::ui::theme::palette;
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, PointerButton, Rect, Sense, ViewportCommand, vec2,
+    self, Align, Align2, Color32, FontId, KeyboardShortcut, Layout, PointerButton, Rect, Sense,
+    ViewportCommand, vec2,
 };
 
 use crate::home::HomeAction;
 use crate::seqview::DocTab;
+use crate::ui::commands::{self, Command, MenuEntry};
+use crate::ui::layout::ellipsis_galley;
 
 const HEIGHT: f32 = 32.0;
 const MENU_LEFT: f32 = 84.0;
@@ -15,20 +18,24 @@ fn traffic_colors(p: &crate::ui::theme::Palette) -> [Color32; 3] {
 }
 
 /// Lo que los menús necesitan saber del estado de la aplicación.
-pub struct MenuState {
+pub struct MenuState<'a> {
     pub has_doc: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub has_selection: bool,
     pub tab: Option<DocTab>,
-    pub tabs: Vec<String>,
+    pub tabs: &'a [String],
     pub active: usize,
     pub has_session_path: bool,
     pub sequence_docs: usize,
+    pub pcr_panel_open: bool,
+    pub gel_panel_open: bool,
+    pub common_features_open: bool,
+    pub project_panel_open: bool,
 }
 
 /// Devuelve true si se ha pedido cerrar la aplicación (botón rojo o File → Quit).
-pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState, action: &mut HomeAction) -> bool {
+pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut HomeAction) -> bool {
     let p = palette(ui);
     let mut close = false;
     egui::Panel::top("title_bar")
@@ -37,13 +44,27 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState, action: &mut HomeAct
             let (rect, bar) =
                 ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
 
-            ui.painter().text(
-                rect.right_center() - vec2(14.0, 0.0),
-                Align2::RIGHT_CENTER,
-                title,
-                FontId::proportional(13.0),
-                p.fg_muted,
-            );
+            // Accessibility: draggable title bar
+            bar.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::TitleBar,
+                    true,
+                    "Barra de título (doble clic para maximizar, arrastrar para mover)",
+                )
+            });
+
+            let compact = rect.width() < 560.0;
+
+            if !compact && rect.width() >= 820.0 {
+                let max_width = (rect.width() * 0.28).clamp(140.0, 280.0);
+                let title_galley =
+                    ellipsis_galley(ui, title, FontId::proportional(13.0), p.fg_muted, max_width);
+                let pos = egui::pos2(
+                    rect.right() - 14.0 - title_galley.size().x,
+                    rect.center().y - title_galley.size().y / 2.0,
+                );
+                ui.painter().galley(pos, title_galley, p.fg_muted);
+            }
 
             let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
             if bar.double_clicked() {
@@ -58,28 +79,38 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState, action: &mut HomeAct
 
             let menu_rect = Rect::from_min_max(
                 rect.left_top() + vec2(MENU_LEFT, 0.0),
-                rect.right_bottom() - vec2(110.0, 0.0),
+                rect.right_bottom() - vec2(if compact { 8.0 } else { 110.0 }, 0.0),
             );
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(menu_rect)
                     .layout(Layout::left_to_right(Align::Center)),
                 |ui| {
-                    egui::MenuBar::new().ui(ui, |ui| {
-                        if menus(ui, st, action) {
-                            close = true;
-                        }
-                    });
+                    if compact {
+                        // En ventanas estrechas los siete menús no caben:
+                        // un único botón los agrupa como submenús.
+                        ui.menu_button("Menú", |ui| {
+                            if menus(ui, st, action) {
+                                close = true;
+                            }
+                        });
+                    } else {
+                        egui::MenuBar::new().ui(ui, |ui| {
+                            if menus(ui, st, action) {
+                                close = true;
+                            }
+                        });
+                    }
                 },
             );
         });
     close
 }
 
-fn item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+fn item(ui: &mut egui::Ui, label: &str, shortcut: Option<KeyboardShortcut>, enabled: bool) -> bool {
     let mut b = egui::Button::new(label);
-    if !shortcut.is_empty() {
-        b = b.shortcut_text(shortcut);
+    if let Some(shortcut) = shortcut {
+        b = b.shortcut_text(ui.ctx().format_shortcut(&shortcut));
     }
     ui.add_enabled(enabled, b).clicked()
 }
@@ -90,145 +121,27 @@ fn check_item(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> 
 }
 
 /// Dibuja los menús; devuelve true si se ha elegido Quit.
-fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
+fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) -> bool {
     let mut quit = false;
 
     ui.menu_button("Archivo", |ui| {
-        // Guardar actúa sobre la sesión completa, no solo sobre la
-        // pestaña activa; por eso también está disponible desde Home.
-        let can_save = st.sequence_docs >= 1;
-
-        if item(ui, "Nueva secuencia", "", true) {
-            *action = HomeAction::NewSequence;
-        }
-        if item(ui, "Abrir archivo…", "", true) {
-            *action = HomeAction::OpenFile;
-        }
-        if item(ui, "Abrir sesión…", "", true) {
-            *action = HomeAction::OpenSession;
-        }
-        if item(ui, "Abrir carpeta…", "", true) {
-            *action = HomeAction::OpenFolder;
-        }
-        ui.separator();
-        if item(ui, "Guardar", "Ctrl+S", can_save) {
-            *action = HomeAction::Save;
-        }
-        if item(ui, "Guardar como…", "Ctrl+Shift+S", can_save) {
-            *action = HomeAction::SaveAs;
-        }
-        if item(ui, "Guardar todo", "", can_save) {
-            *action = HomeAction::SaveAll;
-        }
-        if item(ui, "Exportar secuencia…", "", st.has_doc) {
-            *action = HomeAction::Export;
-        }
-        ui.separator();
-
-        if item(ui, "Guardar sesión", "Ctrl+Alt+S", can_save) {
-            *action = HomeAction::SaveSession;
-        }
-
-        if item(ui, "Guardar sesión como…", "Ctrl+Alt+Shift+S", can_save) {
-            *action = HomeAction::SaveSessionAs;
-        }
-        ui.separator();
-        if item(ui, "Cerrar pestaña", "", st.active != 0) {
-            *action = HomeAction::CloseTab(st.active);
-        }
-        if item(ui, "Salir", "", true) {
-            quit = true;
-        }
+        quit |= menu_entries(ui, commands::FILE_MENU, st, action);
     });
 
     ui.menu_button("Editar", |ui| {
-        if item(ui, "Deshacer", "Ctrl+Z", st.can_undo) {
-            *action = HomeAction::Undo;
-        }
-        if item(ui, "Rehacer", "Ctrl+Y", st.can_redo) {
-            *action = HomeAction::Redo;
-        }
-        ui.separator();
-        if item(ui, "Copiar", "Ctrl+C", st.has_selection) {
-            *action = HomeAction::Copy;
-        }
-        if item(ui, "Seleccionar todo", "Ctrl+A", st.has_doc) {
-            *action = HomeAction::SelectAll;
-        }
-        ui.separator();
-        if item(ui, "Buscar…", "Ctrl+F", st.has_doc) {
-            *action = HomeAction::Find;
-        }
-        ui.separator();
-        if item(ui, "Duplicar documento", "", st.has_doc) {
-            *action = HomeAction::DuplicateDocument;
-        }
-        if item(ui, "Abrir selección en pestaña nueva", "", st.has_selection) {
-            *action = HomeAction::OpenSelection;
-        }
-        if item(
-            ui,
-            "Crear documento desde la selección",
-            "",
-            st.has_selection,
-        ) {
-            *action = HomeAction::CreateFromSelection;
-        }
-        ui.separator();
-        if item(ui, "Crear copia versionada", "", st.has_doc) {
-            *action = HomeAction::CreateVersionedCopy;
-        }
-        if item(ui, "Generar informe…", "", st.has_doc) {
-            *action = HomeAction::GenerateReport;
-        }
-        if item(ui, "Guardar copia versionada…", "", st.has_session_path) {
-            *action = HomeAction::SaveVersionedCopy;
-        }
+        quit |= menu_entries(ui, commands::EDIT_MENU, st, action);
+    });
+
+    ui.menu_button("Documento", |ui| {
+        quit |= menu_entries(ui, commands::DOCUMENT_MENU, st, action);
     });
 
     ui.menu_button("Ver", |ui| {
-        for (tab, name) in [
-            (DocTab::Map, "Mapa"),
-            (DocTab::Sequence, "Secuencia"),
-            (DocTab::Enzymes, "Enzimas"),
-            (DocTab::Primers, "Primers"),
-        ] {
-            if check_item(ui, name, st.tab == Some(tab), st.has_doc) {
-                *action = HomeAction::SetDocTab(tab);
-            }
-        }
-        ui.separator();
-        if item(ui, "Restablecer zoom", "", st.has_doc) {
-            *action = HomeAction::ResetZoom;
-        }
+        quit |= menu_entries(ui, commands::VIEW_MENU, st, action);
     });
 
-    ui.menu_button("Acciones", |ui| {
-        if item(ui, "PCR", "", st.has_doc) {
-            *action = HomeAction::TogglePcrPanel;
-        }
-        if item(ui, "Gel", "", st.has_doc) {
-            *action = HomeAction::ToggleGelPanel;
-        }
-        if item(ui, "PCR por solapamiento", "", st.sequence_docs >= 2) {
-            *action = HomeAction::OpenAssembly;
-        }
-    });
-
-    ui.menu_button("Herramientas", |ui| {
-        if item(ui, "Alinear secuencias…", "", st.sequence_docs >= 1) {
-            *action = HomeAction::OpenAlignmentDialog;
-        }
-        ui.separator();
-        if item(ui, "Panel de features comunes", "", st.sequence_docs >= 1) {
-            *action = HomeAction::ToggleCommonFeaturesPanel;
-        }
-        if item(ui, "Buscar features comunes", "", st.sequence_docs >= 1) {
-            *action = HomeAction::ScanCommonFeatures;
-        }
-        if item(ui, "Biblioteca de features…", "", st.sequence_docs >= 1) {
-            *action = HomeAction::OpenFeatureLibrary;
-        }
+    ui.menu_button("Análisis", |ui| {
+        quit |= menu_entries(ui, commands::ANALYSIS_MENU, st, action);
     });
 
     ui.menu_button("Ventana", |ui| {
@@ -242,6 +155,42 @@ fn menus(ui: &mut egui::Ui, st: &MenuState, action: &mut HomeAction) -> bool {
     ui.menu_button("Ayuda", |ui| {
         ui.label(format!("gene-rs {}", env!("CARGO_PKG_VERSION")));
     });
+
+    quit
+}
+
+fn menu_entries(
+    ui: &mut egui::Ui,
+    entries: &[MenuEntry],
+    st: &MenuState<'_>,
+    action: &mut HomeAction,
+) -> bool {
+    let mut quit = false;
+
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                ui.separator();
+            }
+            MenuEntry::Command(command) => {
+                let command = *command;
+                let enabled = command.enabled(st);
+                let clicked = if let Some(selected) = command.selected(st) {
+                    check_item(ui, command.label(), selected, enabled)
+                } else {
+                    item(ui, command.label(), command.shortcut(), enabled)
+                };
+
+                if clicked {
+                    if command == Command::Quit {
+                        quit = true;
+                    } else {
+                        *action = command.action(st);
+                    }
+                }
+            }
+        }
+    }
 
     quit
 }
@@ -333,6 +282,15 @@ pub fn show_dialog(ui: &mut egui::Ui, title: &str) -> bool {
         .show(ui, |ui| {
             let (rect, bar) =
                 ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
+
+            // Accessibility: draggable dialog title bar
+            bar.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::TitleBar,
+                    true,
+                    "Barra de título del diálogo (doble clic para maximizar, arrastrar para mover)",
+                )
+            });
 
             let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
 

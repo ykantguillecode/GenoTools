@@ -1,5 +1,10 @@
 use super::*;
 
+use crate::ui::layout;
+use crate::ui::overlay;
+use crate::ui::sequencing_dialog;
+use crate::ui::sequencing_results_page::SequencingResultsState;
+
 impl GeneRs {
     pub(super) fn request_close(&mut self, index: usize) {
         let dirty = matches!(
@@ -32,7 +37,7 @@ impl GeneRs {
         let mut choice = None;
 
         let modal = egui::Modal::new(egui::Id::NULL.with("unsaved_modal")).show(ctx, |ui| {
-            ui.set_width(430.0);
+            ui.set_width(overlay::dialog_width(ctx, 430.0));
 
             ui.heading("Cambios pendientes");
 
@@ -48,23 +53,25 @@ impl GeneRs {
 
             ui.add_space(spacing::SP_MD);
 
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Exportar secuencia…").clicked() {
-                    choice = Some(Choice::Export);
-                }
+            let (save, discard, secondary) = layout::dialog_action_bar(
+                ui,
+                "Guardar",
+                Some("Descartar y cerrar"),
+                &["Exportar secuencia…", "Cancelar"],
+            );
 
-                if ui.button("Guardar").clicked() {
-                    choice = Some(Choice::SaveSession);
-                }
-
-                if ui.button("Descartar y cerrar").clicked() {
-                    choice = Some(Choice::Discard);
-                }
-
-                if ui.button("Cancelar").clicked() {
-                    choice = Some(Choice::Cancel);
-                }
-            });
+            if save {
+                choice = Some(Choice::SaveSession);
+            }
+            if discard {
+                choice = Some(Choice::Discard);
+            }
+            if secondary.first().copied().unwrap_or(false) {
+                choice = Some(Choice::Export);
+            }
+            if secondary.get(1).copied().unwrap_or(false) {
+                choice = Some(Choice::Cancel);
+            }
         });
 
         if choice.is_none() && modal.should_close() {
@@ -146,7 +153,7 @@ impl GeneRs {
         let mut choice = None;
 
         let modal = egui::Modal::new(egui::Id::NULL.with("open_session_modal")).show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(overlay::dialog_width(ctx, 460.0));
 
             ui.heading("Cambios pendientes");
 
@@ -170,19 +177,22 @@ impl GeneRs {
 
             ui.add_space(spacing::SP_MD);
 
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Guardar y abrir").clicked() {
-                    choice = Some(Choice::SaveSession);
-                }
+            let (save, discard, secondary) = layout::dialog_action_bar(
+                ui,
+                "Guardar y abrir",
+                Some("Descartar y abrir"),
+                &["Cancelar"],
+            );
 
-                if ui.button("Descartar y abrir").clicked() {
-                    choice = Some(Choice::Discard);
-                }
-
-                if ui.button("Cancelar").clicked() {
-                    choice = Some(Choice::Cancel);
-                }
-            });
+            if save {
+                choice = Some(Choice::SaveSession);
+            }
+            if discard {
+                choice = Some(Choice::Discard);
+            }
+            if secondary.first().copied().unwrap_or(false) {
+                choice = Some(Choice::Cancel);
+            }
         });
 
         if choice.is_none() && modal.should_close() {
@@ -262,6 +272,30 @@ impl GeneRs {
                 DialogResult::Pairwise(request) => self.start_pairwise_job(request),
                 DialogResult::Multiple(request) => self.start_msa_job(request),
             }
+        }
+    }
+
+    pub(super) fn sequencing_dialog(&mut self, ctx: &egui::Context) {
+        if !self.sequencing_dialog.open {
+            return;
+        }
+
+        let output = sequencing_dialog::show(ctx, &mut self.sequencing_dialog);
+
+        if let Some(request) = output {
+            if self.background_job.is_some() {
+                self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                return;
+            }
+
+            let job = crate::ui::job::SequencingJob {
+                paths: request.paths,
+                options: request.options,
+            };
+
+            self.background_job = Some(BackgroundJob::start(JobRequest::Sequencing(job)));
+            self.error = None;
+            self.notice = Some("Análisis de secuenciación iniciado en segundo plano.".to_owned());
         }
     }
 
@@ -440,12 +474,12 @@ impl GeneRs {
                 query_offset,
             } => {
                 self.tabs
-                    .push(Tab::AlignmentResults(AlignmentResultsState::new(
+                    .push(Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
                         alignment,
                         query_doc_name,
                         query_doc_tab,
                         query_offset,
-                    )));
+                    ))));
                 self.active = self.tabs.len() - 1;
                 self.error = None;
                 self.notice = Some(
@@ -454,7 +488,7 @@ impl GeneRs {
             }
             JobResult::Msa(Ok(result)) => {
                 self.tabs
-                    .push(Tab::MsaResults(MsaResultsState::new(result)));
+                    .push(Tab::MsaResults(Box::new(MsaResultsState::new(result))));
                 self.active = self.tabs.len() - 1;
                 self.error = None;
                 self.notice = Some(
@@ -559,12 +593,12 @@ impl GeneRs {
                 let target_start = alignment.target_start + 1;
                 let target_end = alignment.target_end;
                 self.tabs
-                    .push(Tab::AlignmentResults(AlignmentResultsState::new(
+                    .push(Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
                         alignment,
                         format!("Feature: {label}"),
                         None,
                         0,
-                    )));
+                    ))));
                 self.active = self.tabs.len() - 1;
                 self.error = None;
                 self.notice = Some(format!(
@@ -584,6 +618,23 @@ impl GeneRs {
                 }
                 self.notice = Some("Trabajo cancelado.".to_owned());
             }
+            JobResult::Sequencing(result) => match *result {
+                Ok(report) => {
+                    self.tabs.push(Tab::SequencingResults(Box::new(
+                        SequencingResultsState::new(report),
+                    )));
+                    self.active = self.tabs.len() - 1;
+                    self.error = None;
+                    self.notice = Some(
+                            "Análisis de secuenciación completado. Resultados abiertos en una pestaña nueva."
+                                .to_owned(),
+                        );
+                }
+                Err(error) => {
+                    self.notice = None;
+                    self.error = Some(format!("No se pudo analizar: {error}"));
+                }
+            },
             JobResult::Autosave { success, error } => {
                 if success {
                     self.last_autosave = Some(Instant::now());
@@ -605,19 +656,46 @@ impl GeneRs {
         if let Some(job) = &self.background_job {
             let mut cancel = false;
 
-            egui::Window::new("Trabajo en curso")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            egui::Area::new(egui::Id::unique("background_job_card"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+                .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(job.label());
-                    });
-                    ui.weak(format!("{:.1}s", job.elapsed().as_secs_f32()));
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
+                    let p = crate::ui::theme::palette(ui);
+
+                    egui::Frame::popup(ui.style())
+                        .fill(p.surface)
+                        .stroke(egui::Stroke::new(1.0, p.border_strong))
+                        .corner_radius(8)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.set_max_width(320.0);
+
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.strong(job.label());
+                            });
+
+                            if let Some(progress) = job.progress() {
+                                ui.add_space(4.0);
+                                let progress_bar = egui::ProgressBar::new(progress)
+                                    .animate(true)
+                                    .show_percentage()
+                                    .fill(p.success);
+                                ui.add(progress_bar);
+                            }
+
+                            ui.horizontal(|ui| {
+                                ui.weak(format!("{:.1}s", job.elapsed().as_secs_f32()));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Cancelar").clicked() {
+                                            cancel = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
                 });
 
             ctx.request_repaint_after(Duration::from_millis(100));

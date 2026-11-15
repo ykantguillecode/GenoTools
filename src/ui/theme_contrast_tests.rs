@@ -6,7 +6,7 @@
 mod tests {
     use eframe::egui::Color32;
 
-    use super::super::theme::Palette;
+    use super::super::theme::{Palette, Theme, visuals_for_theme};
 
     fn luminance(color: Color32) -> f32 {
         let channel = |value: u8| {
@@ -69,6 +69,52 @@ mod tests {
                     "fg no alcanza 4.5:1 sobre la selección: {ratio:.2}:1"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn interaction_states_are_distinct_from_the_surface() {
+        for palette in [Palette::DARK, Palette::LIGHT] {
+            for (name, fill) in [
+                ("surface_hover", palette.surface_hover),
+                ("surface_active", palette.surface_active),
+            ] {
+                let ratio = contrast(fill, palette.surface);
+
+                assert!(
+                    ratio >= 1.25,
+                    "{name} no se distingue de surface: {ratio:.2}:1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_edit_background_meets_text_contrast() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let palette = Palette::for_theme(theme);
+            let visuals = visuals_for_theme(theme);
+            let ratio = contrast(palette.fg, visuals.extreme_bg_color);
+
+            assert!(
+                ratio >= 4.5,
+                "fg no alcanza 4.5:1 sobre el fondo de edición: {ratio:.2}:1"
+            );
+        }
+    }
+
+    #[test]
+    fn window_border_meets_non_text_contrast() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let palette = Palette::for_theme(theme);
+            let visuals = visuals_for_theme(theme);
+            let ratio = contrast(visuals.window_stroke.color, palette.bg);
+
+            assert_eq!(visuals.window_stroke.color, palette.border_strong);
+            assert!(
+                ratio >= 3.0,
+                "el borde de ventana no alcanza 3:1 sobre bg: {ratio:.2}:1"
+            );
         }
     }
 

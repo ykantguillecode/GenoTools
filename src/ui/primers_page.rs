@@ -368,6 +368,7 @@ pub(crate) fn show_editor(ctx: &egui::Context, data: &mut DocumentData, view: &m
     if let Some(mut designer) = state.designer.take() {
         match designer.show(ctx, &data.sequence, &data.reaction, &data.primers) {
             Some(DesignerResult::Cancel) => {
+                // Designer closed, don't restore it
                 ctx.request_repaint();
             }
 
@@ -379,6 +380,7 @@ pub(crate) fn show_editor(ctx: &egui::Context, data: &mut DocumentData, view: &m
             }
 
             None => {
+                // Still open, restore it
                 state.designer = Some(designer);
             }
         }

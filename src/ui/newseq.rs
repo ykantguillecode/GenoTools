@@ -3,6 +3,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, StrokeKind};
 use crate::home::HomeAction;
 use crate::icons;
 use crate::model::SeqKind;
+use crate::ui::layout::activated;
 
 const CARD: f32 = 150.0;
 const GAP: f32 = 10.0;
@@ -17,34 +18,28 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
     ui.horizontal_wrapped(|ui| {
         ui.add_space(pad);
         ui.spacing_mut().item_spacing.x = GAP;
-        if card(
+        if activated(&card(
             ui,
             icons::dna(),
             "+ archivo de ADN",
             Color32::from_rgb(220, 70, 60),
-        )
-        .clicked()
-        {
+        )) {
             *action = HomeAction::CreateSequence(SeqKind::Dna);
         }
-        if card(
+        if activated(&card(
             ui,
             icons::rna(),
             "+ archivo de ARN",
             Color32::from_rgb(60, 180, 90),
-        )
-        .clicked()
-        {
+        )) {
             *action = HomeAction::CreateSequence(SeqKind::Rna);
         }
-        if card(
+        if activated(&card(
             ui,
             icons::protein(),
             "+ archivo de proteína",
             Color32::from_rgb(70, 170, 210),
-        )
-        .clicked()
-        {
+        )) {
             *action = HomeAction::CreateSequence(SeqKind::Protein);
         }
     });

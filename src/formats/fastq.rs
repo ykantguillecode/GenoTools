@@ -1,0 +1,480 @@
+//! FASTQ parser with streaming support for `.fastq`, `.fq`, `.fastq.gz`, `.fq.gz`.
+//!
+//! The parser reads records one at a time, reuses buffers, and supports both
+//! Phred+33 and Phred+64 quality encodings.
+
+use std::io::{self, BufRead, BufReader};
+use std::path::Path;
+
+use flate2::read::GzDecoder;
+
+/// Quality score encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum QualityEncoding {
+    /// Phred+33 (Illumina 1.8+, Sanger) — default.
+    #[default]
+    Phred33,
+    /// Phred+64 (Illumina 1.3–1.7).
+    Phred64,
+}
+
+impl QualityEncoding {
+    /// Convert a quality character to a Phred score.
+    pub fn to_phred(self, c: u8) -> Result<u8, FastqError> {
+        let q = match self {
+            QualityEncoding::Phred33 => c.saturating_sub(33),
+            QualityEncoding::Phred64 => c.saturating_sub(64),
+        };
+        if q > 93 {
+            return Err(FastqError::QualityOutOfRange {
+                path: String::new(),
+                record: 0,
+                line: 0,
+                encoding: self,
+            });
+        }
+        Ok(q)
+    }
+}
+
+/// Errors that can occur while parsing FASTQ.
+#[derive(Debug, thiserror::Error)]
+pub enum FastqError {
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+
+    #[error("file {path}: record {record}: line {line}: expected '@' at start of header")]
+    MissingAt {
+        path: String,
+        record: usize,
+        line: usize,
+    },
+
+    #[error("file {path}: record {record}: empty sequence")]
+    EmptySequence { path: String, record: usize },
+
+    #[error("file {path}: record {record}: line {line}: invalid sequence character '{ch}'")]
+    InvalidSequenceChar {
+        path: String,
+        record: usize,
+        line: usize,
+        ch: char,
+    },
+
+    #[error("file {path}: record {record}: missing '+' separator line")]
+    MissingPlus { path: String, record: usize },
+
+    #[error(
+        "file {path}: record {record}: quality length ({quality_len}) != sequence length ({sequence_len})"
+    )]
+    QualityLengthMismatch {
+        path: String,
+        record: usize,
+        quality_len: usize,
+        sequence_len: usize,
+    },
+
+    #[error(
+        "file {path}: record {record}: line {line}: quality character out of range for {encoding:?}"
+    )]
+    QualityOutOfRange {
+        path: String,
+        record: usize,
+        line: usize,
+        encoding: QualityEncoding,
+    },
+
+    #[error("file {path}: empty file or no valid records")]
+    EmptyFile { path: String },
+}
+
+/// A single FASTQ record with pre-converted Phred quality scores.
+#[derive(Debug, Clone, Default)]
+pub struct FastqRecord {
+    pub id: String,
+    pub description: String,
+    pub sequence: String,
+    /// Phred quality scores, 0..=93 (already converted from ASCII).
+    pub qualities: Vec<u8>,
+}
+
+impl FastqRecord {
+    /// Clear the record for reuse, preserving allocations.
+    pub fn clear(&mut self) {
+        self.id.clear();
+        self.description.clear();
+        self.sequence.clear();
+        self.qualities.clear();
+    }
+}
+
+/// Streaming FASTQ reader.
+pub struct FastqReader<R: BufRead> {
+    reader: R,
+    encoding: QualityEncoding,
+    path: String,
+    record_count: usize,
+    line_number: usize,
+    // Reusable buffers
+    header_buf: String,
+    sequence_buf: String,
+    plus_buf: String,
+    quality_buf: String,
+}
+
+impl<R: BufRead> FastqReader<R> {
+    /// Create a new FASTQ reader.
+    pub fn new(reader: R, encoding: QualityEncoding) -> Self {
+        Self {
+            reader,
+            encoding,
+            path: String::new(),
+            record_count: 0,
+            line_number: 0,
+            header_buf: String::new(),
+            sequence_buf: String::new(),
+            plus_buf: String::new(),
+            quality_buf: String::new(),
+        }
+    }
+
+    /// Set the source path for error messages.
+    pub fn set_path(&mut self, path: &Path) {
+        self.path = path.display().to_string();
+    }
+
+    /// Read the next record into `record`.
+    ///
+    /// Returns `Ok(true)` if a record was read, `Ok(false)` at EOF.
+    pub fn read_into(&mut self, record: &mut FastqRecord) -> Result<bool, FastqError> {
+        record.clear();
+
+        // Read header line (skip empty lines)
+        self.header_buf.clear();
+        let first_record = self.record_count == 0;
+        loop {
+            let bytes_read = self.reader.read_line(&mut self.header_buf)?;
+            self.line_number += 1;
+            if bytes_read == 0 {
+                // EOF
+                if first_record {
+                    return Err(FastqError::EmptyFile {
+                        path: self.path.clone(),
+                    });
+                }
+                return Ok(false);
+            }
+            let trimmed = self
+                .header_buf
+                .trim_end_matches('\n')
+                .trim_end_matches('\r');
+            // Strip BOM if present at start of file
+            let trimmed = trimmed.strip_prefix('\u{feff}').unwrap_or(trimmed);
+            if !trimmed.is_empty() {
+                self.header_buf = trimmed.to_string();
+                break;
+            }
+            self.header_buf.clear();
+        }
+
+        let header = self
+            .header_buf
+            .trim_end_matches('\n')
+            .trim_end_matches('\r');
+        if !header.starts_with('@') {
+            return Err(FastqError::MissingAt {
+                path: self.path.clone(),
+                record: self.record_count + 1,
+                line: self.line_number,
+            });
+        }
+
+        let header = &header[1..]; // skip '@'
+        let (id, description) = match header.split_once(char::is_whitespace) {
+            Some((a, b)) => (a, b.trim()),
+            None => (header, ""),
+        };
+        record.id = id.to_owned();
+        record.description = description.to_owned();
+
+        // Read sequence (may span multiple lines)
+        self.sequence_buf.clear();
+        loop {
+            let mut line_buf = String::new();
+            let bytes_read = self.reader.read_line(&mut line_buf)?;
+            self.line_number += 1;
+            if bytes_read == 0 {
+                return Err(FastqError::MissingPlus {
+                    path: self.path.clone(),
+                    record: self.record_count + 1,
+                });
+            }
+            let line = line_buf.trim_end_matches('\n').trim_end_matches('\r');
+            if line.starts_with('+') {
+                self.plus_buf = line.to_owned();
+                break;
+            }
+            // Collect valid characters first to avoid borrow conflict
+            let mut valid_chars = String::new();
+            for c in line.chars() {
+                if c.is_whitespace() {
+                    continue;
+                }
+                if c.is_ascii_alphabetic() || c == '-' || c == '.' {
+                    valid_chars.push(c.to_ascii_uppercase());
+                } else {
+                    return Err(FastqError::InvalidSequenceChar {
+                        path: self.path.clone(),
+                        record: self.record_count + 1,
+                        line: self.line_number,
+                        ch: c,
+                    });
+                }
+            }
+            self.sequence_buf.push_str(&valid_chars);
+        }
+
+        let sequence_len = self.sequence_buf.len();
+        if sequence_len == 0 {
+            return Err(FastqError::EmptySequence {
+                path: self.path.clone(),
+                record: self.record_count + 1,
+            });
+        }
+        record.sequence = std::mem::take(&mut self.sequence_buf);
+
+        // Read quality (may span multiple lines)
+        self.quality_buf.clear();
+        let mut quality_len = 0;
+        while quality_len < sequence_len {
+            let bytes_read = self.reader.read_line(&mut self.quality_buf)?;
+            self.line_number += 1;
+            if bytes_read == 0 {
+                break;
+            }
+            let line = self
+                .quality_buf
+                .trim_end_matches('\n')
+                .trim_end_matches('\r');
+            quality_len += line.len();
+            for c in line.chars() {
+                let q =
+                    self.encoding
+                        .to_phred(c as u8)
+                        .map_err(|_| FastqError::QualityOutOfRange {
+                            path: self.path.clone(),
+                            record: self.record_count + 1,
+                            line: self.line_number,
+                            encoding: self.encoding,
+                        })?;
+                record.qualities.push(q);
+            }
+            self.quality_buf.clear();
+        }
+
+        if record.qualities.len() != sequence_len {
+            return Err(FastqError::QualityLengthMismatch {
+                path: self.path.clone(),
+                record: self.record_count + 1,
+                quality_len: record.qualities.len(),
+                sequence_len,
+            });
+        }
+
+        self.record_count += 1;
+        Ok(true)
+    }
+}
+
+/// Open a FASTQ file (plain or gzipped) and return a buffered reader.
+pub fn open_fastq(path: &Path) -> io::Result<Box<dyn BufRead>> {
+    let file = std::fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
+    // Peek at the first 2 bytes to check for gzip magic without consuming
+    let buf = reader.fill_buf()?;
+    if buf.len() >= 2 && buf[0] == 0x1f && buf[1] == 0x8b {
+        // gzip magic bytes - DON'T consume them, GzDecoder needs the full stream
+        let decoder = GzDecoder::new(reader);
+        Ok(Box::new(BufReader::with_capacity(1_048_576, decoder)))
+    } else {
+        // Not gzipped - just use the reader as-is (peek doesn't consume)
+        Ok(Box::new(BufReader::with_capacity(1_048_576, reader)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn parse_all(text: &str, encoding: QualityEncoding) -> Result<Vec<FastqRecord>, FastqError> {
+        let cursor = Cursor::new(text);
+        let mut reader = FastqReader::new(BufReader::new(cursor), encoding);
+        let mut records = Vec::new();
+        let mut record = FastqRecord::default();
+        while reader.read_into(&mut record)? {
+            records.push(record.clone());
+        }
+        Ok(records)
+    }
+
+    #[test]
+    fn simple_four_line() {
+        let fastq = "@seq1 desc\nACGT\n+\nIIII\n";
+        let records = parse_all(fastq, QualityEncoding::Phred33).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, "seq1");
+        assert_eq!(records[0].description, "desc");
+        assert_eq!(records[0].sequence, "ACGT");
+        assert_eq!(records[0].qualities, vec![40, 40, 40, 40]); // 'I' = 73 - 33 = 40
+    }
+
+    #[test]
+    fn multiline_sequence_and_quality() {
+        let fastq = "@seq1\nACGT\nACGT\n+\nIIII\nIIII\n";
+        let records = parse_all(fastq, QualityEncoding::Phred33).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].sequence, "ACGTACGT");
+        assert_eq!(records[0].qualities.len(), 8);
+    }
+
+    #[test]
+    fn multiple_records() {
+        let fastq = "@seq1\nACGT\n+\nIIII\n@seq2\nTGCA\n+\nJJJJ\n";
+        let records = parse_all(fastq, QualityEncoding::Phred33).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].id, "seq1");
+        assert_eq!(records[1].id, "seq2");
+    }
+
+    #[test]
+    fn crlf_and_bom() {
+        let fastq = "\u{feff}@seq1\r\nACGT\r\n+\r\nIIII\r\n";
+        let records = parse_all(fastq, QualityEncoding::Phred33).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].sequence, "ACGT");
+    }
+
+    #[test]
+    fn phred64() {
+        let fastq = "@seq1\nACGT\n+\ncccc\n"; // 'c' = 99 - 64 = 35
+        let records = parse_all(fastq, QualityEncoding::Phred64).unwrap();
+        assert_eq!(records[0].qualities, vec![35, 35, 35, 35]);
+    }
+
+    #[test]
+    fn error_missing_at() {
+        let fastq = "seq1\nACGT\n+\nIIII\n";
+        let err = parse_all(fastq, QualityEncoding::Phred33).unwrap_err();
+        assert!(matches!(err, FastqError::MissingAt { .. }));
+    }
+
+    #[test]
+    fn error_empty_sequence() {
+        let fastq = "@seq1\n\n+\nIIII\n";
+        let err = parse_all(fastq, QualityEncoding::Phred33).unwrap_err();
+        assert!(matches!(err, FastqError::EmptySequence { .. }));
+    }
+
+    #[test]
+    fn error_invalid_sequence_char() {
+        let fastq = "@seq1\nAC1T\n+\nIIII\n";
+        let err = parse_all(fastq, QualityEncoding::Phred33).unwrap_err();
+        assert!(matches!(err, FastqError::InvalidSequenceChar { .. }));
+    }
+
+    #[test]
+    fn error_missing_plus() {
+        let fastq = "@seq1\nACGT\nIIII\n";
+        let err = parse_all(fastq, QualityEncoding::Phred33).unwrap_err();
+        assert!(matches!(err, FastqError::MissingPlus { .. }));
+    }
+
+    #[test]
+    fn error_quality_length_mismatch() {
+        let fastq = "@seq1\nACGT\n+\nIII\n";
+        let err = parse_all(fastq, QualityEncoding::Phred33).unwrap_err();
+        assert!(matches!(err, FastqError::QualityLengthMismatch { .. }));
+    }
+
+    #[test]
+    fn error_quality_out_of_range() {
+        // DEL = 127 - 33 = 94 > 93
+        let fastq = "@seq1\nACGT\n+\n\x7f\n";
+        let err = parse_all(fastq, QualityEncoding::Phred33).unwrap_err();
+        assert!(matches!(err, FastqError::QualityOutOfRange { .. }));
+    }
+
+    #[test]
+    fn empty_file() {
+        let fastq = "";
+        let err = parse_all(fastq, QualityEncoding::Phred33).unwrap_err();
+        assert!(matches!(err, FastqError::EmptyFile { .. }));
+    }
+
+    #[test]
+    fn whitespace_in_sequence() {
+        let fastq = "@seq1\nAC GT\nACGT\n+\nIIIIIIII\n";
+        let records = parse_all(fastq, QualityEncoding::Phred33).unwrap();
+        assert_eq!(records[0].sequence, "ACGTACGT");
+    }
+
+    #[test]
+    fn parse_real_fastq_file() {
+        use std::fs::File;
+        use std::io::BufReader;
+        use std::path::Path;
+
+        let path = Path::new("/tmp/test.fastq");
+        if !path.exists() {
+            eprintln!("Test file not found, skipping");
+            return;
+        }
+        let file = File::open(path).unwrap();
+        let reader = BufReader::new(file);
+        let mut fastq_reader = FastqReader::new(reader, QualityEncoding::Phred33);
+        fastq_reader.set_path(path);
+
+        let mut record = FastqRecord::default();
+        let mut count = 0;
+        while fastq_reader.read_into(&mut record).unwrap() {
+            count += 1;
+            eprintln!(
+                "Record {}: id={}, seq_len={}, qual_len={}",
+                count,
+                record.id,
+                record.sequence.len(),
+                record.qualities.len()
+            );
+        }
+        assert_eq!(count, 2, "Expected 2 records in test.fastq");
+    }
+
+    #[test]
+    fn parse_gzipped_fastq_file() {
+        use std::path::Path;
+
+        let path = Path::new("/tmp/test.fastq.gz");
+        if !path.exists() {
+            eprintln!("Test file not found, skipping");
+            return;
+        }
+        let reader = open_fastq(path).unwrap();
+        let mut fastq_reader = FastqReader::new(reader, QualityEncoding::Phred33);
+        fastq_reader.set_path(path);
+
+        let mut record = FastqRecord::default();
+        let mut count = 0;
+        while fastq_reader.read_into(&mut record).unwrap() {
+            count += 1;
+            eprintln!(
+                "Record {}: id={}, seq_len={}, qual_len={}",
+                count,
+                record.id,
+                record.sequence.len(),
+                record.qualities.len()
+            );
+        }
+        assert_eq!(count, 2, "Expected 2 records in test.fastq.gz");
+    }
+}

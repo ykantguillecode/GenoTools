@@ -3,8 +3,10 @@
 //! La interfaz modifica datos o configuración y devuelve
 //! qué análisis deben actualizarse.
 
+use crate::ui::layout::collapsing_header;
+use crate::ui::overlay;
 use crate::ui::theme::spacing;
-use eframe::egui::{self, Align, Align2, Layout, Pos2, vec2};
+use eframe::egui::{self, Align, Layout, RectAlign};
 
 use crate::genetic_code::CODES;
 use crate::model::{SeqKind, Sequence, Topology};
@@ -29,7 +31,7 @@ pub(crate) fn header(
 
     let mut changes = DisplayChanges::default();
 
-    let mut anchor: Option<Pos2> = None;
+    let mut anchor: Option<egui::Response> = None;
 
     ui.add_space(spacing::SP_SM);
 
@@ -60,7 +62,7 @@ pub(crate) fn header(
                 view.display_open = !view.display_open;
             }
 
-            anchor = Some(response.rect.right_bottom());
+            anchor = Some(response);
         });
     });
 
@@ -80,37 +82,43 @@ pub(crate) fn header(
         let id = ui.make_persistent_id("display_panel");
 
         let mut close = false;
+        let mut open = true;
+        let width = overlay::constrained_width(&ctx, 280.0);
+        let body_height = overlay::popup_body_height(&ctx, anchor.rect.center());
 
-        let popup = egui::Area::new(id)
-            .order(egui::Order::Foreground)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(anchor + vec2(0.0, 4.0))
-            .show(&ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(230.0);
+        overlay::popup(&ctx, id, &anchor)
+            .align(RectAlign::BOTTOM_END)
+            .gap(4.0)
+            .width(width)
+            .open_bool(&mut open)
+            .accessible_name("Opciones de visualización")
+            .show(|ui| {
+                ui.set_min_width(230.0);
+                ui.set_max_width(width);
 
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Visualización").family(crate::ui::fonts::bold()),
-                        );
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Visualización").family(crate::ui::fonts::bold()));
 
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
-                                close = true;
-                            }
-                        });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if crate::ui::layout::icon_button(ui, "×", "Cerrar panel de visualización")
+                            .clicked()
+                        {
+                            close = true;
+                        }
                     });
-
-                    ui.separator();
-
-                    display_contents(ui, sequence, view, derived, &mut changes);
                 });
+
+                ui.separator();
+
+                egui::ScrollArea::vertical()
+                    .max_height(body_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        display_contents(ui, sequence, view, derived, &mut changes);
+                    });
             });
 
-        if close
-            || ctx.input(|input| input.key_pressed(egui::Key::Escape))
-            || popup.response.clicked_elsewhere()
-        {
+        if close || !open {
             view.display_open = false;
         }
     }
@@ -120,21 +128,22 @@ pub(crate) fn header(
     }
 
     if !sequence.warnings.is_empty() {
-        egui::CollapsingHeader::new(format!(
-            "Advertencias de importación ({})",
-            sequence.warnings.len()
-        ))
-        .default_open(false)
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(140.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for warning in &sequence.warnings {
-                        ui.label(warning);
-                    }
-                });
-        });
+        collapsing_header(
+            ui,
+            &format!("Advertencias de importación ({})", sequence.warnings.len()),
+            "display_warnings_open",
+            false,
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(140.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for warning in &sequence.warnings {
+                            ui.label(warning);
+                        }
+                    });
+            },
+        );
     }
 
     ui.separator();

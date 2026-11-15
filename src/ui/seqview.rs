@@ -29,7 +29,8 @@ use crate::ui::edit_input::EditCmd;
 use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
-use crate::ui::{display_panel, doc_tabs, search_bar};
+use crate::ui::sequence_viewer::Metrics as SequenceMetrics;
+use crate::ui::{display_panel, doc_tabs, overlay, search_bar};
 
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
 
@@ -830,6 +831,20 @@ pub struct SeqViewState {
     /// Índices de enzimas elegidas para la digestión.
     pub(crate) selected: Vec<usize>,
 
+    /// Cached sequence viewer metrics (geometry, layout).
+    /// Invalidated when sequence, zoom, or font changes.
+    pub(crate) cached_metrics: Option<SequenceMetrics>,
+
+    /// Revision of the sequence content when metrics were computed.
+    /// Used to detect when cache is stale.
+    pub(crate) metrics_content_revision: u64,
+
+    /// Font size when metrics were computed.
+    pub(crate) metrics_font_size: f32,
+
+    /// Zoom level when metrics were computed.
+    pub(crate) metrics_zoom: f32,
+
     pub(crate) enzyme_query: String,
     pub(crate) show_all_enzymes: bool,
 
@@ -888,6 +903,11 @@ impl SeqViewState {
             filter: EnzymeFilter::Unique6,
 
             selected: Vec::new(),
+
+            cached_metrics: None,
+            metrics_content_revision: 0,
+            metrics_font_size: 14.0,
+            metrics_zoom: 1.0,
 
             enzyme_query: String::new(),
             show_all_enzymes: false,
@@ -1187,25 +1207,24 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     if document.view.pcr_page_open {
         let ctx = ui.ctx().clone();
         let mut open = document.view.pcr_page_open;
+        let width = overlay::dialog_width(&ctx, 960.0);
+        let height = overlay::dialog_height(&ctx, 640.0);
 
         egui::Window::new("PCR")
             .open(&mut open)
-            .default_width(960.0)
-            .default_height(640.0)
+            .default_width(width)
+            .default_height(height)
+            .max_width(width)
             .show(&ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(document) = pcr_page::show(
-                            ui,
-                            &document.data,
-                            &mut document.view,
-                            &mut document.derived,
-                            document.storage.source.clone(),
-                        ) {
-                            new_document = Some(document);
-                        }
-                    });
+                if let Some(document) = pcr_page::show(
+                    ui,
+                    &document.data,
+                    &mut document.view,
+                    &mut document.derived,
+                    document.storage.source.clone(),
+                ) {
+                    new_document = Some(document);
+                }
             });
 
         document.view.pcr_page_open = open;

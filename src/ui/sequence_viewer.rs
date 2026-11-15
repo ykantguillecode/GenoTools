@@ -16,6 +16,97 @@ use crate::ui::feature_draw::{CodonStyle, draw_codon_letters};
 
 pub(crate) const GROUP_SIZE: usize = 10;
 
+/// Cached metrics for the sequence viewer geometry.
+/// Computed once and reused across frames unless invalidated.
+#[derive(Clone)]
+pub struct Metrics {
+    pub cw: f32,
+    pub row_h: f32,
+    pub lane_h: f32,
+    pub block_h: f32,
+    pub gutter: f32,
+    pub ruler_h: f32,
+    pub enz_h: f32,
+    pub bpl: usize,
+    pub n_rows: usize,
+    pub n_lanes: usize,
+    pub len: usize,
+    pub forward_h: f32,
+    pub reverse_h: f32,
+}
+
+impl Metrics {
+    pub fn n_blocks(&self) -> usize {
+        self.len.div_ceil(self.bpl)
+    }
+
+    pub fn forward_top(&self) -> f32 {
+        self.ruler_h + self.enz_h
+    }
+
+    pub fn sequence_top(&self) -> f32 {
+        self.forward_top() + self.forward_h
+    }
+
+    pub fn reverse_top(&self) -> f32 {
+        self.sequence_top() + self.n_rows as f32 * self.row_h + 4.0
+    }
+
+    pub fn lanes_top(&self) -> f32 {
+        self.reverse_top() + self.reverse_h + 2.0
+    }
+
+    pub fn x_of(&self, left: f32, index: usize) -> f32 {
+        base_x(left, index, self.cw)
+    }
+
+    pub fn x_end(&self, left: f32, end: usize) -> f32 {
+        range_right(left, end, self.cw)
+    }
+
+    pub fn hit(&self, origin: Pos2, pos: Pos2) -> (usize, Option<usize>) {
+        let relative = pos - origin;
+
+        let block = (relative.y.max(0.0) / self.block_h) as usize;
+
+        let block = block.min(self.n_blocks() - 1);
+
+        let local_y = relative.y - block as f32 * self.block_h;
+
+        let lane = if self.n_lanes > 0 && local_y >= self.lanes_top() {
+            let lane = ((local_y - self.lanes_top()) / self.lane_h) as usize;
+
+            (lane < self.n_lanes).then_some(lane)
+        } else {
+            None
+        };
+
+        let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0) as usize;
+
+        let index = ((unit_x / 11) * 10 + (unit_x % 11).min(9)).min(self.bpl - 1);
+
+        ((block * self.bpl + index).min(self.len - 1), lane)
+    }
+
+    pub fn boundary(&self, origin: Pos2, pos: Pos2) -> usize {
+        let relative = pos - origin;
+
+        let block = (relative.y.max(0.0) / self.block_h) as usize;
+
+        let block = block.min(self.n_blocks() - 1);
+
+        let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0);
+
+        let group = (unit_x / 11.0).floor();
+
+        let within = (unit_x - group * 11.0).min(10.0);
+
+        let column = (group * 10.0 + within).round() as usize;
+
+        (block * self.bpl + column.min(self.bpl)).min(self.len)
+    }
+}
+
 pub(crate) struct PrimerMark {
     pub name: String,
     pub tail: String,

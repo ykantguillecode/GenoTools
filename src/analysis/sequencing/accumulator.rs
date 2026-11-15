@@ -1,0 +1,719 @@
+//! Incremental accumulators for sequencing metrics.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::analysis::sequencing::histogram::{GcHistogram, LengthHistogram, QualityHistogram};
+use crate::analysis::sequencing::report::ConsensusSequence;
+use crate::analysis::sequencing::{
+    CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, SequencingOptions,
+    SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning,
+};
+use crate::formats::abi::{open_abi, read_base_calls};
+use crate::formats::fastq::{FastqReader, FastqRecord, open_fastq};
+
+/// Accumulates metrics across multiple FASTQ files.
+pub struct SequencingAccumulator {
+    // Global totals
+    reads: u64,
+    bases: u64,
+    min_length: Option<usize>,
+    max_length: usize,
+    gc_count: u64,
+    n_count: u64,
+    other_count: u64,
+    q20_bases: u64,
+    q30_bases: u64,
+    sum_error_prob: f64,
+    // Per-cycle metrics (up to MAX_TRACKED_CYCLES)
+    cycle_reads: Vec<u64>,
+    cycle_a: Vec<u64>,
+    cycle_c: Vec<u64>,
+    cycle_g: Vec<u64>,
+    cycle_t: Vec<u64>,
+    cycle_n: Vec<u64>,
+    cycle_other: Vec<u64>,
+    cycle_sum_error: Vec<f64>,
+    // For consensus: track quality per cycle
+    cycle_qualities: Vec<Vec<u8>>, // All quality scores per cycle for consensus quality
+    // Histograms
+    quality_hist: QualityHistogram,
+    length_hist: LengthHistogram,
+    gc_hist: GcHistogram,
+    // Per-file summaries
+    file_summaries: Vec<FileSummary>,
+    // Warnings
+    warnings: Vec<SequencingWarning>,
+    // Options
+    options: SequencingOptions,
+    // Progress tracking
+    bytes_processed: u64,
+    total_bytes: u64,
+    files_completed: usize,
+    total_files: usize,
+    current_phase: String,
+}
+
+impl SequencingAccumulator {
+    pub fn new(options: SequencingOptions, paths: &[PathBuf]) -> Self {
+        let total_bytes = paths
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum();
+        Self {
+            reads: 0,
+            bases: 0,
+            min_length: None,
+            max_length: 0,
+            gc_count: 0,
+            n_count: 0,
+            other_count: 0,
+            q20_bases: 0,
+            q30_bases: 0,
+            sum_error_prob: 0.0,
+            cycle_reads: vec![0; MAX_TRACKED_CYCLES],
+            cycle_a: vec![0; MAX_TRACKED_CYCLES],
+            cycle_c: vec![0; MAX_TRACKED_CYCLES],
+            cycle_g: vec![0; MAX_TRACKED_CYCLES],
+            cycle_t: vec![0; MAX_TRACKED_CYCLES],
+            cycle_n: vec![0; MAX_TRACKED_CYCLES],
+            cycle_other: vec![0; MAX_TRACKED_CYCLES],
+            cycle_sum_error: vec![0.0; MAX_TRACKED_CYCLES],
+            // Consensus tracking
+            cycle_qualities: vec![Vec::new(); MAX_TRACKED_CYCLES],
+            quality_hist: QualityHistogram::new(),
+            length_hist: LengthHistogram::new(10000),
+            gc_hist: GcHistogram::new(),
+            file_summaries: Vec::new(),
+            warnings: Vec::new(),
+            options,
+            bytes_processed: 0,
+            total_bytes,
+            files_completed: 0,
+            total_files: paths.len(),
+            current_phase: "Leyendo".to_string(),
+        }
+    }
+
+    /// Process a single FASTQ file.
+    pub fn process_file(
+        &mut self,
+        path: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(SequencingProgress),
+    ) -> Result<(), String> {
+        self.current_phase = "Leyendo".to_string();
+
+        let reader =
+            open_fastq(path).map_err(|e| format!("No se pudo abrir {}: {}", path.display(), e))?;
+        let mut fastq_reader = FastqReader::new(reader, self.options.quality_encoding);
+        fastq_reader.set_path(path);
+
+        let mut record = FastqRecord::default();
+        let mut file_reads = 0u64;
+        let mut file_bases = 0u64;
+        let mut file_gc = 0u64;
+        let mut file_q30 = 0u64;
+
+        while fastq_reader
+            .read_into(&mut record)
+            .map_err(|e| e.to_string())?
+        {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".to_string());
+            }
+
+            self.process_record(&record);
+            file_reads += 1;
+            file_bases += record.sequence.len() as u64;
+
+            // Count GC in this read
+            for &b in record.sequence.as_bytes() {
+                match b {
+                    b'G' | b'C' => file_gc += 1,
+                    _ => {}
+                }
+            }
+
+            // Count Q30 bases in this read
+            for &q in &record.qualities {
+                if q >= 30 {
+                    file_q30 += 1;
+                }
+            }
+
+            // Report progress periodically
+            if file_reads.is_multiple_of(10000) {
+                progress(SequencingProgress {
+                    files_completed: self.files_completed,
+                    total_files: self.total_files,
+                    bytes_processed: self.bytes_processed,
+                    total_bytes: self.total_bytes,
+                    reads_processed: self.reads,
+                    phase: self.current_phase.clone(),
+                });
+            }
+        }
+
+        self.file_summaries.push(FileSummary {
+            path: path.to_path_buf(),
+            reads: file_reads,
+            bases: file_bases,
+            mean_length: if file_reads > 0 {
+                file_bases as f64 / file_reads as f64
+            } else {
+                0.0
+            },
+            gc_fraction: if file_bases > 0 {
+                file_gc as f64 / file_bases as f64
+            } else {
+                0.0
+            },
+            q30_fraction: if file_bases > 0 {
+                file_q30 as f64 / file_bases as f64
+            } else {
+                0.0
+            },
+        });
+
+        self.files_completed += 1;
+        Ok(())
+    }
+
+    /// Process a single ABI (Sanger) file.
+    pub fn process_abi_file(
+        &mut self,
+        path: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(SequencingProgress),
+    ) -> Result<(), String> {
+        self.current_phase = "Leyendo (ABI)".to_string();
+
+        let mut dataset =
+            open_abi(path).map_err(|e| format!("No se pudo abrir {}: {}", path.display(), e))?;
+
+        let (sequence, qualities, _chromatogram) = read_base_calls(&mut *dataset, path)
+            .map_err(|e| format!("Error leyendo base calls: {e}"))?;
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".to_string());
+        }
+
+        // Process the single ABI record
+        let record = FastqRecord {
+            id: path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("abi_record")
+                .to_string(),
+            description: String::new(),
+            sequence,
+            qualities,
+        };
+
+        self.process_record(&record);
+
+        let file_reads = 1u64;
+        let file_bases = record.sequence.len() as u64;
+
+        // Count GC
+        let file_gc = record
+            .sequence
+            .bytes()
+            .filter(|&b| matches!(b, b'G' | b'C' | b'g' | b'c'))
+            .count() as u64;
+
+        // Count Q30
+        let file_q30 = record.qualities.iter().filter(|&&q| q >= 30).count() as u64;
+
+        self.file_summaries.push(FileSummary {
+            path: path.to_path_buf(),
+            reads: file_reads,
+            bases: file_bases,
+            mean_length: file_bases as f64,
+            gc_fraction: if file_bases > 0 {
+                file_gc as f64 / file_bases as f64
+            } else {
+                0.0
+            },
+            q30_fraction: if file_bases > 0 {
+                file_q30 as f64 / file_bases as f64
+            } else {
+                0.0
+            },
+        });
+
+        // Report progress
+        progress(SequencingProgress {
+            files_completed: self.files_completed,
+            total_files: self.total_files,
+            bytes_processed: self.bytes_processed,
+            total_bytes: self.total_bytes,
+            reads_processed: self.reads,
+            phase: self.current_phase.clone(),
+        });
+
+        self.files_completed += 1;
+        Ok(())
+    }
+
+    fn process_record(&mut self, record: &FastqRecord) {
+        let len = record.sequence.len();
+        self.reads += 1;
+        self.bases += len as u64;
+        self.min_length = Some(self.min_length.map_or(len, |m| m.min(len)));
+        self.max_length = self.max_length.max(len);
+
+        self.length_hist.add(len);
+
+        // Count bases and quality
+        let mut gc_in_read = 0u64;
+
+        for (i, (&base, &q)) in record
+            .sequence
+            .as_bytes()
+            .iter()
+            .zip(record.qualities.iter())
+            .enumerate()
+        {
+            // Base composition
+            match base {
+                b'A' => {}
+                b'C' | b'G' => {
+                    self.gc_count += 1;
+                    gc_in_read += 1;
+                }
+                b'T' => {}
+                b'N' => self.n_count += 1,
+                _ => self.other_count += 1,
+            }
+
+            // Quality metrics
+            let p_err = crate::analysis::sequencing::quality::phred_to_error_prob(q);
+            self.sum_error_prob += p_err;
+            if q >= 20 {
+                self.q20_bases += 1;
+            }
+            if q >= 30 {
+                self.q30_bases += 1;
+            }
+            self.quality_hist.add(q);
+
+            // Per-cycle metrics (only up to MAX_TRACKED_CYCLES)
+            if i < MAX_TRACKED_CYCLES {
+                self.cycle_reads[i] += 1;
+                self.cycle_sum_error[i] += p_err;
+                // Store quality for consensus quality calculation
+                self.cycle_qualities[i].push(q);
+                match base {
+                    b'A' => self.cycle_a[i] += 1,
+                    b'C' => self.cycle_c[i] += 1,
+                    b'G' => self.cycle_g[i] += 1,
+                    b'T' => self.cycle_t[i] += 1,
+                    b'N' => self.cycle_n[i] += 1,
+                    _ => self.cycle_other[i] += 1,
+                }
+
+                // Update consensus base tracking
+                // Base index for potential future use (consensus tracking done via counts)
+                let _base_idx = match base {
+                    b'A' => 0,
+                    b'C' => 1,
+                    b'G' => 2,
+                    b'T' => 3,
+                    b'N' => 4,
+                    _ => 4, // Other -> N
+                };
+            }
+        }
+
+        // GC histogram per read
+        if len > 0 {
+            let gc_pct = (gc_in_read as f64 / len as f64) * 100.0;
+            self.gc_hist.add(gc_pct);
+        }
+    }
+
+    /// Check if any reads exceeded MAX_TRACKED_CYCLES.
+    fn check_cycle_limit(&mut self) {
+        if self.max_length > MAX_TRACKED_CYCLES {
+            self.warnings.push(SequencingWarning::CycleLimitExceeded {
+                max_tracked: MAX_TRACKED_CYCLES,
+                actual_max: self.max_length,
+            });
+        }
+    }
+
+    /// Build the final report.
+    pub fn finalize(mut self) -> SequencingReport {
+        self.current_phase = "Calculando".to_string();
+        self.check_cycle_limit();
+
+        let cycles: Vec<CycleMetrics> = (0..MAX_TRACKED_CYCLES)
+            .take_while(|&i| self.cycle_reads[i] > 0)
+            .map(|i| {
+                let reads = self.cycle_reads[i];
+                let mean_q = if reads > 0 {
+                    super::quality::error_prob_to_phred(self.cycle_sum_error[i] / reads as f64)
+                } else {
+                    0.0
+                };
+                let fidelity = if reads > 0 {
+                    1.0 - self.cycle_sum_error[i] / reads as f64
+                } else {
+                    1.0
+                };
+                CycleMetrics {
+                    cycle: i + 1,
+                    reads,
+                    a: self.cycle_a[i],
+                    c: self.cycle_c[i],
+                    g: self.cycle_g[i],
+                    t: self.cycle_t[i],
+                    n: self.cycle_n[i],
+                    other: self.cycle_other[i],
+                    mean_q,
+                    fidelity: fidelity as f32,
+                }
+            })
+            .collect();
+
+        let mean_length = if self.reads > 0 {
+            self.bases as f64 / self.reads as f64
+        } else {
+            0.0
+        };
+        let gc_fraction = if self.bases > 0 {
+            self.gc_count as f64 / self.bases as f64
+        } else {
+            0.0
+        };
+        let n_fraction = if self.bases > 0 {
+            self.n_count as f64 / self.bases as f64
+        } else {
+            0.0
+        };
+        let mean_q = if self.bases > 0 {
+            super::quality::error_prob_to_phred(self.sum_error_prob / self.bases as f64)
+        } else {
+            0.0
+        };
+        let mean_fidelity = if self.bases > 0 {
+            1.0 - self.sum_error_prob / self.bases as f64
+        } else {
+            1.0
+        };
+        let estimated_errors = self.sum_error_prob;
+
+        let totals = SequencingTotals {
+            reads: self.reads,
+            bases: self.bases,
+            min_length: self.min_length.unwrap_or(0),
+            max_length: self.max_length,
+            mean_length,
+            gc_fraction,
+            n_fraction,
+            q20_fraction: if self.bases > 0 {
+                self.q20_bases as f64 / self.bases as f64
+            } else {
+                0.0
+            },
+            q30_fraction: if self.bases > 0 {
+                self.q30_bases as f64 / self.bases as f64
+            } else {
+                0.0
+            },
+            mean_q,
+            mean_fidelity,
+            estimated_errors,
+        };
+
+        // Dataset name from first file or "Secuenciación"
+        let dataset_name = self
+            .file_summaries
+            .first()
+            .map(|f| {
+                f.path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Secuenciación")
+            })
+            .unwrap_or("Secuenciación")
+            .to_string();
+
+        // Compute consensus sequence
+        let consensus = if !cycles.is_empty() {
+            let num_cycles = cycles.len();
+            let mut sequence = String::with_capacity(num_cycles);
+            let mut quality = Vec::with_capacity(num_cycles);
+            let mut confidence = Vec::with_capacity(num_cycles);
+            let mut coverage = Vec::with_capacity(num_cycles);
+            let mut ambiguities = Vec::with_capacity(num_cycles);
+
+            for i in 0..num_cycles {
+                let reads = self.cycle_reads[i];
+                if reads == 0 {
+                    sequence.push('N');
+                    quality.push(0.0);
+                    confidence.push(0.0);
+                    coverage.push(0);
+                    ambiguities.push('N');
+                    continue;
+                }
+
+                // Base counts at this position
+                let a = self.cycle_a[i];
+                let c = self.cycle_c[i];
+                let g = self.cycle_g[i];
+                let t = self.cycle_t[i];
+                let n = self.cycle_n[i];
+
+                // Find top two bases
+                let mut counts = [('A', a), ('C', c), ('G', g), ('T', t), ('N', n)];
+                counts.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+
+                let (top_base, top_count) = counts[0];
+                let second_count = counts[1].1;
+
+                // Consensus base
+                let consensus_base = if top_count == 0 || top_base == 'N' {
+                    'N'
+                } else {
+                    top_base
+                };
+                sequence.push(consensus_base);
+
+                // Coverage
+                coverage.push(reads);
+
+                // Consensus quality: mean quality of reads supporting the consensus base
+                // For simplicity, use mean quality of all reads at this position
+                let mean_q = if !self.cycle_qualities[i].is_empty() {
+                    self.cycle_qualities[i]
+                        .iter()
+                        .map(|&q| q as f32)
+                        .sum::<f32>()
+                        / self.cycle_qualities[i].len() as f32
+                } else {
+                    0.0
+                };
+                quality.push(mean_q);
+
+                // Confidence: fraction of reads matching consensus
+                let conf = if reads > 0 {
+                    top_count as f32 / reads as f32
+                } else {
+                    0.0
+                };
+                confidence.push(conf);
+
+                // Ambiguity: if second base is close, mark with IUPAC code
+                let ambiguity = if second_count == 0 {
+                    consensus_base // No ambiguity
+                } else {
+                    // Check if second base is significant (> 20% or close to top)
+                    let ratio = second_count as f32 / top_count as f32;
+                    if ratio > 0.2 {
+                        // Mixed base - use IUPAC ambiguity code
+                        iupac_ambiguity(top_base, counts[1].0)
+                    } else {
+                        consensus_base
+                    }
+                };
+                ambiguities.push(ambiguity);
+            }
+
+            Some(ConsensusSequence {
+                sequence,
+                length: num_cycles,
+                quality,
+                confidence,
+                coverage,
+                ambiguities,
+            })
+        } else {
+            None
+        };
+
+        SequencingReport {
+            dataset_name,
+            files: self.file_summaries,
+            totals,
+            cycles,
+            quality_histogram: Histogram {
+                bins: self.quality_hist.bins.to_vec(),
+                min: Some(0.0),
+                max: Some(93.0),
+                sum: self
+                    .quality_hist
+                    .bins
+                    .iter()
+                    .enumerate()
+                    .map(|(q, &c)| q as f64 * c as f64)
+                    .sum(),
+                count: self.quality_hist.total,
+            },
+            length_histogram: Histogram {
+                bins: self
+                    .length_hist
+                    .bins_1bp
+                    .iter()
+                    .copied()
+                    .chain(self.length_hist.bins_10bp.iter().copied())
+                    .collect(),
+                min: self.length_hist.min.map(|v| v as f64),
+                max: self.length_hist.max.map(|v| v as f64),
+                sum: self.length_hist.sum as f64,
+                count: self.length_hist.total,
+            },
+            gc_histogram: Histogram {
+                bins: self.gc_hist.bins.to_vec(),
+                min: Some(0.0),
+                max: Some(100.0),
+                sum: self
+                    .gc_hist
+                    .bins
+                    .iter()
+                    .enumerate()
+                    .map(|(pct, &c)| pct as f64 * c as f64)
+                    .sum(),
+                count: self.gc_hist.total,
+            },
+            warnings: self.warnings,
+            consensus,
+        }
+    }
+}
+
+/// IUPAC ambiguity codes for mixed bases.
+fn iupac_ambiguity(b1: char, b2: char) -> char {
+    use std::collections::HashSet;
+    let mut bases = HashSet::new();
+    bases.insert(b1);
+    bases.insert(b2);
+    match bases.len() {
+        1 => b1,
+        2 => {
+            if bases.contains(&'A') && bases.contains(&'G') {
+                'R'
+            } else if bases.contains(&'C') && bases.contains(&'T') {
+                'Y'
+            } else if bases.contains(&'G') && bases.contains(&'C') {
+                'S'
+            } else if bases.contains(&'A') && bases.contains(&'T') {
+                'W'
+            } else if bases.contains(&'G') && bases.contains(&'T') {
+                'K'
+            } else if bases.contains(&'A') && bases.contains(&'C') {
+                'M'
+            } else {
+                'N'
+            }
+        }
+        _ => 'N',
+    }
+}
+
+/// Analyze multiple sequencing files (FASTQ and/or ABI).
+pub fn analyze_paths(
+    paths: &[PathBuf],
+    options: &SequencingOptions,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(SequencingProgress),
+) -> Result<SequencingReport, String> {
+    let mut accumulator = SequencingAccumulator::new(options.clone(), paths);
+
+    for path in paths {
+        progress(SequencingProgress {
+            files_completed: accumulator.files_completed,
+            total_files: accumulator.total_files,
+            bytes_processed: accumulator.bytes_processed,
+            total_bytes: accumulator.total_bytes,
+            reads_processed: accumulator.reads,
+            phase: "Leyendo".to_string(),
+        });
+
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+
+        match ext.as_str() {
+            "fastq" | "fq" | "gz" => {
+                accumulator.process_file(path, cancel, progress)?;
+            }
+            "ab1" | "abi" => {
+                accumulator.process_abi_file(path, cancel, progress)?;
+            }
+            _ => {
+                return Err(format!("Formato no soportado: .{ext}"));
+            }
+        }
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".to_string());
+        }
+    }
+
+    progress(SequencingProgress {
+        files_completed: accumulator.total_files,
+        total_files: accumulator.total_files,
+        bytes_processed: accumulator.total_bytes,
+        total_bytes: accumulator.total_bytes,
+        reads_processed: accumulator.reads,
+        phase: "Finalizando".to_string(),
+    });
+
+    Ok(accumulator.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::sequencing::quality;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn test_quality_functions() {
+        let qualities = vec![40, 40, 40, 40, 40, 40, 40, 40]; // 'I'=40, 'J'=41
+        assert!((quality::q_fraction(&qualities, 20) - 1.0).abs() < 1e-10);
+        assert!((quality::q_fraction(&qualities, 30) - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_analyze_paths() {
+        let paths = vec![PathBuf::from("/tmp/test.fastq")];
+        let options = crate::analysis::sequencing::SequencingOptions::default();
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_p: crate::analysis::sequencing::SequencingProgress| {};
+
+        let report = super::analyze_paths(&paths, &options, &cancel, &mut progress).unwrap();
+
+        assert_eq!(report.totals.reads, 2);
+        assert_eq!(report.totals.bases, 120);
+        assert_eq!(report.files.len(), 1);
+        assert!(!report.cycles.is_empty());
+        eprintln!(
+            "Report: reads={}, bases={}, cycles={}, mean_q={:.1}, gc={:.1}%",
+            report.totals.reads,
+            report.totals.bases,
+            report.cycles.len(),
+            report.totals.mean_q,
+            report.totals.gc_fraction * 100.0
+        );
+    }
+
+    #[test]
+    fn test_analyze_paths_gzipped() {
+        let paths = vec![PathBuf::from("/tmp/test.fastq.gz")];
+        let options = crate::analysis::sequencing::SequencingOptions::default();
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_p: crate::analysis::sequencing::SequencingProgress| {};
+
+        let report = super::analyze_paths(&paths, &options, &cancel, &mut progress).unwrap();
+
+        assert_eq!(report.totals.reads, 2);
+        assert_eq!(report.totals.bases, 120);
+    }
+}

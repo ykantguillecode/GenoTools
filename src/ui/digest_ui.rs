@@ -50,7 +50,9 @@ pub(crate) fn enzymes_page(
                 .desired_width(220.0),
         );
 
-        if !view.enzyme_query.is_empty() && ui.small_button("×").clicked() {
+        if !view.enzyme_query.is_empty()
+            && crate::ui::layout::icon_button(ui, "×", "Limpiar búsqueda de enzimas").clicked()
+        {
             view.enzyme_query.clear();
         }
 
@@ -475,6 +477,11 @@ fn gel(
     let width = left + (lanes.len() + 1) as f32 * (lane_width + gap) + 70.0;
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, 340.0), Sense::click());
+
+    // Accessibility: clickable gel for band selection
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::ListItem, true, "Gel de electroforesis")
+    });
 
     let painter = ui.painter_at(rect);
 

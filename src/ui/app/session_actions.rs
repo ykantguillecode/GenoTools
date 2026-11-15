@@ -1,5 +1,8 @@
 use super::*;
 
+use crate::ui::layout;
+use crate::ui::overlay;
+
 impl GeneRs {
     pub(super) fn open_sequence(&mut self, path: PathBuf) {
         match formats::read_imported_path(&path) {
@@ -190,7 +193,7 @@ impl GeneRs {
         let mut choice = None;
 
         let modal = egui::Modal::new(egui::Id::NULL.with("recovery_modal")).show(ctx, |ui| {
-            ui.set_width(440.0);
+            ui.set_width(overlay::dialog_width(ctx, 440.0));
 
             ui.heading("Recuperación disponible");
 
@@ -203,19 +206,22 @@ impl GeneRs {
 
             ui.add_space(spacing::SP_MD);
 
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Recuperar copia").clicked() {
-                    choice = Some(Choice::Recover);
-                }
+            let (recover, discard, secondary) = layout::dialog_action_bar(
+                ui,
+                "Recuperar copia",
+                Some("Descartar copia"),
+                &["Decidir más tarde"],
+            );
 
-                if ui.button("Descartar copia").clicked() {
-                    choice = Some(Choice::Discard);
-                }
-
-                if ui.button("Decidir más tarde").clicked() {
-                    choice = Some(Choice::Cancel);
-                }
-            });
+            if recover {
+                choice = Some(Choice::Recover);
+            }
+            if discard {
+                choice = Some(Choice::Discard);
+            }
+            if secondary.first().copied().unwrap_or(false) {
+                choice = Some(Choice::Cancel);
+            }
         });
 
         if choice.is_none() && modal.should_close() {

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::ui::theme::palette;
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
 use crate::feature_menu;
 use crate::model::{DocumentData, SeqKind};
@@ -14,100 +14,10 @@ use crate::ui::edit_input::{self, EditCmd};
 use crate::ui::feature_draw::feature_tip;
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
-    PrimerLayout, SequenceBlock, base_x, draw_features, draw_primers_with_mismatches, draw_ruler,
-    draw_strands, primer_lane_counts, range_right,
+    Metrics, PrimerLayout, SequenceBlock, draw_features, draw_primers_with_mismatches, draw_ruler,
+    draw_strands, primer_lane_counts,
 };
 use crate::ui::seqview::{DocumentDerived, SeqViewState, TOP_PAD};
-
-// ---------- Geometría ----------
-
-struct Metrics {
-    cw: f32,
-    row_h: f32,
-    lane_h: f32,
-    block_h: f32,
-    gutter: f32,
-    ruler_h: f32,
-    enz_h: f32,
-    bpl: usize,
-    n_rows: usize,
-    n_lanes: usize,
-    len: usize,
-    forward_h: f32,
-    reverse_h: f32,
-}
-
-impl Metrics {
-    fn n_blocks(&self) -> usize {
-        self.len.div_ceil(self.bpl)
-    }
-
-    fn forward_top(&self) -> f32 {
-        self.ruler_h + self.enz_h
-    }
-
-    fn sequence_top(&self) -> f32 {
-        self.forward_top() + self.forward_h
-    }
-
-    fn reverse_top(&self) -> f32 {
-        self.sequence_top() + self.n_rows as f32 * self.row_h + 4.0
-    }
-
-    fn lanes_top(&self) -> f32 {
-        self.reverse_top() + self.reverse_h + 2.0
-    }
-
-    fn x_of(&self, left: f32, index: usize) -> f32 {
-        base_x(left, index, self.cw)
-    }
-
-    fn x_end(&self, left: f32, end: usize) -> f32 {
-        range_right(left, end, self.cw)
-    }
-
-    fn hit(&self, origin: Pos2, pos: Pos2) -> (usize, Option<usize>) {
-        let relative = pos - origin;
-
-        let block = (relative.y.max(0.0) / self.block_h) as usize;
-
-        let block = block.min(self.n_blocks() - 1);
-
-        let local_y = relative.y - block as f32 * self.block_h;
-
-        let lane = if self.n_lanes > 0 && local_y >= self.lanes_top() {
-            let lane = ((local_y - self.lanes_top()) / self.lane_h) as usize;
-
-            (lane < self.n_lanes).then_some(lane)
-        } else {
-            None
-        };
-
-        let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0) as usize;
-
-        let index = ((unit_x / 11) * 10 + (unit_x % 11).min(9)).min(self.bpl - 1);
-
-        ((block * self.bpl + index).min(self.len - 1), lane)
-    }
-
-    fn boundary(&self, origin: Pos2, pos: Pos2) -> usize {
-        let relative = pos - origin;
-
-        let block = (relative.y.max(0.0) / self.block_h) as usize;
-
-        let block = block.min(self.n_blocks() - 1);
-
-        let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0);
-
-        let group = (unit_x / 11.0).floor();
-
-        let within = (unit_x - group * 11.0).min(10.0);
-
-        let column = (group * 10.0 + within).round() as usize;
-
-        (block * self.bpl + column.min(self.bpl)).min(self.len)
-    }
-}
 
 // ---------- Página ----------
 
@@ -200,20 +110,20 @@ pub(crate) fn show(
     }
 
     let font = FontId::monospace(14.0);
-
     let small = FontId::monospace(11.0);
+    let font_size = 14.0;
 
+    // Compute layout parameters needed for rendering (always needed)
     let probe = ui
         .painter()
-        .layout_no_wrap("0000000000".to_owned(), font.clone(), Color32::WHITE);
+        .layout_no_wrap("0000000000".to_owned(), font.clone(), ui.visuals().text_color());
 
     let cw = probe.size().x / 10.0;
-
     let row_h = probe.size().y;
 
     let probe_small =
         ui.painter()
-            .layout_no_wrap("0000000000".to_owned(), small.clone(), Color32::WHITE);
+            .layout_no_wrap("0000000000".to_owned(), small.clone(), ui.visuals().text_color());
 
     let small_cw = probe_small.size().x / 10.0;
 
@@ -289,41 +199,59 @@ pub(crate) fn show(
 
     let reverse_h = reverse_lanes as f32 * primer_lane_h;
 
-    let metrics = Metrics {
-        cw,
-        row_h,
-        lane_h,
+    // Check if cached metrics are valid
+    let metrics = if let Some(cached) = &view.cached_metrics
+        && view.metrics_content_revision == derived.content_revision
+        && view.metrics_font_size == font_size
+        && view.metrics_zoom == view.zoom
+    {
+        cached.clone()
+    } else {
+        // Recompute metrics
+        let new_metrics = Metrics {
+            cw,
+            row_h,
+            lane_h,
 
-        block_h: ruler_h
-            + enz_h
-            + forward_h
-            + n_rows as f32 * row_h
-            + 4.0
-            + reverse_h
-            + 2.0
-            + derived.n_lanes as f32 * lane_h
-            + 14.0,
+            block_h: ruler_h
+                + enz_h
+                + forward_h
+                + n_rows as f32 * row_h
+                + 4.0
+                + reverse_h
+                + 2.0
+                + derived.n_lanes as f32 * lane_h
+                + 14.0,
 
-        gutter,
-        ruler_h,
-        enz_h,
+            gutter,
+            ruler_h,
+            enz_h,
 
-        bpl: groups * 10,
+            bpl: groups * 10,
 
-        n_rows,
+            n_rows,
 
-        n_lanes: derived.n_lanes,
+            n_lanes: derived.n_lanes,
 
-        len: seq.len(),
+            len: seq.len(),
 
-        forward_h,
-        reverse_h,
+            forward_h,
+            reverse_h,
+        };
+
+        // Update cache
+        view.cached_metrics = Some(new_metrics.clone());
+        view.metrics_content_revision = derived.content_revision;
+        view.metrics_font_size = font_size;
+        view.metrics_zoom = view.zoom;
+
+        new_metrics
     };
 
     let total_height = metrics.n_blocks() as f32 * metrics.block_h;
 
     let p = palette(ui);
-    let tick_color = p.danger;
+    let tick_color = p.warning; // Restriction sites use warning (semantic: annotation/attention)
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -441,7 +369,7 @@ pub(crate) fn show(
 
             let selection_bg = ui.visuals().selection.bg_fill;
 
-            let hit_bg = Color32::from_rgba_premultiplied(255, 200, 0, 70);
+            let hit_bg = p.warning.gamma_multiply(0.25); // Semantic warning color with transparency
 
             let first = (viewport.min.y / metrics.block_h).floor().max(0.0) as usize;
 

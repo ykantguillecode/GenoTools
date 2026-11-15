@@ -23,6 +23,8 @@ use crate::ui::job::{
 };
 use crate::ui::msa_results_page;
 use crate::ui::msa_results_page::MsaResultsState;
+use crate::ui::sequencing_dialog::SequencingDialogState;
+use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::status_bar;
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
@@ -54,8 +56,9 @@ pub enum Tab {
     Home,
     NewSequence,
     Sequence(Box<Document>),
-    AlignmentResults(AlignmentResultsState),
-    MsaResults(MsaResultsState),
+    AlignmentResults(Box<AlignmentResultsState>),
+    MsaResults(Box<MsaResultsState>),
+    SequencingResults(Box<SequencingResultsState>),
 }
 
 impl Tab {
@@ -115,6 +118,10 @@ impl Tab {
                     .unwrap_or_else(|| "Múltiple".to_owned());
                 format!("MSA: {name}")
             }
+
+            Self::SequencingResults(state) => {
+                format!("Secuenciación: {}", state.report.dataset_name)
+            }
         }
     }
 }
@@ -129,6 +136,23 @@ pub struct GeneRs {
     /// ordenadas y sin ocultos. Se refresca al abrir la carpeta o bajo
     /// petición, nunca por frame.
     pub project_files: Vec<PathBuf>,
+
+    /// Preferencia del panel de proyecto. El auto-colapso la oculta en
+    /// ventanas estrechas salvo que el usuario la haya fijado manualmente.
+    project_panel_open: bool,
+    project_panel_manual_override: bool,
+
+    /// Último título enviado al viewport del sistema, para no repetir el
+    /// comando en cada frame.
+    window_title: String,
+
+    /// El tamaño inicial se ajusta una sola vez al monitor disponible.
+    initial_window_sized: bool,
+
+    /// Títulos de pestañas cacheados; se regeneran solo cuando cambia algo
+    /// que pueda alterarlos.
+    tab_titles: Vec<String>,
+    tab_titles_revision: Option<u64>,
 
     /// Cache de información de documentos de secuencia.
     ///
@@ -170,6 +194,9 @@ pub struct GeneRs {
 
     /// Estado efímero del diálogo de alineamiento.
     alignment_dialog: AlignmentDialogState,
+
+    /// Estado efímero del diálogo de secuenciación.
+    sequencing_dialog: SequencingDialogState,
 
     /// Último autoguardado realizado.
     last_autosave: Option<Instant>,
@@ -242,6 +269,15 @@ impl GeneRs {
 
             project_files: Vec::new(),
 
+            project_panel_open: true,
+            project_panel_manual_override: false,
+
+            window_title: String::new(),
+            initial_window_sized: false,
+
+            tab_titles: Vec::new(),
+            tab_titles_revision: None,
+
             sequence_doc_infos: Arc::new(Vec::new()),
             sequence_doc_revisions: Vec::new(),
 
@@ -268,6 +304,8 @@ impl GeneRs {
 
             alignment_dialog: AlignmentDialogState::new(),
 
+            sequencing_dialog: SequencingDialogState::new(),
+
             last_autosave: None,
             autosave_build: None,
             autosave_retry_at: None,
@@ -280,7 +318,10 @@ impl GeneRs {
     /// No lee listas recientes, sesiones ni copias de recuperación.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
-        Self::blank()
+        let mut app = Self::blank();
+        // Kittest fija el tamaño del harness; no debe recibir un resize.
+        app.initial_window_sized = true;
+        app
     }
 
     fn sequence_file_dialog() -> Option<PathBuf> {

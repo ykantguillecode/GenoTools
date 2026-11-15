@@ -1,3 +1,4 @@
+use crate::ui::layout::icon_button;
 use crate::ui::theme::spacing;
 use eframe::egui;
 
@@ -8,6 +9,10 @@ use crate::home::HomeAction;
 /// Call this inside a root Panel::top for proper layout.
 pub fn show_contents(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     ui.add_space(spacing::SP_XS);
+
+    let last_active_id = ui.make_persistent_id("tabs_last_active");
+    let mut active_response = None;
+
     egui::ScrollArea::horizontal()
         .id_salt("document_tabs_scroll")
         .auto_shrink([false, true])
@@ -18,22 +23,31 @@ pub fn show_contents(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
                     if resp.clicked() {
                         *action = HomeAction::SelectTab(i);
                     }
+                    if i == app.active {
+                        active_response = Some(resp.clone());
+                    }
                     if !matches!(tab, Tab::Home)
-                        && (resp.middle_clicked() || ui.small_button("×").clicked())
+                        && (resp.middle_clicked()
+                            || icon_button(ui, "×", "Cerrar pestaña").clicked())
                     {
                         *action = HomeAction::CloseTab(i);
                     }
                     ui.add_space(spacing::SP_SM);
                 }
-                if ui
-                    .small_button("+")
-                    .on_hover_text("Nueva secuencia")
-                    .clicked()
-                {
+                if icon_button(ui, "+", "Nueva secuencia").clicked() {
                     *action = HomeAction::NewSequence;
                 }
             });
         });
+
+    if let Some(response) = active_response {
+        let previous = ui.data(|data| data.get_temp::<usize>(last_active_id));
+        if previous != Some(app.active) {
+            response.scroll_to_me(Some(egui::Align::Center));
+            ui.data_mut(|data| data.insert_temp(last_active_id, app.active));
+        }
+    }
+
     ui.add_space(spacing::SP_XS);
 }
 

@@ -90,8 +90,8 @@ impl Palette {
     pub const DARK: Palette = Palette {
         bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
         surface: Color32::from_rgb(0x25, 0x25, 0x26),
-        surface_hover: Color32::from_rgb(0x2d, 0x2d, 0x2e),
-        surface_active: Color32::from_rgb(0x38, 0x38, 0x3a),
+        surface_hover: Color32::from_rgb(0x3a, 0x3a, 0x3c),
+        surface_active: Color32::from_rgb(0x4a, 0x4a, 0x4d),
 
         fg: Color32::from_rgb(0xcc, 0xcc, 0xcc),
         fg_muted: Color32::from_rgb(0x9a, 0x9a, 0x9a),
@@ -106,12 +106,12 @@ impl Palette {
         warning: Color32::from_rgb(0xdb, 0xab, 0x09),
 
         border: Color32::from_rgb(0x3c, 0x3c, 0x3c),
-        border_strong: Color32::from_rgb(0x5a, 0x5a, 0x5a),
+        border_strong: Color32::from_rgb(0x70, 0x70, 0x70),
         divider: Color32::from_rgb(0x2d, 0x2d, 0x2d),
 
         selection: rgba_unmultiplied(0x00, 0x7a, 0xcc, 0x40),
 
-        overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x80),
+        overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x60),
 
         code_bg: Color32::from_rgb(0x18, 0x18, 0x18),
     };
@@ -120,8 +120,8 @@ impl Palette {
     pub const LIGHT: Palette = Palette {
         bg: Color32::from_rgb(0xf7, 0xf6, 0xf3),
         surface: Color32::from_rgb(0xff, 0xff, 0xff),
-        surface_hover: Color32::from_rgb(0xee, 0xed, 0xea),
-        surface_active: Color32::from_rgb(0xe0, 0xdf, 0xdb),
+        surface_hover: Color32::from_rgb(0xde, 0xdc, 0xd8),
+        surface_active: Color32::from_rgb(0xc9, 0xc7, 0xc3),
 
         fg: Color32::from_rgb(0x1a, 0x1a, 0x1a),
         fg_muted: Color32::from_rgb(0x5a, 0x5a, 0x5a),
@@ -136,12 +136,12 @@ impl Palette {
         warning: Color32::from_rgb(0x8a, 0x65, 0x00),
 
         border: Color32::from_rgb(0xd0, 0xce, 0xca),
-        border_strong: Color32::from_rgb(0xaa, 0xa8, 0xa4),
+        border_strong: Color32::from_rgb(0x8a, 0x8a, 0x8a),
         divider: Color32::from_rgb(0xe8, 0xe6, 0xe2),
 
         selection: rgba_unmultiplied(0x00, 0x66, 0xaa, 0x33),
 
-        overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x40),
+        overlay_shadow: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x60),
 
         code_bg: Color32::from_rgb(0xf0, 0xee, 0xeb),
     };
@@ -178,8 +178,10 @@ pub fn visuals_for_theme(theme: Theme) -> Visuals {
             color: p.overlay_shadow,
         },
         window_fill: p.bg,
-        window_stroke: Stroke::new(1.0, p.border),
+        window_stroke: Stroke::new(1.0, p.border_strong),
         panel_fill: p.surface,
+        extreme_bg_color: p.code_bg,
+        faint_bg_color: p.bg,
         popup_shadow: egui::epaint::Shadow {
             offset: [0, 8],
             blur: 16,
@@ -263,6 +265,17 @@ pub fn text_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(p.fg_muted))
             .fill(Color32::TRANSPARENT)
+            .corner_radius(4)
+            .stroke(Stroke::NONE),
+    )
+}
+
+/// Helper: primary action button (filled accent, on_accent text).
+pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let p = palette(ui);
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).color(p.on_accent).strong())
+            .fill(p.accent)
             .corner_radius(4)
             .stroke(Stroke::NONE),
     )
