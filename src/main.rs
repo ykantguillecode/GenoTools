@@ -23,8 +23,7 @@ fn main() -> eframe::Result {
             // Arranque amplio; el primer frame lo ajusta al 90 % del monitor.
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_decorations(false)
-            .with_transparent(true),
+            .with_decorations(false),
         ..Default::default()
     };
     eframe::run_native(

@@ -289,7 +289,7 @@ impl GeneRs {
             }
 
             let job = crate::ui::job::SequencingJob {
-                paths: request.paths,
+                pairs: request.pairs,
                 options: request.options,
             };
 

@@ -8,6 +8,7 @@ use crate::analysis::sequencing::{
 use crate::model::primer::Primer;
 use crate::model::{DocumentData, SeqKind, Strand, Topology, single_range};
 use crate::ui::msa_results_page::MsaResultsState;
+use crate::ui::sequencing_dialog::SequencingFilePair;
 use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::{fonts, theme};
 use eframe::egui;
@@ -846,6 +847,7 @@ fn make_test_sequencing_report() -> SequencingReport {
         },
         warnings: vec![],
         consensus: None,
+        paired_consensuses: Vec::new(),
     }
 }
 
@@ -890,9 +892,9 @@ fn app_with_sequencing_dialog() -> GeneRs {
 fn app_with_sequencing_dialog_files() -> GeneRs {
     let mut app = GeneRs::for_tests();
     app.sequencing_dialog.open();
-    app.sequencing_dialog.paths = vec![
-        PathBuf::from("sample1.fastq"),
-        PathBuf::from("sample2.fastq"),
+    app.sequencing_dialog.pairs = vec![
+        SequencingFilePair::single(PathBuf::from("sample1.fastq")),
+        SequencingFilePair::single(PathBuf::from("sample2.fastq")),
     ];
     app
 }
@@ -900,7 +902,7 @@ fn app_with_sequencing_dialog_files() -> GeneRs {
 fn app_with_sequencing_dialog_abi() -> GeneRs {
     let mut app = GeneRs::for_tests();
     app.sequencing_dialog.open();
-    app.sequencing_dialog.paths = vec![PathBuf::from("sanger.ab1")];
+    app.sequencing_dialog.pairs = vec![SequencingFilePair::single(PathBuf::from("sanger.ab1"))];
     app
 }
 

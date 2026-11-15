@@ -170,6 +170,81 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                 ui.add_space(spacing::SP_LG);
             }
 
+            // Paired-read consensuses
+            if !state.report.paired_consensuses.is_empty() {
+                section_header(ui, "Consensos pareados (Forward/Reverse)");
+                ui.add_space(spacing::SP_XS);
+
+                for (idx, paired) in state.report.paired_consensuses.iter().enumerate() {
+                    egui::Frame::new()
+                        .fill(p.surface)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(4.0)
+                        .inner_margin(spacing::SP_MD)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(format!("Pareado {}", idx + 1)).size(14.0).color(p.fg).strong());
+                            ui.label(RichText::new(format!("Longitud: {} bp", paired.sequence.len())).size(13.0).color(p.fg));
+                            ui.add_space(spacing::SP_SM);
+
+                            // Sequence display
+                            ui.label(RichText::new(&paired.sequence).size(12.0).family(egui::FontFamily::Monospace).color(p.fg));
+
+                            ui.add_space(spacing::SP_SM);
+
+                            // Quality/confidence chart
+                            if !paired.quality.is_empty() {
+                                ui.add_space(spacing::SP_MD);
+                                ui.label(RichText::new("Calidad y confianza consenso por posición").size(13.0).color(p.fg));
+                                multi_line_chart(
+                                    ui,
+                                    &[
+                                        ("Calidad media (Phred)", &paired.quality, seq_colors::MEAN_Q),
+                                        ("Confianza", &paired.confidence.iter().map(|c| c * 100.0).collect::<Vec<_>>(), seq_colors::FIDELITY),
+                                    ],
+                                    "Posición",
+                                    "Valor",
+                                    Some((0.0, 100.0)),
+                                    &[],
+                                    180.0,
+                                    false,
+                                );
+                            }
+
+                            // Coverage chart
+                            if !paired.coverage.is_empty() {
+                                ui.add_space(spacing::SP_MD);
+                                ui.label(RichText::new("Cobertura por posición (1=single, 2=both)").size(13.0).color(p.fg));
+                                let cov_data: Vec<f32> = paired.coverage.iter().map(|&c| c as f32).collect();
+                                line_chart(
+                                    ui,
+                                    &[("Cobertura", &cov_data, seq_colors::BASE_A)],
+                                    "Posición",
+                                    "Cobertura",
+                                    Some((0.0, 3.0)),
+                                    &[],
+                                    100.0,
+                                );
+                            }
+
+                            // Open in Editor button
+                            ui.add_space(spacing::SP_MD);
+                            if primary_action(ui, &format!("Abrir en editor (Pareado {})", idx + 1)) {
+                                // Signal to open editor - we'll use a custom approach
+                                ui.ctx().memory_mut(|mem| {
+                                    mem.data.insert_temp(
+                                        egui::Id::unique("open_sequencing_editor"),
+                                        paired.clone(),
+                                    );
+                                });
+                            }
+                        });
+
+                    ui.add_space(spacing::SP_MD);
+                }
+
+                ui.add_space(spacing::SP_LG);
+            }
+
             // Quality per position
             section_header(ui, "Calidad por posición");
             ui.add_space(spacing::SP_XS);
@@ -626,6 +701,7 @@ mod tests {
             },
             warnings: vec![],
             consensus: None,
+            paired_consensuses: Vec::new(),
         }
     }
 

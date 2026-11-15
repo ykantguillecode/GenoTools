@@ -37,7 +37,7 @@ pub enum AbiError {
 }
 
 /// Raw chromatogram trace data (4 dye channels).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ChromatogramData {
     pub a: Vec<i32>,
     pub c: Vec<i32>,
