@@ -294,11 +294,7 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
                     state.enzyme_search_focus = false;
                 }
 
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Limpiar búsqueda")
-                    .clicked()
-                {
+                if crate::ui::layout::icon_button(ui, "×", "Limpiar búsqueda").clicked() {
                     state.enzyme_query.clear();
 
                     search.request_focus();

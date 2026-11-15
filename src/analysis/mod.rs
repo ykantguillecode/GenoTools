@@ -16,5 +16,6 @@ pub mod pcr;
 pub mod primer_design;
 pub mod restriction;
 pub mod search;
+pub mod sequencing;
 pub mod tails;
 pub mod tm;

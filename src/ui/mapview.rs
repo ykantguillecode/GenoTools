@@ -133,6 +133,15 @@ fn show_linear(
 
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
 
+    // Accessibility: clickable map for pan/zoom
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            "Mapa de secuencia (arrastrar para navegar, rueda para zoom)",
+        )
+    });
+
     let painter = ui.painter_at(rect);
 
     let left = rect.left() + 40.0;
@@ -1097,6 +1106,15 @@ fn show_circular(
     let n = seq.len();
 
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+
+    // Accessibility: clickable map for pan/zoom
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            "Mapa de secuencia (arrastrar para navegar, rueda para zoom)",
+        )
+    });
 
     let painter = ui.painter_at(rect);
 

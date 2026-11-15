@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use crate::ui::layout::{self, action_bar, divider, form_grid, section_header};
+use crate::ui::overlay;
 use crate::ui::theme::{self, palette, spacing};
 use eframe::egui::{self, RichText};
 
@@ -452,17 +453,18 @@ pub(crate) fn show(
     let mut assembly_action = None;
     let mut create_error = None;
 
-    let max_height = (ctx.content_rect().height() - 96.0).max(240.0);
+    let max_height = overlay::body_max_height(ctx);
+    let width = overlay::dialog_width(ctx, 680.0);
 
     let modal = egui::Modal::new(modal_id()).show(ctx, |ui| {
-        ui.set_width(680.0);
+        ui.set_width(width);
 
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt("assembly_modal_scroll")
             .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.set_width(680.0);
+                ui.set_width(width);
 
                 // Wrap modal content in a card frame
                 let p = palette(ui);
@@ -561,7 +563,15 @@ pub(crate) fn show(
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = spacing::SP_XS;
 
-                                    if theme::text_button(ui, "×").on_hover_text("Quitar").clicked() {
+                                    let remove = theme::text_button(ui, "×").on_hover_text("Quitar");
+                                    remove.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            "Quitar fragmento",
+                                        )
+                                    });
+                                    if remove.clicked() {
                                         part_action = Some(PartAction::Remove(index));
                                     }
 

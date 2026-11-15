@@ -1,9 +1,19 @@
 use super::*;
 
-use crate::model::{DocumentData, Strand, Topology, single_range};
+use crate::analysis::alignment::{AlignmentConfig, align_pairwise};
+use crate::analysis::msa::{MsaInput, progressive};
+use crate::analysis::sequencing::{
+    CycleMetrics, FileSummary, Histogram, SequencingReport, SequencingTotals,
+};
+use crate::model::primer::Primer;
+use crate::model::{DocumentData, SeqKind, Strand, Topology, single_range};
+use crate::ui::msa_results_page::MsaResultsState;
+use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::{fonts, theme};
 use eframe::egui;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use std::path::PathBuf;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(900.0, 600.0);
 
@@ -17,6 +27,16 @@ fn snapshot_harness_with(
     size: egui::Vec2,
     pixels_per_point: f32,
 ) -> Harness<'static, GeneRs> {
+    snapshot_harness_zoomed(app, mode, size, pixels_per_point, 1.0)
+}
+
+fn snapshot_harness_zoomed(
+    app: GeneRs,
+    mode: egui::Theme,
+    size: egui::Vec2,
+    pixels_per_point: f32,
+    zoom_factor: f32,
+) -> Harness<'static, GeneRs> {
     Harness::builder()
         .with_size(size)
         .with_pixels_per_point(pixels_per_point)
@@ -24,9 +44,10 @@ fn snapshot_harness_with(
         .with_os(egui::os::OperatingSystem::Nix)
         .with_accessibility_check(false)
         .with_max_steps(64)
-        .with_context_setup(|ctx| {
+        .with_context_setup(move |ctx| {
             fonts::setup(ctx);
             theme::setup_text_styles(ctx);
+            ctx.set_zoom_factor(zoom_factor);
             ctx.set_visuals_of(
                 egui::Theme::Dark,
                 theme::visuals_for_theme(theme::Theme::Dark),
@@ -235,6 +256,381 @@ fn alignment_dialog_compact_snapshot_light() {
     harness.snapshot("alignment_dialog_compact_light_600x400");
 }
 
+fn snapshot_compact(app: GeneRs, mode: egui::Theme, name: &str) {
+    let mut harness = snapshot_harness_with(app, mode, egui::vec2(600.0, 400.0), 1.0);
+    harness.run();
+    harness.snapshot(name);
+}
+
+fn app_with_library_open() -> GeneRs {
+    let mut app = app_with_document(DocTab::Map);
+
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.feature_ui.common.browser_open = true;
+    }
+
+    app
+}
+
+fn app_with_feature_editor() -> GeneRs {
+    let mut app = app_with_document(DocTab::Map);
+
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        let feature = document.data.sequence.features[0].clone();
+        document.view.feature_ui.start_editor(0, &feature);
+    }
+
+    app
+}
+
+fn app_with_pcr_open() -> GeneRs {
+    let mut app = app_with_document(DocTab::Map);
+
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.data.primers = vec![
+            Primer {
+                name: "GFP-F".to_owned(),
+                sequence: "ATGGCTAGCAAAGGAGAAGA".to_owned(),
+                tail_len: 0,
+                color: None,
+            },
+            Primer {
+                name: "GFP-R".to_owned(),
+                sequence: "TTATTTGTATAGTTCATCC".to_owned(),
+                tail_len: 0,
+                color: None,
+            },
+        ];
+        document.view.pcr_page_open = true;
+    }
+
+    app
+}
+
+#[test]
+fn home_zoom150_snapshot_light() {
+    let mut harness = snapshot_harness_zoomed(
+        GeneRs::for_tests(),
+        egui::Theme::Light,
+        egui::vec2(400.0, 266.6667),
+        1.0,
+        1.5,
+    );
+    harness.run();
+    harness.snapshot("home_zoom150_light_600x400");
+}
+
+#[test]
+fn home_zoom150_menu_snapshot_light() {
+    let mut harness = snapshot_harness_zoomed(
+        GeneRs::for_tests(),
+        egui::Theme::Light,
+        egui::vec2(400.0, 266.6667),
+        1.0,
+        1.5,
+    );
+    harness.run();
+    harness.get_by_label("Menú").click();
+    harness.run();
+    harness.run();
+
+    for label in [
+        "Archivo",
+        "Editar",
+        "Documento",
+        "Ver",
+        "Análisis",
+        "Ventana",
+        "Ayuda",
+    ] {
+        assert!(
+            harness.query_by_label(label).is_some(),
+            "el menú compacto debe contener {label}"
+        );
+    }
+
+    harness.snapshot("home_zoom150_menu_light_600x400");
+}
+
+#[test]
+fn common_features_compact_snapshot_light() {
+    snapshot_compact(
+        app_with_library_open(),
+        egui::Theme::Light,
+        "common_features_compact_light_600x400",
+    );
+}
+
+#[test]
+fn common_features_compact_snapshot_dark() {
+    snapshot_compact(
+        app_with_library_open(),
+        egui::Theme::Dark,
+        "common_features_compact_dark_600x400",
+    );
+}
+
+#[test]
+fn feature_editor_compact_snapshot_light() {
+    snapshot_compact(
+        app_with_feature_editor(),
+        egui::Theme::Light,
+        "feature_editor_compact_light_600x400",
+    );
+}
+
+#[test]
+fn feature_editor_compact_snapshot_dark() {
+    snapshot_compact(
+        app_with_feature_editor(),
+        egui::Theme::Dark,
+        "feature_editor_compact_dark_600x400",
+    );
+}
+
+#[test]
+fn pcr_compact_snapshot_light() {
+    snapshot_compact(
+        app_with_pcr_open(),
+        egui::Theme::Light,
+        "pcr_compact_light_600x400",
+    );
+}
+
+#[test]
+fn pcr_compact_snapshot_dark() {
+    snapshot_compact(
+        app_with_pcr_open(),
+        egui::Theme::Dark,
+        "pcr_compact_dark_600x400",
+    );
+}
+
+#[test]
+fn display_panel_compact_snapshot_light() {
+    let mut app = app_with_document(DocTab::Sequence);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.display_open = true;
+    }
+
+    snapshot_compact(
+        app,
+        egui::Theme::Light,
+        "display_panel_compact_light_600x400",
+    );
+}
+
+#[test]
+fn search_compact_snapshot_light() {
+    let mut app = app_with_document(DocTab::Sequence);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.search.open = true;
+        document.search.focus = false;
+        document.search.query = "GFP".to_owned();
+        document.search.dirty = true;
+    }
+
+    snapshot_compact(app, egui::Theme::Light, "search_compact_light_600x400");
+}
+
+#[test]
+fn export_warning_compact_snapshot_light() {
+    let mut app = app_with_document(DocTab::Sequence);
+    app.pending_export = Some((PathBuf::from("/tmp/export.gb"), "aviso".to_owned()));
+
+    snapshot_compact(
+        app,
+        egui::Theme::Light,
+        "export_warning_compact_light_600x400",
+    );
+}
+
+#[test]
+fn feature_menu_compact_snapshot_light() {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        let feature = document.data.sequence.features[0].clone();
+        document
+            .view
+            .feature_ui
+            .open_menu(&feature, egui::pos2(260.0, 140.0));
+    }
+
+    snapshot_compact(
+        app,
+        egui::Theme::Light,
+        "feature_menu_compact_light_600x400",
+    );
+}
+
+#[test]
+fn common_features_zoom150_snapshot_light() {
+    let mut harness = snapshot_harness_zoomed(
+        app_with_library_open(),
+        egui::Theme::Light,
+        egui::vec2(400.0, 266.6667),
+        1.0,
+        1.5,
+    );
+    harness.run();
+    harness.snapshot("common_features_zoom150_light_600x400");
+}
+
+#[test]
+fn feature_editor_zoom150_snapshot_light() {
+    let mut harness = snapshot_harness_zoomed(
+        app_with_feature_editor(),
+        egui::Theme::Light,
+        egui::vec2(400.0, 266.6667),
+        1.0,
+        1.5,
+    );
+    harness.run();
+    harness.snapshot("feature_editor_zoom150_light_600x400");
+}
+
+#[test]
+fn pcr_zoom150_snapshot_light() {
+    let mut harness = snapshot_harness_zoomed(
+        app_with_pcr_open(),
+        egui::Theme::Light,
+        egui::vec2(400.0, 266.6667),
+        1.0,
+        1.5,
+    );
+    harness.run();
+    harness.snapshot("pcr_zoom150_light_600x400");
+}
+
+#[test]
+fn display_panel_closes_with_escape() {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.display_open = true;
+    }
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    assert!(matches!(
+        harness.state().tabs.first(),
+        Some(Tab::Sequence(document)) if document.view.display_open
+    ));
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(matches!(
+        harness.state().tabs.first(),
+        Some(Tab::Sequence(document)) if !document.view.display_open
+    ));
+}
+
+#[test]
+fn menus_are_grouped_by_task_without_duplicate_actions() {
+    let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
+    harness.run();
+
+    assert!(harness.query_by_label("Acciones").is_none());
+    assert!(harness.query_by_label("Herramientas").is_none());
+    assert!(harness.query_by_label("Documento").is_some());
+    assert!(harness.query_by_label("Análisis").is_some());
+
+    harness.get_by_label("Archivo").click();
+    harness.run();
+    harness.run();
+
+    assert!(harness.get_all_by_label_contains("Nueva secuencia").count() >= 1);
+    assert!(harness.get_all_by_label_contains("Guardar sesión").count() >= 1);
+    assert!(harness.query_by_label("Guardar").is_none());
+    assert!(
+        harness
+            .get_all_by_label_contains("Guardar sesión como")
+            .count()
+            >= 1
+    );
+}
+
+#[test]
+fn home_toolbar_and_new_sequence_cards_activate_with_keyboard() {
+    let mut harness = snapshot_harness(GeneRs::for_tests(), egui::Theme::Light);
+    harness.run();
+
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Nueva")
+        .focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+
+    assert!(
+        matches!(harness.state().tabs.last(), Some(Tab::NewSequence)),
+        "Enter debe activar el botón Nueva"
+    );
+
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "+ archivo de ADN")
+        .focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+
+    assert!(
+        matches!(harness.state().tabs.last(), Some(Tab::Sequence(_))),
+        "Enter debe activar la tarjeta de ADN"
+    );
+}
+
+#[test]
+fn project_file_row_activates_with_keyboard() {
+    let mut app = GeneRs::for_tests();
+    app.project_folder = Some(PathBuf::from("/tmp/gene-rs-keyboard-project"));
+    app.project_files = vec![PathBuf::from("/tmp/gene-rs-keyboard-project/missing.fa")];
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+
+    harness.get_by_label("missing.fa").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+
+    assert!(
+        harness.state().error.is_some(),
+        "Enter debe abrir el archivo y reportar el error de lectura"
+    );
+}
+
+#[test]
+fn export_warning_closes_with_escape() {
+    let mut app = app_with_document(DocTab::Sequence);
+    app.pending_export = Some((PathBuf::from("/tmp/export.gb"), "aviso".to_owned()));
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    assert!(harness.state().pending_export.is_some());
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    assert!(harness.state().pending_export.is_none());
+}
+
+#[test]
+fn keyboard_new_and_close_tab_shortcuts() {
+    let mut harness = snapshot_harness(GeneRs::for_tests(), egui::Theme::Light);
+    harness.run();
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    harness.run();
+    assert!(matches!(
+        harness.state().tabs.last(),
+        Some(Tab::NewSequence)
+    ));
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+    harness.run();
+    assert_eq!(harness.state().tabs.len(), 1);
+}
+
 #[test]
 fn keyboard_selects_all_and_opens_then_closes_search() {
     let mut harness = snapshot_harness(app_with_document(DocTab::Sequence), egui::Theme::Light);
@@ -273,6 +669,412 @@ fn keyboard_selects_all_and_opens_then_closes_search() {
 }
 
 #[test]
+fn startup_window_uses_ninety_percent_of_monitor() {
+    let size = super::layout::startup_window_size(egui::vec2(1920.0, 1080.0));
+
+    assert_eq!(size, egui::vec2(1728.0, 972.0));
+    assert!(size.x < 1920.0 && size.y < 1080.0);
+}
+
+#[test]
+fn project_panel_is_visible_without_folder() {
+    let mut harness = snapshot_harness(GeneRs::for_tests(), egui::Theme::Light);
+    harness.run();
+
+    assert!(harness.state().project_panel_open);
+    assert!(
+        harness.query_by_label("Sin carpeta abierta").is_some(),
+        "el panel lateral debe seguir visible aunque no haya carpeta"
+    );
+    assert_eq!(
+        harness.get_all_by_label_contains("Abrir carpeta…").count(),
+        1,
+        "solo Home debe ofrecer Abrir carpeta mientras el panel está vacío"
+    );
+}
+
+#[test]
+fn project_panel_auto_collapses_below_760_points() {
+    let mut app = GeneRs::for_tests();
+    app.project_folder = Some(PathBuf::from("/tmp/genoma"));
+    app.project_files = vec![PathBuf::from("/tmp/genoma/plasmido.gb")];
+
+    let mut harness = snapshot_harness_with(app, egui::Theme::Light, egui::vec2(600.0, 400.0), 1.0);
+    harness.run();
+
+    assert!(
+        !harness.state().project_panel_open,
+        "el panel debe auto-colapsarse por debajo de 760 pt"
+    );
+    assert!(
+        harness.query_by_label("plasmido.gb").is_none(),
+        "el panel colapsado no debe pintar sus filas"
+    );
+}
+
+#[test]
+fn project_panel_can_reopen_manually_on_compact_window() {
+    let mut app = GeneRs::for_tests();
+    app.project_folder = Some(PathBuf::from("/tmp/genoma"));
+    app.project_files = vec![PathBuf::from("/tmp/genoma/plasmido.gb")];
+    app.project_panel_open = true;
+    app.project_panel_manual_override = true;
+
+    let mut harness = snapshot_harness_with(app, egui::Theme::Light, egui::vec2(600.0, 400.0), 1.0);
+    harness.run();
+
+    assert!(
+        harness.state().project_panel_open,
+        "la elección manual debe prevalecer sobre el auto-colapso"
+    );
+    assert!(
+        harness.query_by_label("plasmido.gb").is_some(),
+        "el panel reabierto debe mostrar sus archivos"
+    );
+}
+
+#[test]
+fn window_title_tracks_active_document() {
+    let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
+    harness.run();
+
+    assert_eq!(harness.state().window_title, "GFP demo — gene-rs");
+}
+
+#[test]
+fn project_home_is_a_dashboard_without_duplicate_open_folder_action() {
+    let mut app = GeneRs::for_tests();
+    app.project_folder = Some(PathBuf::from("/tmp/genoma"));
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+
+    assert!(harness.query_by_label("Proyecto").is_some());
+    assert!(
+        harness.query_by_label("Abrir carpeta…").is_none(),
+        "Home no debe repetir Abrir carpeta cuando el proyecto ya está abierto"
+    );
+}
+
+#[test]
+fn project_panel_long_name_snapshot_light() {
+    let mut app = GeneRs::for_tests();
+    app.project_folder = Some(PathBuf::from("/tmp/genoma"));
+    app.project_files = vec![
+        PathBuf::from(
+            "/tmp/genoma/plasmido_con_un_nombre_extraordinariamente_largo_para_comprobar_el_truncado_con_ellipsis.gb",
+        ),
+        PathBuf::from("/tmp/genoma/carpeta_de_lecturas"),
+    ];
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness.snapshot("project_panel_long_name_light_900x600");
+}
+
+fn make_test_sequencing_report() -> SequencingReport {
+    SequencingReport {
+        dataset_name: "test_sequencing".to_string(),
+        files: vec![FileSummary {
+            path: PathBuf::from("test.fastq"),
+            reads: 100,
+            bases: 10000,
+            mean_length: 100.0,
+            gc_fraction: 0.5,
+            q30_fraction: 0.9,
+        }],
+        totals: SequencingTotals {
+            reads: 100,
+            bases: 10000,
+            min_length: 50,
+            max_length: 150,
+            mean_length: 100.0,
+            gc_fraction: 0.5,
+            n_fraction: 0.01,
+            q20_fraction: 0.95,
+            q30_fraction: 0.9,
+            mean_q: 35.0,
+            mean_fidelity: 0.999,
+            estimated_errors: 10.0,
+        },
+        cycles: vec![
+            CycleMetrics {
+                cycle: 1,
+                reads: 100,
+                a: 25,
+                c: 25,
+                g: 25,
+                t: 25,
+                n: 0,
+                other: 0,
+                mean_q: 35.0,
+                fidelity: 0.999,
+            },
+            CycleMetrics {
+                cycle: 2,
+                reads: 100,
+                a: 26,
+                c: 24,
+                g: 25,
+                t: 25,
+                n: 0,
+                other: 0,
+                mean_q: 34.0,
+                fidelity: 0.998,
+            },
+        ],
+        quality_histogram: Histogram {
+            bins: vec![0; 94],
+            min: Some(0.0),
+            max: Some(93.0),
+            sum: 0.0,
+            count: 0,
+        },
+        length_histogram: Histogram {
+            bins: vec![0; 101],
+            min: Some(50.0),
+            max: Some(150.0),
+            sum: 10000.0,
+            count: 100,
+        },
+        gc_histogram: Histogram {
+            bins: vec![0; 101],
+            min: Some(0.0),
+            max: Some(100.0),
+            sum: 5000.0,
+            count: 100,
+        },
+        warnings: vec![],
+        consensus: None,
+    }
+}
+
+fn make_test_sequencing_report_with_consensus() -> SequencingReport {
+    let mut report = make_test_sequencing_report();
+    report.consensus = Some(crate::analysis::sequencing::ConsensusSequence {
+        sequence: "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCAC"
+            .to_string(),
+        length: 100,
+        quality: vec![35.0; 100],
+        confidence: vec![0.999; 100],
+        coverage: vec![100; 100],
+        ambiguities: vec!['N'; 100],
+    });
+    report
+}
+
+fn app_with_sequencing_results() -> GeneRs {
+    let mut app = GeneRs::for_tests();
+    app.tabs = vec![Tab::SequencingResults(Box::new(
+        SequencingResultsState::new(make_test_sequencing_report()),
+    ))];
+    app.active = 0;
+    app
+}
+
+fn app_with_sequencing_results_consensus() -> GeneRs {
+    let mut app = GeneRs::for_tests();
+    app.tabs = vec![Tab::SequencingResults(Box::new(
+        SequencingResultsState::new(make_test_sequencing_report_with_consensus()),
+    ))];
+    app.active = 0;
+    app
+}
+
+fn app_with_sequencing_dialog() -> GeneRs {
+    let mut app = GeneRs::for_tests();
+    app.sequencing_dialog.open();
+    app
+}
+
+fn app_with_sequencing_dialog_files() -> GeneRs {
+    let mut app = GeneRs::for_tests();
+    app.sequencing_dialog.open();
+    app.sequencing_dialog.paths = vec![
+        PathBuf::from("sample1.fastq"),
+        PathBuf::from("sample2.fastq"),
+    ];
+    app
+}
+
+fn app_with_sequencing_dialog_abi() -> GeneRs {
+    let mut app = GeneRs::for_tests();
+    app.sequencing_dialog.open();
+    app.sequencing_dialog.paths = vec![PathBuf::from("sanger.ab1")];
+    app
+}
+
+fn app_with_assembly_dialog() -> GeneRs {
+    let mut app = app_with_document(DocTab::Map);
+    let mut second = demo_document(DocTab::Map);
+    second.data.sequence.name = "Fragmento B".to_owned();
+    second.mark_saved();
+    app.tabs.push(Tab::sequence(second));
+
+    let mut third = demo_document(DocTab::Map);
+    third.data.sequence.name = "Fragmento C".to_owned();
+    third.mark_saved();
+    app.tabs.push(Tab::sequence(third));
+
+    app.assembly.open();
+    app
+}
+
+fn app_with_assembly_dialog_with_primers() -> GeneRs {
+    let mut app = app_with_assembly_dialog();
+
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.data.primers = vec![
+            Primer {
+                name: "Fwd-Ext".to_owned(),
+                sequence: "ATGGCTAGCAAAGGAGAAGA".to_owned(),
+                tail_len: 0,
+                color: None,
+            },
+            Primer {
+                name: "Rev-Ext".to_owned(),
+                sequence: "TTATTTGTATAGTTCATCC".to_owned(),
+                tail_len: 0,
+                color: None,
+            },
+        ];
+        document.mark_saved();
+    }
+    app
+}
+
+fn app_with_primer_designer() -> GeneRs {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.data.sequence.residues = "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCACAAATTTTCTGTCAGTGGAGAGGGTGAAGGTGATGCAACATACGGAAAACTTACCCTTAAATTTATTTGCACTACTGGAAACTACCTGTTCCATGGCCAACACTTGTCACTACTTTCGGTTATGGTGTTCAATGCTTTGCGAGATACCCAGATCAT".to_owned();
+        document.view.primers.begin_design(20..60, &document.data.primers);
+    }
+    app
+}
+
+fn app_with_alignment() -> GeneRs {
+    let query = concat!(
+        "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCAC",
+        "AAATTTTCTGTCAGTGGAGAGGGTGAAGGTGATGCAACATACGGAAAACTTACCCTTAAATTTATTTGCACTACTGGA",
+        "AAACTACCTGTTCCATGGCCAACACTTGTCACTACTTTCGGTTATGGTGTTCAATGCTTTGCGAGATACCCAGATCAT"
+    )
+    .repeat(6);
+    let mut target = query.clone();
+    target.replace_range(80..90, "TTTTTTTTTT");
+    target.insert_str(240, "GGGGGG");
+
+    let alignment = align_pairwise(&query, &target, &AlignmentConfig::dna_global());
+    let mut app = GeneRs::for_tests();
+    app.tabs = vec![Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
+        alignment,
+        "GFP demo".to_owned(),
+        Some(0),
+        0,
+    )))];
+    app.active = 0;
+    app
+}
+
+#[test]
+fn alignment_results_snapshot_light() {
+    let mut harness = snapshot_harness_with(
+        app_with_alignment(),
+        egui::Theme::Light,
+        egui::vec2(1280.0, 720.0),
+        1.0,
+    );
+    harness.run();
+    harness.snapshot("alignment_results_light_1280x720");
+}
+
+fn app_with_msa() -> GeneRs {
+    let base: String = concat!(
+        "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCAC",
+        "AAATTTTCTGTCAGTGGAGAGGGTGAAGGTGATGCAACATACGGAAAACTTACCCTTAAATTTATTTGCACTACTGGA",
+        "AAACTACCTGTTCCATGGCCAACACTTGTCACTACTTTCGGTTATGGTGTTCAATGCTTTGCGAGATACCCAGATCAT",
+        "ATGAAACAGCATGACTTTTTCAAGAGTGCCATGCCCGAAGGTTATGTACAGGAAAGAACTATATTTTTCAAAGATGAC",
+    )
+    .chars()
+    .take(300)
+    .collect();
+
+    let mut variant_b = base.clone();
+    variant_b.replace_range(84..94, "TTTTTTTTTT");
+    variant_b.insert_str(180, "GGGGGG");
+
+    let mut variant_c = base.clone();
+    variant_c.replace_range(132..142, "CCCCCCCCCC");
+    variant_c.replace_range(240..246, "");
+
+    let result = progressive(
+        &[
+            MsaInput {
+                name: "amplicón de Untitled (copia)".to_owned(),
+                sequence: base,
+                kind: SeqKind::Dna,
+            },
+            MsaInput {
+                name: "amplicón de Untitled (copia) · variante B".to_owned(),
+                sequence: variant_b,
+                kind: SeqKind::Dna,
+            },
+            MsaInput {
+                name: "amplicón de Untitled (copia) · variante C".to_owned(),
+                sequence: variant_c,
+                kind: SeqKind::Dna,
+            },
+        ],
+        AlignmentConfig::dna_global(),
+    )
+    .expect("MSA de prueba");
+
+    let mut app = GeneRs::for_tests();
+    app.tabs = vec![Tab::MsaResults(Box::new(MsaResultsState::new(result)))];
+    app.active = 0;
+    app
+}
+
+#[test]
+fn msa_results_snapshot_dark() {
+    let mut harness = snapshot_harness_with(
+        app_with_msa(),
+        egui::Theme::Dark,
+        egui::vec2(1280.0, 720.0),
+        1.0,
+    );
+    harness.run();
+    harness.snapshot("msa_results_dark_1280x720");
+}
+
+#[test]
+fn msa_results_snapshot_light() {
+    let mut harness = snapshot_harness_with(
+        app_with_msa(),
+        egui::Theme::Light,
+        egui::vec2(1280.0, 720.0),
+        1.0,
+    );
+    harness.run();
+    harness.snapshot("msa_results_light_1280x720");
+}
+
+#[test]
+fn background_job_card_snapshot_light() {
+    let mut app = app_with_document(DocTab::Map);
+    app.background_job = Some(BackgroundJob::for_ui_test("Alineando «GFP demo»…"));
+
+    let mut harness = snapshot_harness_with(app, egui::Theme::Light, egui::vec2(600.0, 400.0), 1.0);
+    // El spinner solicita repintados continuos; no intentamos asentarlo.
+    harness.run_steps(3);
+    harness.snapshot("background_job_card_light_600x400");
+
+    assert!(
+        harness.query_by_label("Cancelar").is_some(),
+        "la tarjeta no modal debe ofrecer Cancelar"
+    );
+}
+
+#[test]
 fn ui_frame_does_not_rescan_project_or_rebuild_sequence_cache() {
     let mut app = app_with_document(DocTab::Map);
     app.project_folder = Some(PathBuf::from("/gene-rs-missing-project-folder"));
@@ -289,4 +1091,162 @@ fn ui_frame_does_not_rescan_project_or_rebuild_sequence_cache() {
         Arc::ptr_eq(&cache, &state.sequence_doc_infos),
         "el frame no debe reconstruir la cache de secuencias"
     );
+}
+
+// Sequencing dialog snapshots
+#[test]
+fn sequencing_dialog_empty_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_sequencing_dialog(), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("sequencing_dialog_empty_light");
+}
+
+#[test]
+fn sequencing_dialog_empty_snapshot_dark() {
+    let mut harness = snapshot_harness(app_with_sequencing_dialog(), egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("sequencing_dialog_empty_dark");
+}
+
+#[test]
+fn sequencing_dialog_with_files_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_sequencing_dialog_files(), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("sequencing_dialog_with_files_light");
+}
+
+#[test]
+fn sequencing_dialog_with_files_snapshot_dark() {
+    let mut harness = snapshot_harness(app_with_sequencing_dialog_files(), egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("sequencing_dialog_with_files_dark");
+}
+
+#[test]
+fn sequencing_dialog_abi_only_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_sequencing_dialog_abi(), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("sequencing_dialog_abi_only_light");
+}
+
+#[test]
+fn sequencing_dialog_abi_only_snapshot_dark() {
+    let mut harness = snapshot_harness(app_with_sequencing_dialog_abi(), egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("sequencing_dialog_abi_only_dark");
+}
+
+// Sequencing results page snapshots
+#[test]
+fn sequencing_results_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_sequencing_results(), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("sequencing_results_light_1280x720");
+}
+
+#[test]
+fn sequencing_results_snapshot_dark() {
+    let mut harness = snapshot_harness(app_with_sequencing_results(), egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("sequencing_results_dark_1280x720");
+}
+
+#[test]
+fn sequencing_results_with_consensus_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_sequencing_results_consensus(), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("sequencing_results_consensus_light_1280x720");
+}
+
+#[test]
+fn sequencing_results_with_consensus_snapshot_dark() {
+    let mut harness = snapshot_harness(app_with_sequencing_results_consensus(), egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("sequencing_results_consensus_dark_1280x720");
+}
+
+#[test]
+fn sequencing_results_compact_snapshot_light() {
+    let mut harness = snapshot_harness_with(
+        app_with_sequencing_results(),
+        egui::Theme::Light,
+        egui::vec2(600.0, 400.0),
+        1.0,
+    );
+    harness.run();
+    harness.snapshot("sequencing_results_compact_light_600x400");
+}
+
+#[test]
+fn sequencing_results_compact_snapshot_dark() {
+    let mut harness = snapshot_harness_with(
+        app_with_sequencing_results(),
+        egui::Theme::Dark,
+        egui::vec2(600.0, 400.0),
+        1.0,
+    );
+    harness.run();
+    harness.snapshot("sequencing_results_compact_dark_600x400");
+}
+
+#[test]
+fn sequencing_results_hidpi_snapshot_dark() {
+    let mut harness = snapshot_harness_with(
+        app_with_sequencing_results(),
+        egui::Theme::Dark,
+        egui::vec2(1280.0, 720.0),
+        1.5,
+    );
+    harness.run();
+    harness.snapshot("sequencing_results_hidpi_dark_1280x720_150pct");
+}
+
+// Assembly dialog snapshots
+#[test]
+fn assembly_dialog_snapshot_light() {
+    let app = app_with_assembly_dialog();
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness.snapshot("assembly_dialog_light_600x400");
+}
+
+#[test]
+fn assembly_dialog_snapshot_dark() {
+    let app = app_with_assembly_dialog();
+    let mut harness = snapshot_harness(app, egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("assembly_dialog_dark_600x400");
+}
+
+#[test]
+fn assembly_dialog_with_primers_snapshot_light() {
+    let app = app_with_assembly_dialog_with_primers();
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness.snapshot("assembly_dialog_primers_light_600x400");
+}
+
+#[test]
+fn assembly_dialog_with_primers_snapshot_dark() {
+    let app = app_with_assembly_dialog_with_primers();
+    let mut harness = snapshot_harness(app, egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("assembly_dialog_primers_dark_600x400");
+}
+
+// Primer designer snapshots
+#[test]
+fn primer_designer_snapshot_light() {
+    let app = app_with_primer_designer();
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness.snapshot("primer_designer_light_800x600");
+}
+
+#[test]
+fn primer_designer_snapshot_dark() {
+    let app = app_with_primer_designer();
+    let mut harness = snapshot_harness(app, egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("primer_designer_dark_800x600");
 }

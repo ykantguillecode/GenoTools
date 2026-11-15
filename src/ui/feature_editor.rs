@@ -1,7 +1,9 @@
 //! Editor modal de anotaciones tipo SnapGene.
 
+use crate::ui::layout;
+use crate::ui::overlay;
 use crate::ui::theme::palette;
-use eframe::egui::{self, Align2, RichText, TextEdit};
+use eframe::egui::{self, Align, Align2, Layout, RichText, TextEdit};
 
 use crate::formats::genbank::{location_string, parse_location};
 use crate::model::{Feature, Strand};
@@ -120,141 +122,173 @@ impl FeatureEditor {
         let mut location_changed = false;
 
         let validation = self.build(sequence_len);
+        let width = overlay::dialog_width(ctx, 600.0);
+        let body_height = (overlay::window_body_height(ctx, 560.0) - 72.0).max(120.0);
 
         egui::Window::new("Editar feature")
             .id(egui::Id::unique("feature_editor"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(600.0)
+            .default_width(width)
+            .max_width(width)
+            .max_height(overlay::dialog_height(ctx, 560.0))
             .pivot(Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Las coordenadas usan el formato de localización GenBank.")
-                        .weak(),
-                );
-                ui.separator();
-
-                egui::Grid::new("feature_editor_fields")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
+                egui::ScrollArea::vertical()
+                    .id_salt("feature_editor_scroll")
+                    .max_height(body_height)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
-                        ui.label("Nombre");
-                        ui.add(TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
-                        ui.end_row();
+                        ui.label(
+                            RichText::new(
+                                "Las coordenadas usan el formato de localización GenBank.",
+                            )
+                            .weak(),
+                        );
+                        ui.separator();
 
-                        ui.label("Tipo");
-                        ui.horizontal(|ui| {
-                            ui.add(TextEdit::singleline(&mut self.kind).desired_width(160.0));
+                        egui::Grid::new("feature_editor_fields")
+                            .num_columns(2)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label("Nombre");
+                                ui.add(
+                                    TextEdit::singleline(&mut self.name)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.end_row();
 
-                            egui::ComboBox::from_id_salt("feature_kind_preset")
-                                .selected_text("Comunes…")
-                                .show_ui(ui, |ui| {
-                                    for kind in COMMON_KINDS {
-                                        if ui.selectable_label(self.kind == *kind, *kind).clicked()
+                                ui.label("Tipo");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.kind).desired_width(160.0),
+                                    );
+
+                                    egui::ComboBox::from_id_salt("feature_kind_preset")
+                                        .selected_text("Comunes…")
+                                        .show_ui(ui, |ui| {
+                                            for kind in COMMON_KINDS {
+                                                if ui
+                                                    .selectable_label(self.kind == *kind, *kind)
+                                                    .clicked()
+                                                {
+                                                    self.kind = (*kind).to_owned();
+                                                }
+                                            }
+                                        });
+                                });
+                                ui.end_row();
+
+                                ui.label("Hebra");
+                                let previous_strand = self.strand;
+                                egui::ComboBox::from_id_salt("feature_strand")
+                                    .selected_text(match self.strand {
+                                        Strand::Forward => "Directa (+)",
+                                        Strand::Reverse => "Inversa (−)",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut self.strand,
+                                            Strand::Forward,
+                                            "Directa (+)",
+                                        );
+                                        ui.selectable_value(
+                                            &mut self.strand,
+                                            Strand::Reverse,
+                                            "Inversa (−)",
+                                        );
+                                    });
+                                if self.strand != previous_strand {
+                                    self.location = with_strand(&self.location, self.strand);
+                                }
+                                ui.end_row();
+
+                                ui.label("Localización");
+                                location_changed = ui
+                                    .add(
+                                        TextEdit::singleline(&mut self.location)
+                                            .font(egui::TextStyle::Monospace)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text(
+                                                "1..100, join(1..10,20..30), complement(...)",
+                                            ),
+                                    )
+                                    .changed();
+                                ui.end_row();
+                            });
+
+                        if location_changed && let Ok((_, strand)) = parse_location(&self.location)
+                        {
+                            self.strand = strand;
+                        }
+
+                        ui.label("Calificadores");
+
+                        let qualifier_width = (ui.available_width() - 40.0).max(160.0);
+                        let key_width = (qualifier_width * 0.32).max(70.0);
+                        let value_width = (qualifier_width * 0.58).max(90.0);
+                        let mut remove = None;
+                        egui::ScrollArea::vertical()
+                            .id_salt("feature_qualifier_scroll")
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                egui::Grid::new("feature_qualifier_grid")
+                                    .num_columns(3)
+                                    .spacing([6.0, 4.0])
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new("Clave").weak());
+                                        ui.label(RichText::new("Valor").weak());
+                                        ui.label("");
+                                        ui.end_row();
+
+                                        for (index, (key, value)) in
+                                            self.qualifiers.iter_mut().enumerate()
                                         {
-                                            self.kind = (*kind).to_owned();
+                                            ui.add(
+                                                TextEdit::singleline(key).desired_width(key_width),
+                                            );
+                                            ui.add(
+                                                TextEdit::singleline(value)
+                                                    .desired_width(value_width),
+                                            );
+                                            if ui.small_button("−").clicked() {
+                                                remove = Some(index);
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+
+                        if let Some(index) = remove
+                            && index < self.qualifiers.len()
+                        {
+                            self.qualifiers.remove(index);
+                        }
+
+                        let mut add = None;
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("feature_add_qualifier")
+                                .selected_text("Añadir calificador…")
+                                .show_ui(ui, |ui| {
+                                    for key in COMMON_QUALIFIERS {
+                                        if ui.selectable_label(false, *key).clicked() {
+                                            add = Some((*key).to_owned());
                                         }
                                     }
                                 });
-                        });
-                        ui.end_row();
 
-                        ui.label("Hebra");
-                        let previous_strand = self.strand;
-                        egui::ComboBox::from_id_salt("feature_strand")
-                            .selected_text(match self.strand {
-                                Strand::Forward => "Directa (+)",
-                                Strand::Reverse => "Inversa (−)",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.strand,
-                                    Strand::Forward,
-                                    "Directa (+)",
-                                );
-                                ui.selectable_value(
-                                    &mut self.strand,
-                                    Strand::Reverse,
-                                    "Inversa (−)",
-                                );
-                            });
-                        if self.strand != previous_strand {
-                            self.location = with_strand(&self.location, self.strand);
-                        }
-                        ui.end_row();
-
-                        ui.label("Localización");
-                        location_changed = ui
-                            .add(
-                                TextEdit::singleline(&mut self.location)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text("1..100, join(1..10,20..30), complement(...)"),
-                            )
-                            .changed();
-                        ui.end_row();
-                    });
-
-                if location_changed && let Ok((_, strand)) = parse_location(&self.location) {
-                    self.strand = strand;
-                }
-
-                ui.label("Calificadores");
-
-                let mut remove = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("feature_qualifier_scroll")
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        egui::Grid::new("feature_qualifier_grid")
-                            .num_columns(3)
-                            .spacing([6.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("Clave").weak());
-                                ui.label(RichText::new("Valor").weak());
-                                ui.label("");
-                                ui.end_row();
-
-                                for (index, (key, value)) in self.qualifiers.iter_mut().enumerate()
-                                {
-                                    ui.add(TextEdit::singleline(key).desired_width(150.0));
-                                    ui.add(TextEdit::singleline(value).desired_width(320.0));
-                                    if ui.small_button("−").clicked() {
-                                        remove = Some(index);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
-
-                if let Some(index) = remove
-                    && index < self.qualifiers.len()
-                {
-                    self.qualifiers.remove(index);
-                }
-
-                let mut add = None;
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("feature_add_qualifier")
-                        .selected_text("Añadir calificador…")
-                        .show_ui(ui, |ui| {
-                            for key in COMMON_QUALIFIERS {
-                                if ui.selectable_label(false, *key).clicked() {
-                                    add = Some((*key).to_owned());
-                                }
+                            if ui.button("Calificador personalizado").clicked() {
+                                add = Some(String::new());
                             }
                         });
 
-                    if ui.button("Calificador personalizado").clicked() {
-                        add = Some(String::new());
-                    }
-                });
-
-                if let Some(key) = add {
-                    self.qualifiers.push((key, String::new()));
-                }
+                        if let Some(key) = add {
+                            self.qualifiers.push((key, String::new()));
+                        }
+                    });
 
                 ui.separator();
 
@@ -271,16 +305,22 @@ impl FeatureEditor {
                     }
                 }
 
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-
-                    if ui
-                        .add_enabled(validation.is_ok(), egui::Button::new("Guardar"))
-                        .clicked()
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if layout::action_button(
+                        ui,
+                        "Guardar",
+                        layout::ActionKind::Primary,
+                        validation.is_ok(),
+                    )
+                    .clicked()
                     {
                         save = true;
+                    }
+
+                    if layout::action_button(ui, "Cancelar", layout::ActionKind::Secondary, true)
+                        .clicked()
+                    {
+                        cancel = true;
                     }
                 });
             });

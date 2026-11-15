@@ -1,0 +1,223 @@
+//! ABI (Sanger chromatogram) parser using openreadout-ce.
+//!
+//! Reads `.ab1` / `.abi` files and extracts base-called sequence with Phred quality scores.
+//! Also exposes raw chromatogram trace data for future visualization.
+
+use std::io;
+use std::path::Path;
+
+use openreadout_ce::AbifReader;
+use openreadout_core::reader::{Dataset, FormatReader};
+use thiserror::Error;
+
+/// Errors that can occur while parsing ABI files.
+#[derive(Debug, Error)]
+#[allow(dead_code)]
+pub enum AbiError {
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+
+    #[error("file {path}: {source}")]
+    Open {
+        path: String,
+        source: openreadout_core::Error,
+    },
+
+    #[error("file {path}: no base calls table found")]
+    NoBaseCalls { path: String },
+
+    #[error("file {path}: base calls table missing required column: {column}")]
+    MissingColumn { path: String, column: String },
+
+    #[error("file {path}: {source}")]
+    ReadTable {
+        path: String,
+        source: openreadout_core::Error,
+    },
+}
+
+/// Raw chromatogram trace data (4 dye channels).
+#[derive(Debug, Clone, Default)]
+pub struct ChromatogramData {
+    pub a: Vec<i32>,
+    pub c: Vec<i32>,
+    pub g: Vec<i32>,
+    pub t: Vec<i32>,
+    /// Peak positions (scan numbers) for each called base.
+    pub base_positions: Vec<f32>,
+}
+
+/// A single ABI record with base-called sequence and quality scores.
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct AbiRecord {
+    pub id: String,
+    pub description: String,
+    pub sequence: String,
+    /// Phred quality scores (already converted, 0..=93).
+    pub qualities: Vec<u8>,
+    /// Raw trace data for chromatogram visualization (optional).
+    pub chromatogram: Option<ChromatogramData>,
+}
+
+/// Open an ABI file (plain, not gzipped) and return a readable source.
+pub fn open_abi(path: &Path) -> io::Result<Box<dyn Dataset>> {
+    let reader = AbifReader;
+    FormatReader::open(&reader, path).map_err(|e| io::Error::other(format!("openreadout: {e}")))
+}
+
+/// Read the first base calls table from an ABI dataset.
+///
+/// Returns (sequence, qualities, chromatogram_data).
+pub fn read_base_calls(
+    dataset: &mut dyn Dataset,
+    path: &Path,
+) -> Result<(String, Vec<u8>, ChromatogramData), AbiError> {
+    let info = dataset.info().map_err(|e| AbiError::ReadTable {
+        path: path.display().to_string(),
+        source: e,
+    })?;
+
+    // Find base calls table (kind = "base_calls")
+    let base_calls_table = info.tables.iter().find(|t| {
+        t.extra
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s == "base_calls")
+    });
+
+    let table = base_calls_table.ok_or_else(|| AbiError::NoBaseCalls {
+        path: path.display().to_string(),
+    })?;
+
+    // Read the full table
+    let rows = dataset
+        .read_table(table.index, 0, table.row_count)
+        .map_err(|e| AbiError::ReadTable {
+            path: path.display().to_string(),
+            source: e,
+        })?;
+
+    // Helper to get column index by name
+    let col_idx = |name: &str| -> Result<usize, AbiError> {
+        table
+            .columns
+            .iter()
+            .position(|c| c.name == name)
+            .ok_or_else(|| AbiError::MissingColumn {
+                path: path.display().to_string(),
+                column: name.to_string(),
+            })
+    };
+
+    let base_col = col_idx("base")?;
+    let qual_col = col_idx("quality")?;
+
+    // Get base categories (mapping from index to character)
+    let base_cats: Vec<String> = table.columns[base_col]
+        .extra
+        .get("categories")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Extract sequence from base column
+    let sequence: String = rows.columns[base_col]
+        .iter()
+        .map(|&v| {
+            if v.is_finite() && v >= 0.0 {
+                base_cats.get(v as usize).map_or("N", String::as_str)
+            } else {
+                "N"
+            }
+        })
+        .collect();
+
+    // Extract qualities (Phred scores, already in correct scale)
+    let qualities: Vec<u8> = rows.columns[qual_col]
+        .iter()
+        .map(|&v| {
+            if v.is_finite() {
+                v.clamp(0.0, 93.0).round() as u8
+            } else {
+                0
+            }
+        })
+        .collect();
+
+    // Try to extract chromatogram data (trace channels)
+    let chromatogram = extract_chromatogram(dataset, path, sequence.len());
+
+    Ok((sequence, qualities, chromatogram))
+}
+
+/// Extract raw chromatogram trace data from the dataset.
+fn extract_chromatogram(
+    dataset: &mut dyn Dataset,
+    _path: &Path,
+    _expected_bases: usize,
+) -> ChromatogramData {
+    let mut chrom = ChromatogramData::default();
+
+    // Try to read trace channels (typically 4 channels: A, C, G, T)
+    // The trace indices vary by instrument, but usually 0-3 are the dye channels
+    for trace_idx in 0..4 {
+        match dataset.read_trace(trace_idx, 0, 0, u64::MAX) {
+            Ok(trace) => {
+                // Trace has channels[c][i] - we want the first (and usually only) channel per trace
+                let samples: Vec<i32> = trace
+                    .channels
+                    .first()
+                    .map(|ch| ch.iter().map(|&v| v.round() as i32).collect())
+                    .unwrap_or_default();
+                match trace_idx {
+                    0 => chrom.a = samples,
+                    1 => chrom.c = samples,
+                    2 => chrom.g = samples,
+                    3 => chrom.t = samples,
+                    _ => {}
+                }
+            }
+            Err(_) => {
+                // Channel not available, leave empty
+            }
+        }
+    }
+
+    // Try to get base positions (peak locations)
+    // This would come from the base calls table "scan" column or similar
+    if let Ok(info) = dataset.info()
+        && let Some(table) = info.tables.iter().find(|t| {
+            t.extra
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s == "base_calls")
+        })
+        && let Ok(rows) = dataset.read_table(table.index, 0, table.row_count)
+        && let Some(scan_col) = table.columns.iter().position(|c| c.name == "scan")
+    {
+        chrom.base_positions = rows.columns[scan_col]
+            .iter()
+            .map(|&v| if v.is_finite() { v as f32 } else { 0.0 })
+            .collect();
+    }
+
+    chrom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_open_abi_missing_file() {
+        let path = Path::new("/nonexistent/file.ab1");
+        let result = open_abi(path);
+        assert!(result.is_err());
+    }
+}

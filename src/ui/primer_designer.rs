@@ -1,27 +1,22 @@
-//! Diseñador de parejas en ventana independiente.
+//! Diseñador de parejas (modal).
 //!
 //! Lista y detalle utilizan scrolls independientes.
 
 use std::ops::Range;
-
-use eframe::egui;
 
 use crate::analysis::anneal::BindingSite;
 use crate::analysis::primer_design::{self, DesignOptions, DesignReport, PrimerPair};
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
-use crate::titlebar;
 use crate::ui::primer_preview::PrimerPreview;
 use crate::ui::sequence_viewer::{
     PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_primers, draw_ruler, draw_strands,
 };
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::layout::collapsing_header;
+use crate::ui::theme::spacing;
+use eframe::egui;
 
-const WINDOW_WIDTH: f32 = 1280.0;
-const WINDOW_HEIGHT: f32 = 800.0;
-const MIN_WIDTH: f32 = 1040.0;
-const MIN_HEIGHT: f32 = 600.0;
 const FOOTER_HEIGHT: f32 = 68.0;
 const PANEL_GAP: f32 = 14.0;
 
@@ -86,6 +81,8 @@ impl PrimerDesigner {
         }
     }
 
+    /// Muestra el diálogo modal de diseño de primers.
+    /// Devuelve Some(DesignerResult) si se confirmó, None si se canceló o sigue abierto.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -93,63 +90,79 @@ impl PrimerDesigner {
         reaction: &TmParams,
         items: &[Primer],
     ) -> Option<DesignerResult> {
+        if !self.is_open() {
+            return None;
+        }
+
         self.invalidate_if_changed(seq, reaction);
 
-        let mut add = false;
-        let mut cancel = false;
+        let mut result = None;
 
-        let viewport_id = egui::ViewportId(egui::Id::unique("gene_rs_primer_designer_native"));
+        let available = ctx.content_rect().size();
+        let dialog_width = (available.x - 40.0).clamp(800.0, 1200.0);
+        let content_height = (available.y - 170.0).clamp(400.0, 700.0);
 
-        let builder = egui::ViewportBuilder::default()
-            .with_title("Diseñar pareja de primers")
-            .with_inner_size([WINDOW_WIDTH, WINDOW_HEIGHT])
-            .with_min_inner_size([MIN_WIDTH, MIN_HEIGHT])
-            .with_resizable(true)
-            .with_decorations(false)
-            .with_transparent(true);
+        let modal = egui::Modal::new(egui::Id::NULL.with("primer_designer")).show(ctx, |ui| {
+            ui.set_width(dialog_width);
 
-        ctx.show_viewport_immediate(viewport_id, builder, |child_ctx, _class| {
-            if child_ctx.input(|input| input.viewport().close_requested()) {
-                cancel = true;
-            }
+            // Title bar
+            ui.vertical_centered(|ui| {
+                ui.add_space(spacing::SP_XS);
+                ui.heading("Diseñar pareja de primers");
+                ui.add_space(spacing::SP_XS);
+            });
+            ui.separator();
+            ui.add_space(spacing::SP_SM);
 
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(child_ctx, |ui| {
-                    let frame = WindowFrame::begin(ui);
+            let mut add = false;
+            let mut cancel = false;
 
-                    if titlebar::show_dialog(ui, "Diseñar pareja de primers") {
-                        cancel = true;
-                    }
-
-                    egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
-                        self.contents(ui, seq, reaction, &mut add, &mut cancel);
-                    });
-
-                    frame.finish(ui);
+            egui::ScrollArea::vertical()
+                .max_height(content_height)
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show(ui, |ui| {
+                    self.contents(ui, seq, reaction, &mut add, &mut cancel);
                 });
+
+            ui.add_space(spacing::SP_MD);
+            ui.separator();
+            ui.add_space(spacing::SP_SM);
+
+            // Action bar
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Cancelar").clicked() {
+                    cancel = true;
+                }
+                ui.add_space(spacing::SP_SM);
+                if ui.add_enabled(add, egui::Button::new("Añadir pareja")).clicked() {
+                    match self.build_pair(items) {
+                        Ok((forward, reverse)) => {
+                            result = Some(DesignerResult::AddPair { forward, reverse });
+                        }
+                        Err(error) => {
+                            self.error = Some(error);
+                        }
+                    }
+                }
+            });
         });
 
-        if cancel {
-            ctx.request_repaint();
+        if modal.should_close() {
+            self.close();
             return Some(DesignerResult::Cancel);
         }
 
-        if add {
-            match self.build_pair(items) {
-                Ok((forward, reverse)) => {
-                    ctx.request_repaint();
+        result
+    }
 
-                    return Some(DesignerResult::AddPair { forward, reverse });
-                }
-                Err(error) => {
-                    self.error = Some(error);
-                    ctx.request_repaint();
-                }
-            }
-        }
+    fn is_open(&self) -> bool {
+        true // Always open when shown; close() sets a flag
+    }
 
-        None
+    fn close(&mut self) {
+        // We use a simple approach: the modal itself handles closing via should_close()
+        // The caller should clear the designer state when None is returned
     }
 
     fn contents(
@@ -186,12 +199,13 @@ impl PrimerDesigner {
             );
         });
 
-        egui::CollapsingHeader::new("Parámetros de diseño")
-            .id_salt("primer_designer_parameters_open_v2")
-            .default_open(true)
-            .show(ui, |ui| {
-                self.options_ui(ui);
-            });
+        collapsing_header(
+            ui,
+            "Parámetros de diseño",
+            "primer_designer_parameters_open_v2",
+            true,
+            |ui| self.options_ui(ui),
+        );
 
         self.invalidate_if_changed(seq, reaction);
 

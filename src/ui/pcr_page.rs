@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::ui::layout;
 use crate::ui::theme::{palette, spacing};
 use eframe::egui;
 
@@ -17,7 +18,7 @@ use crate::model::primer::Primer;
 use crate::model::provenance::{PcrProvenance, fingerprint};
 use crate::model::{DocumentData, Provenance, SeqKind, Sequence, Topology};
 use crate::seqview::DocumentDerived;
-use crate::seqview::{DocTab, Document, SeqViewState, TOP_PAD};
+use crate::seqview::{DocTab, Document, SeqViewState};
 
 /// Número máximo de parejas dibujadas en la tabla.
 const MAX_LISTED: usize = 200;
@@ -274,154 +275,331 @@ pub(crate) fn show(
     derived: &mut DocumentDerived,
     template_source: Option<PathBuf>,
 ) -> Option<Document> {
-    ui.add_space(TOP_PAD);
-
     if data.sequence.kind != SeqKind::Dna {
         ui.weak("La PCR solo está disponible para secuencias de ADN.");
 
         return None;
     }
 
-    ui.label(egui::RichText::new("PCR clásica").family(crate::ui::fonts::bold()));
+    let body_height = (ui.available_height() - 56.0).max(120.0);
 
-    ui.weak(format!(
-        "Plantilla: {} · {} · {} pb",
-        data.sequence.name,
-        data.sequence.topology.label(),
-        data.sequence.len(),
-    ));
+    egui::ScrollArea::vertical()
+        .id_salt("pcr_body")
+        .max_height(body_height)
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            ui.add_space(spacing::SP_XS);
 
-    let primer_count = data.primers.len();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("PCR clásica").family(crate::ui::fonts::bold()));
+                ui.weak(format!(
+                    "· Plantilla: {} · {} · {} pb",
+                    data.sequence.name,
+                    data.sequence.topology.label(),
+                    data.sequence.len(),
+                ));
+            });
 
-    if primer_count < 2 {
-        ui.add_space(spacing::SP_SM);
+            let primer_count = data.primers.len();
 
-        ui.weak("Se necesitan al menos dos primers guardados en el documento.");
+            if primer_count < 2 {
+                ui.add_space(spacing::SP_SM);
 
-        if ui.link("Ir a la pestaña Primers").clicked() {
-            view.request_tab = Some(DocTab::Primers);
-        }
+                ui.weak("Se necesitan al menos dos primers guardados en el documento.");
 
+                if ui.link("Ir a la pestaña Primers").clicked() {
+                    view.request_tab = Some(DocTab::Primers);
+                }
+
+                return;
+            }
+
+            let forward_index = derived
+                .pcr_state
+                .forward
+                .filter(|&index| index < primer_count)
+                .unwrap_or(0);
+
+            let reverse_index = derived
+                .pcr_state
+                .reverse
+                .filter(|&index| index < primer_count)
+                .unwrap_or(if primer_count > 1 { 1 } else { 0 });
+
+            derived.pcr_state.forward = Some(forward_index);
+            derived.pcr_state.reverse = Some(reverse_index);
+
+            ui.add_space(spacing::SP_XS);
+
+            let compact_primers = ui.available_width() < 430.0;
+            let forward_caption = if compact_primers {
+                "F:"
+            } else {
+                "Primer directo:"
+            };
+            let reverse_caption = if compact_primers {
+                "R:"
+            } else {
+                "Primer inverso:"
+            };
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(forward_caption).on_hover_text("Primer directo");
+
+                egui::ComboBox::from_id_salt("pcr_forward_primer")
+                    .selected_text(primer_label(&data.primers[forward_index]))
+                    .show_ui(ui, |ui| {
+                        for (index, primer) in data.primers.iter().enumerate() {
+                            if ui
+                                .selectable_label(forward_index == index, primer_label(primer))
+                                .clicked()
+                            {
+                                derived.pcr_state.forward = Some(index);
+                                derived.pcr_state.selected = None;
+                            }
+                        }
+                    });
+
+                ui.label(reverse_caption).on_hover_text("Primer inverso");
+
+                egui::ComboBox::from_id_salt("pcr_reverse_primer")
+                    .selected_text(primer_label(&data.primers[reverse_index]))
+                    .show_ui(ui, |ui| {
+                        for (index, primer) in data.primers.iter().enumerate() {
+                            if ui
+                                .selectable_label(reverse_index == index, primer_label(primer))
+                                .clicked()
+                            {
+                                derived.pcr_state.reverse = Some(index);
+                                derived.pcr_state.selected = None;
+                            }
+                        }
+                    });
+            });
+
+            if forward_index == reverse_index {
+                ui.weak("Se ha elegido el mismo oligo como directo e inverso.");
+            }
+
+            ui.add_space(spacing::SP_XS);
+
+            if ui.available_width() < 430.0 {
+                layout::collapsing_header(
+                    ui,
+                    "Opciones de reacción",
+                    "pcr_options_open",
+                    false,
+                    |ui| options_ui(ui, &mut derived.pcr_state),
+                );
+            } else {
+                options_ui(ui, &mut derived.pcr_state);
+            }
+
+            if derived.pcr_state.options.min_product > derived.pcr_state.options.max_product {
+                derived.pcr_state.options.max_product = derived.pcr_state.options.min_product;
+            }
+
+            let forward_index = derived.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
+            let reverse_index = derived.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
+
+            let results = derived.pcr.results_for_parts(
+                PcrParts {
+                    sequence: &data.sequence,
+                    primers: &data.primers,
+                    reaction: &data.reaction,
+                },
+                &derived.pcr_state,
+                forward_index,
+                reverse_index,
+                Some(derived.content_revision),
+            );
+
+            let p = palette(ui);
+
+            if let Some(error) = &results.error {
+                ui.add_space(spacing::SP_SM);
+                ui.colored_label(p.danger, error);
+
+                return;
+            }
+
+            if results.products.is_empty() {
+                ui.add_space(spacing::SP_SM);
+                ui.weak("No hay parejas de sitios compatibles con estos primers.");
+
+                return;
+            }
+
+            let accepted = results
+                .products
+                .iter()
+                .filter(|product| product.accepted())
+                .count();
+
+            ui.add_space(spacing::SP_XS);
+
+            ui.weak(format!(
+                "{} pareja(s) de sitios; {} aceptada(s)",
+                results.products.len(),
+                accepted,
+            ));
+
+            let selected = derived
+                .pcr_state
+                .selected
+                .filter(|&index| index < results.products.len())
+                .or_else(|| {
+                    results
+                        .products
+                        .iter()
+                        .position(|product| product.accepted())
+                })
+                .or(Some(0));
+
+            derived.pcr_state.selected = selected;
+
+            let mut visible = Vec::new();
+
+            for (index, product) in results.products.iter().enumerate() {
+                if product.accepted() || derived.pcr_state.show_rejected {
+                    visible.push(index);
+                }
+            }
+
+            let total_visible = visible.len();
+
+            visible.truncate(MAX_LISTED);
+
+            egui::ScrollArea::both()
+                .id_salt("pcr_candidates")
+                .max_height(230.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("pcr_candidate_grid")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for title in [
+                                "#", "Directo", "Inverso", "Longitud", "Dif.", "3′", "Tm (Δ)",
+                                "Estado",
+                            ] {
+                                ui.label(
+                                    egui::RichText::new(title).family(crate::ui::fonts::bold()),
+                                );
+                            }
+
+                            ui.end_row();
+
+                            for &index in &visible {
+                                let Some(product) = results.products.get(index) else {
+                                    continue;
+                                };
+
+                                if ui
+                                    .selectable_label(
+                                        derived.pcr_state.selected == Some(index),
+                                        format!("{}", index + 1),
+                                    )
+                                    .clicked()
+                                {
+                                    derived.pcr_state.selected = Some(index);
+                                }
+
+                                ui.monospace(format!("{}", product.forward_site.start + 1));
+                                ui.monospace(format!("{}", product.reverse_site.start + 1));
+                                ui.monospace(format!("{} pb", product.product_len()));
+
+                                ui.monospace(format!(
+                                    "{}/{}",
+                                    product.forward_mismatches.len(),
+                                    product.reverse_mismatches.len(),
+                                ));
+
+                                ui.monospace(format!(
+                                    "{}/{}",
+                                    product.forward_three_prime_mismatches(
+                                        derived.pcr_state.options.three_prime_window
+                                    ),
+                                    product.reverse_three_prime_mismatches(
+                                        derived.pcr_state.options.three_prime_window
+                                    ),
+                                ));
+
+                                let tm = match (product.tm_forward, product.tm_reverse) {
+                                    (Some(forward), Some(reverse)) => {
+                                        format!(
+                                            "{forward:.1}/{reverse:.1} (Δ{:.1})",
+                                            (forward - reverse).abs()
+                                        )
+                                    }
+
+                                    (Some(forward), None) => format!("{forward:.1}/—"),
+
+                                    (None, Some(reverse)) => format!("—/{reverse:.1}"),
+
+                                    (None, None) => "—".to_owned(),
+                                };
+
+                                ui.monospace(tm);
+
+                                if product.accepted() {
+                                    ui.colored_label(p.success, "Aceptado");
+                                } else {
+                                    let reason = product
+                                        .rejection
+                                        .as_ref()
+                                        .map(|reason| reason.to_string())
+                                        .unwrap_or_else(|| "rechazado".to_owned());
+
+                                    ui.weak(reason);
+                                }
+
+                                ui.end_row();
+                            }
+                        });
+                });
+
+            if total_visible > visible.len() {
+                ui.weak(format!(
+                    "Mostrando las primeras {} de {} parejas.",
+                    visible.len(),
+                    total_visible,
+                ));
+            }
+
+            let Some(selected_index) = derived.pcr_state.selected else {
+                return;
+            };
+            let Some(product) = results.products.get(selected_index) else {
+                return;
+            };
+
+            ui.separator();
+
+            product_details(
+                ui,
+                data,
+                product,
+                &data.primers[forward_index],
+                &data.primers[reverse_index],
+                derived.pcr_state.options.three_prime_window,
+            );
+        });
+
+    if data.primers.len() < 2 {
         return None;
     }
 
     let forward_index = derived
         .pcr_state
         .forward
-        .filter(|&index| index < primer_count)
+        .filter(|&index| index < data.primers.len())
         .unwrap_or(0);
-
     let reverse_index = derived
         .pcr_state
         .reverse
-        .filter(|&index| index < primer_count)
-        .unwrap_or(if primer_count > 1 { 1 } else { 0 });
-
-    derived.pcr_state.forward = Some(forward_index);
-    derived.pcr_state.reverse = Some(reverse_index);
-
-    ui.add_space(spacing::SP_XS);
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Primer directo:");
-
-        egui::ComboBox::from_id_salt("pcr_forward_primer")
-            .selected_text(primer_label(&data.primers[forward_index]))
-            .show_ui(ui, |ui| {
-                for (index, primer) in data.primers.iter().enumerate() {
-                    if ui
-                        .selectable_label(forward_index == index, primer_label(primer))
-                        .clicked()
-                    {
-                        derived.pcr_state.forward = Some(index);
-                        derived.pcr_state.selected = None;
-                    }
-                }
-            });
-
-        ui.label("Primer inverso:");
-
-        egui::ComboBox::from_id_salt("pcr_reverse_primer")
-            .selected_text(primer_label(&data.primers[reverse_index]))
-            .show_ui(ui, |ui| {
-                for (index, primer) in data.primers.iter().enumerate() {
-                    if ui
-                        .selectable_label(reverse_index == index, primer_label(primer))
-                        .clicked()
-                    {
-                        derived.pcr_state.reverse = Some(index);
-                        derived.pcr_state.selected = None;
-                    }
-                }
-            });
-    });
-
-    if forward_index == reverse_index {
-        ui.weak("Se ha elegido el mismo oligo como directo e inverso.");
-    }
-
-    ui.add_space(spacing::SP_XS);
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Diferencias máx.");
-        ui.add(
-            egui::DragValue::new(&mut derived.pcr_state.options.max_mismatches)
-                .range(0..=3)
-                .speed(0.1),
-        );
-
-        let mut protect = derived.pcr_state.options.max_three_prime_mismatches == Some(0);
-
-        if ui
-            .checkbox(&mut protect, "Proteger zona 3′")
-            .on_hover_text("No admite diferencias en la ventana 3′.")
-            .changed()
-        {
-            derived.pcr_state.options.max_three_prime_mismatches = protect.then_some(0);
-        }
-
-        ui.checkbox(
-            &mut derived.pcr_state.options.require_exact_three_prime_end,
-            "Base 3′ exacta",
-        );
-
-        ui.label("Ventana 3′");
-        ui.add(
-            egui::DragValue::new(&mut derived.pcr_state.options.three_prime_window)
-                .range(0..=10)
-                .speed(0.1),
-        );
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Producto:");
-        ui.add(
-            egui::DragValue::new(&mut derived.pcr_state.options.min_product)
-                .range(1..=100_000)
-                .speed(1.0),
-        );
-        ui.label("–");
-        ui.add(
-            egui::DragValue::new(&mut derived.pcr_state.options.max_product)
-                .range(1..=100_000)
-                .speed(1.0),
-        );
-        ui.label("pb");
-
-        ui.checkbox(
-            &mut derived.pcr_state.options.circular_products,
-            "Permitir cruzar el origen",
-        );
-
-        ui.checkbox(&mut derived.pcr_state.show_rejected, "Mostrar rechazadas");
-    });
-
-    if derived.pcr_state.options.min_product > derived.pcr_state.options.max_product {
-        derived.pcr_state.options.max_product = derived.pcr_state.options.min_product;
-    }
-
-    let forward_index = derived.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
-    let reverse_index = derived.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
+        .filter(|&index| index < data.primers.len())
+        .unwrap_or(1);
 
     let results = derived.pcr.results_for_parts(
         PcrParts {
@@ -435,201 +613,17 @@ pub(crate) fn show(
         Some(derived.content_revision),
     );
 
-    let p = palette(ui);
-
-    if let Some(error) = &results.error {
-        ui.add_space(spacing::SP_SM);
-        ui.colored_label(p.danger, error);
-
+    if results.error.is_some() || results.products.is_empty() {
         return None;
-    }
-
-    if results.products.is_empty() {
-        ui.add_space(spacing::SP_SM);
-        ui.weak("No hay parejas de sitios compatibles con estos primers.");
-
-        return None;
-    }
-
-    let accepted = results
-        .products
-        .iter()
-        .filter(|product| product.accepted())
-        .count();
-
-    ui.add_space(spacing::SP_XS);
-
-    ui.weak(format!(
-        "{} pareja(s) de sitios; {} aceptada(s)",
-        results.products.len(),
-        accepted,
-    ));
-
-    let selected = derived
-        .pcr_state
-        .selected
-        .filter(|&index| index < results.products.len())
-        .or_else(|| {
-            results
-                .products
-                .iter()
-                .position(|product| product.accepted())
-        })
-        .or(Some(0));
-
-    derived.pcr_state.selected = selected;
-
-    let mut visible = Vec::new();
-
-    for (index, product) in results.products.iter().enumerate() {
-        if product.accepted() || derived.pcr_state.show_rejected {
-            visible.push(index);
-        }
-    }
-
-    let total_visible = visible.len();
-
-    visible.truncate(MAX_LISTED);
-
-    egui::ScrollArea::both()
-        .id_salt("pcr_candidates")
-        .max_height(230.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Grid::new("pcr_candidate_grid")
-                .striped(true)
-                .show(ui, |ui| {
-                    for title in [
-                        "#", "Directo", "Inverso", "Longitud", "Dif.", "3′", "Tm (Δ)", "Estado",
-                    ] {
-                        ui.label(egui::RichText::new(title).family(crate::ui::fonts::bold()));
-                    }
-
-                    ui.end_row();
-
-                    for &index in &visible {
-                        let Some(product) = results.products.get(index) else {
-                            continue;
-                        };
-
-                        if ui
-                            .selectable_label(
-                                derived.pcr_state.selected == Some(index),
-                                format!("{}", index + 1),
-                            )
-                            .clicked()
-                        {
-                            derived.pcr_state.selected = Some(index);
-                        }
-
-                        ui.monospace(format!("{}", product.forward_site.start + 1));
-                        ui.monospace(format!("{}", product.reverse_site.start + 1));
-                        ui.monospace(format!("{} pb", product.product_len()));
-
-                        ui.monospace(format!(
-                            "{}/{}",
-                            product.forward_mismatches.len(),
-                            product.reverse_mismatches.len(),
-                        ));
-
-                        ui.monospace(format!(
-                            "{}/{}",
-                            product.forward_three_prime_mismatches(
-                                derived.pcr_state.options.three_prime_window
-                            ),
-                            product.reverse_three_prime_mismatches(
-                                derived.pcr_state.options.three_prime_window
-                            ),
-                        ));
-
-                        let tm = match (product.tm_forward, product.tm_reverse) {
-                            (Some(forward), Some(reverse)) => {
-                                format!(
-                                    "{forward:.1}/{reverse:.1} (Δ{:.1})",
-                                    (forward - reverse).abs()
-                                )
-                            }
-
-                            (Some(forward), None) => format!("{forward:.1}/—"),
-
-                            (None, Some(reverse)) => format!("—/{reverse:.1}"),
-
-                            (None, None) => "—".to_owned(),
-                        };
-
-                        ui.monospace(tm);
-
-                        if product.accepted() {
-                            ui.colored_label(p.success, "Aceptado");
-                        } else {
-                            let reason = product
-                                .rejection
-                                .as_ref()
-                                .map(|reason| reason.to_string())
-                                .unwrap_or_else(|| "rechazado".to_owned());
-
-                            ui.weak(reason);
-                        }
-
-                        ui.end_row();
-                    }
-                });
-        });
-
-    if total_visible > visible.len() {
-        ui.weak(format!(
-            "Mostrando las primeras {} de {} parejas.",
-            visible.len(),
-            total_visible,
-        ));
     }
 
     let selected_index = derived.pcr_state.selected?;
     let product = results.products.get(selected_index)?;
-
-    ui.separator();
-
-    product_details(
-        ui,
-        data,
-        product,
-        &data.primers[forward_index],
-        &data.primers[reverse_index],
-        derived.pcr_state.options.three_prime_window,
-    );
-
+    let mut action_error = None;
     let mut new_document = None;
     let mut lane_added = false;
 
     let can_open = product.accepted() && product.sequence.is_some();
-
-    if ui
-        .add_enabled(can_open, egui::Button::new("Abrir producto como documento"))
-        .on_disabled_hover_text("Solo se pueden abrir productos aceptados.")
-        .clicked()
-    {
-        match PcrProvenance::from_product(
-            &data.sequence,
-            template_source,
-            &data.primers[forward_index],
-            &data.primers[reverse_index],
-            product,
-            &derived.pcr_state.options,
-        ) {
-            Ok(provenance) => {
-                new_document = product_document(data, product, provenance);
-
-                if new_document.is_none() {
-                    ui.colored_label(p.danger, "El producto no tiene una secuencia válida.");
-                }
-            }
-
-            Err(error) => {
-                ui.colored_label(p.danger, error);
-            }
-        }
-    }
-
     let can_add_lane = can_open && derived.pcr_state.lanes().len() < MAX_PCR_LANES;
 
     let disabled_reason = if !product.accepted() {
@@ -640,22 +634,67 @@ pub(crate) fn show(
         "Máximo de carriles PCR alcanzado."
     };
 
-    if ui
-        .add_enabled(can_add_lane, egui::Button::new("Añadir carril al gel"))
-        .on_disabled_hover_text(disabled_reason)
-        .clicked()
-    {
-        let lane = PcrLane::from_product(
-            &data.sequence,
-            product,
-            format!("PCR {}", product.template_start + 1),
-        );
+    let compact_actions = ui.available_width() < 430.0;
+    let open_label = if compact_actions {
+        "Abrir producto"
+    } else {
+        "Abrir producto como documento"
+    };
+    let lane_label = if compact_actions {
+        "Añadir al gel"
+    } else {
+        "Añadir carril al gel"
+    };
 
-        lane_added = derived.pcr_state.add_lane(lane);
+    ui.separator();
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = spacing::SP_SM;
 
-        if !lane_added {
-            ui.weak("Ese producto ya está en el gel.");
+        if layout::action_button(ui, open_label, layout::ActionKind::Primary, can_open)
+            .on_disabled_hover_text("Solo se pueden abrir productos aceptados.")
+            .clicked()
+        {
+            match PcrProvenance::from_product(
+                &data.sequence,
+                template_source.clone(),
+                &data.primers[forward_index],
+                &data.primers[reverse_index],
+                product,
+                &derived.pcr_state.options,
+            ) {
+                Ok(provenance) => {
+                    new_document = product_document(data, product, provenance);
+
+                    if new_document.is_none() {
+                        action_error =
+                            Some("El producto no tiene una secuencia válida.".to_owned());
+                    }
+                }
+
+                Err(error) => action_error = Some(error),
+            }
         }
+
+        if layout::action_button(ui, lane_label, layout::ActionKind::Secondary, can_add_lane)
+            .on_disabled_hover_text(disabled_reason)
+            .clicked()
+        {
+            let lane = PcrLane::from_product(
+                &data.sequence,
+                product,
+                format!("PCR {}", product.template_start + 1),
+            );
+
+            lane_added = derived.pcr_state.add_lane(lane);
+
+            if !lane_added {
+                action_error = Some("Ese producto ya está en el gel.".to_owned());
+            }
+        }
+    });
+
+    if let Some(error) = action_error {
+        ui.colored_label(palette(ui).danger, error);
     }
 
     if lane_added {
@@ -673,6 +712,64 @@ pub(crate) fn show(
 
 fn primer_label(primer: &Primer) -> String {
     format!("{} ({} nt)", primer.name, primer.binding_len())
+}
+
+fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing::SP_XS;
+        ui.label("Dif. máx.")
+            .on_hover_text("Diferencias máximas en cada región de unión.");
+        ui.add(
+            egui::DragValue::new(&mut state.options.max_mismatches)
+                .range(0..=3)
+                .speed(0.1),
+        );
+
+        let mut protect = state.options.max_three_prime_mismatches == Some(0);
+
+        if ui
+            .checkbox(&mut protect, "Proteger zona 3′")
+            .on_hover_text("No admite diferencias en la ventana 3′.")
+            .changed()
+        {
+            state.options.max_three_prime_mismatches = protect.then_some(0);
+        }
+
+        ui.checkbox(
+            &mut state.options.require_exact_three_prime_end,
+            "Base 3′ exacta",
+        );
+
+        ui.label("Ventana 3′");
+        ui.add(
+            egui::DragValue::new(&mut state.options.three_prime_window)
+                .range(0..=10)
+                .speed(0.1),
+        );
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing::SP_XS;
+        ui.label("Producto:");
+        ui.add(
+            egui::DragValue::new(&mut state.options.min_product)
+                .range(1..=100_000)
+                .speed(1.0),
+        );
+        ui.label("–");
+        ui.add(
+            egui::DragValue::new(&mut state.options.max_product)
+                .range(1..=100_000)
+                .speed(1.0),
+        );
+        ui.label("pb");
+
+        ui.checkbox(&mut state.options.circular_products, "Cruzar origen")
+            .on_hover_text("Permite productos que cruzan el origen de la plantilla circular.");
+
+        ui.checkbox(&mut state.show_rejected, "Rechazadas")
+            .on_hover_text("Muestra también las parejas rechazadas y su motivo.");
+    });
 }
 
 fn product_details(

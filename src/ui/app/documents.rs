@@ -1,5 +1,8 @@
 use super::*;
 
+use crate::ui::layout;
+use crate::ui::overlay;
+
 impl GeneRs {
     pub(super) fn unique_document_name(&self, base: &str) -> String {
         let candidate = |suffix: &str| format!("{base} ({suffix})");
@@ -280,18 +283,28 @@ impl GeneRs {
             return;
         };
         let mut choice = None;
-        egui::Modal::new(egui::Id::NULL.with("export_warning")).show(ctx, |ui| {
+
+        let modal = egui::Modal::new(egui::Id::NULL.with("export_warning")).show(ctx, |ui| {
+            ui.set_width(overlay::dialog_width(ctx, 460.0));
             ui.heading("Información que no se exportará");
             ui.label(warning);
-            ui.horizontal(|ui| {
-                if ui.button("Continuar").clicked() {
-                    choice = Some(true);
-                }
-                if ui.button("Cancelar").clicked() {
-                    choice = Some(false);
-                }
-            });
+
+            ui.add_space(spacing::SP_MD);
+            let (continue_clicked, _, secondary) =
+                layout::dialog_action_bar(ui, "Continuar", None, &["Cancelar"]);
+
+            if continue_clicked {
+                choice = Some(true);
+            }
+            if secondary.first().copied().unwrap_or(false) {
+                choice = Some(false);
+            }
         });
+
+        if choice.is_none() && modal.should_close() {
+            choice = Some(false);
+        }
+
         if let Some(continue_export) = choice {
             self.pending_export = None;
             if continue_export {
@@ -427,7 +440,7 @@ impl GeneRs {
         let mut choice = None;
 
         let modal = egui::Modal::new(egui::Id::NULL.with("quit_modal")).show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(overlay::dialog_width(ctx, 460.0));
 
             ui.heading("Cambios pendientes");
 
@@ -449,23 +462,25 @@ impl GeneRs {
 
             ui.add_space(spacing::SP_MD);
 
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Exportar secuencias…").clicked() {
-                    choice = Some(Choice::Export);
-                }
+            let (save, discard, secondary) = layout::dialog_action_bar(
+                ui,
+                "Guardar",
+                Some("Descartar y salir"),
+                &["Exportar secuencias…", "Cancelar"],
+            );
 
-                if ui.button("Guardar").clicked() {
-                    choice = Some(Choice::SaveSession);
-                }
-
-                if ui.button("Descartar y salir").clicked() {
-                    choice = Some(Choice::Discard);
-                }
-
-                if ui.button("Cancelar").clicked() {
-                    choice = Some(Choice::Cancel);
-                }
-            });
+            if save {
+                choice = Some(Choice::SaveSession);
+            }
+            if discard {
+                choice = Some(Choice::Discard);
+            }
+            if secondary.first().copied().unwrap_or(false) {
+                choice = Some(Choice::Export);
+            }
+            if secondary.get(1).copied().unwrap_or(false) {
+                choice = Some(Choice::Cancel);
+            }
         });
 
         if choice.is_none() && modal.should_close() {

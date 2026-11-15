@@ -3,8 +3,12 @@
 //! These are thin wrappers around egui primitives that enforce the
 //! spacing tokens and alignment rules from egui-layout skill.
 
-use crate::ui::theme::spacing;
-use eframe::egui::{self, Align, FontId, Layout, RichText, Stroke, Ui, Vec2};
+use crate::ui::theme::{palette, spacing};
+use eframe::egui::{
+    self, Align, Color32, FontId, Layout, RichText, Stroke, Ui, Vec2,
+    text::{LayoutJob, TextFormat, TextWrapping},
+};
+use std::sync::Arc;
 
 /// Centered column with max width — for forms, dialogs, reading panes.
 /// Use `max_width` 480-560 for forms, 680-800 for reading content.
@@ -38,52 +42,157 @@ pub fn form_grid(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// Action bar: primary action first (for RTL), then secondary actions.
-/// Returns (primary_clicked, secondary_clicked_indices).
-pub fn action_bar(ui: &mut Ui, primary: &str, secondary: &[&str]) -> (bool, Vec<bool>) {
+/// A custom widget is activated by a pointer click or by Enter/Space while it
+/// has focus. Custom widgets report the keyboard path with `mark_changed()`;
+/// callers must accept both signals or keyboard activation is silently lost.
+pub fn activated(response: &egui::Response) -> bool {
+    response.clicked() || response.changed()
+}
+
+/// Small icon-only button with a real accessible name and a tooltip.
+///
+/// The visible glyph stays compact, but screen readers and kittest queries see
+/// the action name instead of “×” or “↑”.
+pub fn icon_button(ui: &mut Ui, glyph: &str, label: &str) -> egui::Response {
+    let response = ui.small_button(glyph).on_hover_text(label);
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+
+    response
+}
+
+/// Large toolbar button: icon above label, fixed size (64×52).
+/// Used in Home toolbar for main actions (New, Open, Import).
+pub fn toolbar_button(
+    ui: &mut Ui,
+    icon: egui::ImageSource<'static>,
+    label: &str,
+) -> egui::Response {
+    let p = crate::ui::theme::palette(ui);
+    let size = egui::vec2(64.0, 52.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+
+    // Accessibility: mark as button with label
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+
+    if ui.is_rect_visible(rect) {
+        let bg = if response.hovered() || response.is_pointer_button_down_on() {
+            p.surface_hover
+        } else {
+            p.surface
+        };
+
+        ui.painter().rect_filled(rect, 4.0, bg);
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            egui::Stroke::new(1.0, p.border),
+            egui::StrokeKind::Outside,
+        );
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                4.0,
+                egui::Stroke::new(2.0, p.link),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        let color = if response.hovered() { p.fg } else { p.fg_muted };
+
+        let icon_rect = egui::Rect::from_center_size(
+            rect.center_top() + egui::vec2(0.0, 18.0),
+            egui::vec2(22.0, 22.0),
+        );
+        egui::Image::new(icon).tint(color).paint_at(ui, icon_rect);
+
+        ui.painter().text(
+            rect.center_bottom() - egui::vec2(0.0, 11.0),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            color,
+        );
+    }
+
+    // Keyboard activation: Enter/Space
+    if response.has_focus()
+        && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || ui.input(|i| i.key_pressed(egui::Key::Space)))
+    {
+        response.mark_changed();
+    }
+
+    response
+}
+
+/// Visual weight of a dialog action.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    Primary,
+    Destructive,
+    Secondary,
+}
+
+/// Botón de acción de diálogo con jerarquía visual explícita.
+pub fn action_button(ui: &mut Ui, label: &str, kind: ActionKind, enabled: bool) -> egui::Response {
     let p = crate::ui::theme::palette(ui);
 
+    let button = match kind {
+        ActionKind::Primary => egui::Button::new(RichText::new(label).color(p.on_accent))
+            .fill(p.accent)
+            .stroke(Stroke::NONE),
+        ActionKind::Destructive => egui::Button::new(RichText::new(label).color(p.danger))
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0, p.danger)),
+        ActionKind::Secondary => egui::Button::new(RichText::new(label).color(p.fg))
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0, p.border)),
+    };
+
+    ui.add_enabled(enabled, button.corner_radius(4))
+}
+
+/// Barra de acciones de diálogo.
+///
+/// La acción primaria queda en el extremo derecho, la destructiva a su
+/// izquierda y las secundarias a la izquierda de ambas. Devuelve
+/// `(primaria, destructiva, secundarias)` en el orden en que se pasan.
+pub fn dialog_action_bar(
+    ui: &mut Ui,
+    primary: &str,
+    destructive: Option<&str>,
+    secondary: &[&str],
+) -> (bool, bool, Vec<bool>) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = spacing::SP_SM;
 
-        // Secondary actions (added first = appear on right)
-        let mut secondary_clicked = Vec::with_capacity(secondary.len());
-        for label in secondary.iter().rev() {
-            let resp = ui.add(
-                egui::Button::new(RichText::new(*label).color(p.fg))
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(4),
-            );
-            secondary_clicked.push(resp.clicked());
-        }
+        // En RTL el primer widget queda más a la derecha.
+        let primary = action_button(ui, primary, ActionKind::Primary, true).clicked();
 
-        // Primary action (added last = appears on left in RTL)
-        let primary_resp = ui.add(
-            egui::Button::new(RichText::new(primary).color(p.on_accent))
-                .fill(p.accent)
-                .stroke(Stroke::NONE)
-                .corner_radius(4),
-        );
+        let destructive = destructive
+            .is_some_and(|label| action_button(ui, label, ActionKind::Destructive, true).clicked());
 
-        (
-            primary_resp.clicked(),
-            secondary_clicked.into_iter().rev().collect(),
-        )
+        let secondary = secondary
+            .iter()
+            .map(|label| action_button(ui, label, ActionKind::Secondary, true).clicked())
+            .collect();
+
+        (primary, destructive, secondary)
     })
     .inner
 }
 
+/// Action bar for dialogs with only primary and secondary actions.
+/// Returns (primary_clicked, secondary_clicked_indices).
+pub fn action_bar(ui: &mut Ui, primary: &str, secondary: &[&str]) -> (bool, Vec<bool>) {
+    let (primary, _, secondary) = dialog_action_bar(ui, primary, None, secondary);
+    (primary, secondary)
+}
+
 /// Simplified action bar — just a primary button (for dialogs with one action).
 pub fn primary_action(ui: &mut Ui, label: &str) -> bool {
-    let p = crate::ui::theme::palette(ui);
-    ui.add(
-        egui::Button::new(RichText::new(label).color(p.on_accent))
-            .fill(p.accent)
-            .stroke(Stroke::NONE)
-            .corner_radius(4),
-    )
-    .clicked()
+    crate::ui::theme::primary_button(ui, label).clicked()
 }
 
 /// Text/subtle action button.
@@ -96,6 +205,34 @@ pub fn text_action(ui: &mut Ui, label: &str) -> bool {
             .corner_radius(4),
     )
     .clicked()
+}
+
+/// Compone una sola línea con ellipsis cuando no cabe en `max_width`.
+///
+/// Se usa tanto en filas de lista como en el título de la ventana para que
+/// los nombres largos no invadan los metadatos ni los menús.
+pub fn ellipsis_galley(
+    ui: &Ui,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat {
+            font_id,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = TextWrapping {
+        max_width: max_width.max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
 }
 
 /// List row: fixed height (24-32px), icon + main text + muted meta on right.
@@ -149,23 +286,35 @@ pub fn list_row(
         x += galley.size().x + spacing::SP_SM;
     }
 
+    // Metadatos a la derecha. Se calculan antes que el texto principal para
+    // reservarles su ancho y truncar el nombre con ellipsis.
+    let meta_galley = meta_text.map(|meta| {
+        ui.painter()
+            .layout_no_wrap(meta.to_string(), FontId::proportional(11.0), p.fg_muted)
+    });
+    let text_right = meta_galley
+        .as_ref()
+        .map_or(rect.right() - spacing::SP_SM, |meta| {
+            rect.right() - spacing::SP_SM - meta.size().x - spacing::SP_XS
+        });
+
     // Main text. The selection background is a tint, so primary text is
     // readable on it in both themes; `on_accent` is only for solid accent
     // fills.
-    let main_galley =
-        ui.painter()
-            .layout_no_wrap(main_text.to_string(), FontId::proportional(14.0), p.fg);
+    let main_galley = ellipsis_galley(
+        ui,
+        main_text,
+        FontId::proportional(14.0),
+        p.fg,
+        text_right - x,
+    );
     let main_rect = egui::Rect::from_min_size(
         egui::Pos2::new(x, center_y - main_galley.size().y / 2.0),
         main_galley.size(),
     );
     ui.painter().galley(main_rect.min, main_galley, p.fg);
 
-    // Meta text (right-aligned)
-    if let Some(meta) = meta_text {
-        let meta_galley =
-            ui.painter()
-                .layout_no_wrap(meta.to_string(), FontId::proportional(11.0), p.fg_muted);
+    if let Some(meta_galley) = meta_galley {
         let meta_rect = egui::Rect::from_min_size(
             egui::Pos2::new(
                 rect.right() - spacing::SP_SM - meta_galley.size().x,
@@ -229,6 +378,21 @@ pub fn section_header(ui: &mut Ui, text: &str) {
     );
 }
 
+/// Consistent collapsible header with id_salt for persistence.
+/// Use instead of raw CollapsingHeader to ensure consistent open/close state.
+pub fn collapsing_header(
+    ui: &mut Ui,
+    title: &str,
+    id_salt: &str,
+    default_open: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    egui::CollapsingHeader::new(title)
+        .id_salt(id_salt)
+        .default_open(default_open)
+        .show(ui, add_contents);
+}
+
 /// Divider with optional label.
 pub fn divider(ui: &mut Ui, label: Option<&str>) {
     let p = crate::ui::theme::palette(ui);
@@ -255,6 +419,34 @@ pub fn divider(ui: &mut Ui, label: Option<&str>) {
         }
     });
     ui.add_space(spacing::SP_XS);
+}
+
+/// Consistent modal/dialog frame.
+/// Use for dialog contents to ensure consistent padding, background, and border.
+#[allow(dead_code)]
+pub fn modal_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let p = palette(ui);
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(Stroke::new(1.0, p.border_strong))
+        .corner_radius(6.0)
+        .inner_margin(spacing::SP_LG)
+        .show(ui, add_contents);
+}
+
+/// Export actions row: primary buttons that open save dialogs.
+/// `actions` is a slice of (label, save_dialog_closure).
+/// The closure should return Some(path) if user confirmed, None if cancelled.
+#[allow(dead_code)]
+pub fn export_actions(ui: &mut Ui, actions: &[(&str, &dyn Fn() -> Option<std::path::PathBuf>)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing::SP_SM;
+        for (label, save_dialog) in actions {
+            if primary_action(ui, label) {
+                let _ = save_dialog();
+            }
+        }
+    });
 }
 
 #[cfg(test)]

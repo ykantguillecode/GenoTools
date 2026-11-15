@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Pos2, RichText};
+use eframe::egui::{self, Align, Align2, Layout, Pos2, RichText};
 
 use crate::blast::{self, BlastJob, BlastKind};
 use crate::genetic_code::CODES;
@@ -15,6 +15,7 @@ use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand};
 use crate::ui::common_features::{CommonFeaturesUi, ScanScope};
 use crate::ui::doc_tabs::DocTab;
 use crate::ui::feature_editor::{EditorOutcome, FeatureEdit, FeatureEditor};
+use crate::ui::overlay;
 use crate::ui::seqview::{SeqViewState, complement, protein_kda, translation_of};
 
 const COPY_WITH_ENDS: bool = false;
@@ -109,7 +110,6 @@ pub enum FeatureRequest {
 struct MenuTarget {
     feature: Feature,
     pos: Pos2,
-    fresh: bool,
 }
 
 impl FeatureUi {
@@ -118,7 +118,6 @@ impl FeatureUi {
             feature: feature.clone(),
 
             pos,
-            fresh: true,
         });
     }
 
@@ -356,8 +355,6 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
 
     let pos = target.pos;
 
-    let fresh = target.fresh;
-
     let has_amino_acids = amino_acids(sequence, &feature).is_some();
 
     let is_selection = feature.kind == "selection";
@@ -375,138 +372,142 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
     };
 
     let mut chosen = None;
+    let mut open = true;
+    let width = overlay::constrained_width(ctx, 380.0);
+    let body_height = overlay::popup_body_height(ctx, pos);
 
-    let area = egui::Area::new(egui::Id::unique("feature_menu"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new(&feature.name).family(crate::ui::fonts::bold()));
+    overlay::popup(ctx, egui::Id::unique("feature_menu"), pos)
+        .kind(egui::PopupKind::Menu)
+        .at_position(pos)
+        .layout(Layout::top_down_justified(Align::Min))
+        .width(width)
+        .open_bool(&mut open)
+        .accessible_name(format!("Acciones para {}", feature.name))
+        .show(|ui| {
+            ui.set_min_width(260.0);
+            ui.set_max_width(width);
 
-                // Unified header: always show type/strand and length
-                let length: usize = feature
-                    .ranges
-                    .iter()
-                    .map(|range| range.end - range.start)
-                    .sum();
-                ui.weak(format!(
-                    "{} · {} · {} bp",
-                    feature.kind,
-                    feature.strand.symbol(),
-                    length
-                ));
+            egui::ScrollArea::vertical()
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(RichText::new(&feature.name).family(crate::ui::fonts::bold()));
 
-                ui.separator();
+                    // Unified header: always show type/strand and length
+                    let length: usize = feature
+                        .ranges
+                        .iter()
+                        .map(|range| range.end - range.start)
+                        .sum();
+                    ui.weak(format!(
+                        "{} · {} · {} bp",
+                        feature.kind,
+                        feature.strand.symbol(),
+                        length
+                    ));
 
-                let mut item = |ui: &mut egui::Ui, enabled: bool, text: &str, action: Action| {
-                    if ui
-                        .add_enabled(enabled, egui::Button::new(text).frame(false))
-                        .clicked()
-                    {
-                        chosen = Some(action);
-                    }
-                };
-
-                // Copy actions - always available
-                item(ui, true, "Copiar ADN (5'→3')", Action::CopyDna);
-                item(
-                    ui,
-                    true,
-                    "Copiar complemento (3'→5')",
-                    Action::CopyComplement,
-                );
-                item(
-                    ui,
-                    true,
-                    "Copiar complemento inverso (5'→3')",
-                    Action::CopyReverseComplement,
-                );
-                item(
-                    ui,
-                    has_amino_acids,
-                    "Copiar aminoácidos",
-                    Action::CopyAminoAcids,
-                );
-                item(ui, true, "Copiar como anotación", Action::CopyAnnotation);
-
-                ui.separator();
-
-                // Navigation - always available
-                item(ui, true, "Seleccionar región", Action::Select);
-                item(ui, true, "Propiedades…", Action::Properties);
-
-                ui.separator();
-
-                item(
-                    ui,
-                    can_use_feature,
-                    "Alinear con otra secuencia…",
-                    Action::AlignFeature,
-                );
-                item(
-                    ui,
-                    can_use_feature,
-                    "Buscar similares en el documento",
-                    Action::FindSimilar,
-                );
-                item(
-                    ui,
-                    can_use_feature,
-                    "Extraer como documento nuevo",
-                    Action::ExtractFeature,
-                );
-
-                ui.separator();
-
-                // BLAST - always available
-                item(ui, true, "BLAST de secuencia (blastn)", Action::BlastDna);
-                item(
-                    ui,
-                    has_amino_acids,
-                    "BLAST de proteína (blastp)",
-                    Action::BlastProtein,
-                );
-
-                ui.separator();
-
-                item(
-                    ui,
-                    is_dna,
-                    "Buscar features comunes aquí",
-                    Action::ScanCommonFeature,
-                );
-                item(
-                    ui,
-                    is_dna,
-                    "Escanear el documento en busca de features comunes",
-                    Action::ScanCommonDocument,
-                );
-                item(
-                    ui,
-                    true,
-                    "Biblioteca de features…",
-                    Action::OpenFeatureLibrary,
-                );
-
-                // Primer design - for DNA sequences (both features and selections)
-                if is_dna {
                     ui.separator();
-                    item(ui, true, "Añadir primer forward", Action::AddPrimerForward);
-                    item(ui, true, "Añadir primer reverse", Action::AddPrimerReverse);
-                    item(ui, can_design, "Diseñar pareja…", Action::DesignPrimerPair);
-                }
-            });
+
+                    let mut item =
+                        |ui: &mut egui::Ui, enabled: bool, text: &str, action: Action| {
+                            if ui
+                                .add_enabled(enabled, egui::Button::new(text).frame(false))
+                                .clicked()
+                            {
+                                chosen = Some(action);
+                            }
+                        };
+
+                    // Copy actions - always available
+                    item(ui, true, "Copiar ADN (5'→3')", Action::CopyDna);
+                    item(
+                        ui,
+                        true,
+                        "Copiar complemento (3'→5')",
+                        Action::CopyComplement,
+                    );
+                    item(
+                        ui,
+                        true,
+                        "Copiar complemento inverso (5'→3')",
+                        Action::CopyReverseComplement,
+                    );
+                    item(
+                        ui,
+                        has_amino_acids,
+                        "Copiar aminoácidos",
+                        Action::CopyAminoAcids,
+                    );
+                    item(ui, true, "Copiar como anotación", Action::CopyAnnotation);
+
+                    ui.separator();
+
+                    // Navigation - always available
+                    item(ui, true, "Seleccionar región", Action::Select);
+                    item(ui, true, "Propiedades…", Action::Properties);
+
+                    ui.separator();
+
+                    item(
+                        ui,
+                        can_use_feature,
+                        "Alinear con otra secuencia…",
+                        Action::AlignFeature,
+                    );
+                    item(
+                        ui,
+                        can_use_feature,
+                        "Buscar similares en el documento",
+                        Action::FindSimilar,
+                    );
+                    item(
+                        ui,
+                        can_use_feature,
+                        "Extraer como documento nuevo",
+                        Action::ExtractFeature,
+                    );
+
+                    ui.separator();
+
+                    // BLAST - always available
+                    item(ui, true, "BLAST de secuencia (blastn)", Action::BlastDna);
+                    item(
+                        ui,
+                        has_amino_acids,
+                        "BLAST de proteína (blastp)",
+                        Action::BlastProtein,
+                    );
+
+                    ui.separator();
+
+                    item(
+                        ui,
+                        is_dna,
+                        "Buscar features comunes aquí",
+                        Action::ScanCommonFeature,
+                    );
+                    item(
+                        ui,
+                        is_dna,
+                        "Escanear el documento en busca de features comunes",
+                        Action::ScanCommonDocument,
+                    );
+                    item(
+                        ui,
+                        true,
+                        "Biblioteca de features…",
+                        Action::OpenFeatureLibrary,
+                    );
+
+                    // Primer design - for DNA sequences (both features and selections)
+                    if is_dna {
+                        ui.separator();
+                        item(ui, true, "Añadir primer forward", Action::AddPrimerForward);
+                        item(ui, true, "Añadir primer reverse", Action::AddPrimerReverse);
+                        item(ui, can_design, "Diseñar pareja…", Action::DesignPrimerPair);
+                    }
+                });
         });
-
-    let pressed_outside = ctx.input(|input| {
-        input.pointer.any_pressed()
-            && input
-                .pointer
-                .interact_pos()
-                .is_some_and(|position| !area.response.rect.contains(position))
-    });
-
-    let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
 
     if let Some(action) = chosen {
         view.feature_ui.menu = None;
@@ -514,10 +515,8 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
         perform(action, &feature, data, sequence, view, ctx);
 
         ctx.request_repaint();
-    } else if escape || (pressed_outside && !fresh) {
+    } else if !open {
         view.feature_ui.menu = None;
-    } else if let Some(target) = view.feature_ui.menu.as_mut() {
-        target.fresh = false;
     }
 }
 
@@ -818,148 +817,163 @@ fn properties(
     };
 
     let mut open = true;
+    let width = overlay::dialog_width(ctx, 400.0);
+    let body_height = overlay::window_body_height(ctx, 560.0).min(480.0);
 
     egui::Window::new(format!("Propiedades · {}", feature.name,))
         .id(egui::Id::unique("feature_props"))
         .open(&mut open)
         .collapsible(false)
-        .default_width(400.0)
+        .resizable(true)
+        .default_width(width)
+        .max_width(width)
+        .max_height(overlay::dialog_height(ctx, 560.0))
         .pivot(Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
-            let mut tab = view.feature_ui.props_tab;
+            egui::ScrollArea::vertical()
+                .id_salt("feature_props_scroll")
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let mut tab = view.feature_ui.props_tab;
 
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut tab, PropsTab::Details, "Detalles");
-                ui.selectable_value(&mut tab, PropsTab::Alignments, "Alineamientos");
-            });
-            ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut tab, PropsTab::Details, "Detalles");
+                        ui.selectable_value(&mut tab, PropsTab::Alignments, "Alineamientos");
+                    });
+                    ui.separator();
 
-            if tab == PropsTab::Details {
-                let length: usize = feature
-                    .ranges
-                    .iter()
-                    .map(|range| range.end - range.start)
-                    .sum();
+                    if tab == PropsTab::Details {
+                        let length: usize = feature
+                            .ranges
+                            .iter()
+                            .map(|range| range.end - range.start)
+                            .sum();
 
-                let location = feature
-                    .ranges
-                    .iter()
-                    .map(|range| format!("{}..{}", range.start + 1, range.end,))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                        let location = feature
+                            .ranges
+                            .iter()
+                            .map(|range| format!("{}..{}", range.start + 1, range.end,))
+                            .collect::<Vec<_>>()
+                            .join(", ");
 
-                egui::Grid::new("props_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 4.0])
-                    .show(ui, |ui| {
-                        let row = |ui: &mut egui::Ui, key: &str, value: String| {
-                            ui.label(RichText::new(key).weak());
+                        egui::Grid::new("props_grid")
+                            .num_columns(2)
+                            .spacing([14.0, 4.0])
+                            .show(ui, |ui| {
+                                let row = |ui: &mut egui::Ui, key: &str, value: String| {
+                                    ui.label(RichText::new(key).weak());
 
-                            ui.label(value);
+                                    ui.label(value);
 
-                            ui.end_row();
-                        };
+                                    ui.end_row();
+                                };
 
-                        row(ui, "Nombre", feature.name.clone());
+                                row(ui, "Nombre", feature.name.clone());
 
-                        row(ui, "Tipo", feature.kind.clone());
+                                row(ui, "Tipo", feature.kind.clone());
 
-                        row(ui, "Hebra", feature.strand.symbol().to_owned());
+                                row(ui, "Hebra", feature.strand.symbol().to_owned());
 
-                        row(ui, "Localización", location);
+                                row(ui, "Localización", location);
 
-                        row(ui, "Longitud", format!("{length} pb"));
+                                row(ui, "Longitud", format!("{length} pb"));
 
-                        let top = top_strand(sequence, &feature);
+                                let top = top_strand(sequence, &feature);
 
-                        if !top.is_empty() {
-                            let gc = top.chars().filter(|base| matches!(base, 'G' | 'C')).count();
+                                if !top.is_empty() {
+                                    let gc = top
+                                        .chars()
+                                        .filter(|base| matches!(base, 'G' | 'C'))
+                                        .count();
 
-                            row(
-                                ui,
-                                "GC",
-                                format!("{:.1} %", gc as f32 * 100.0 / top.len() as f32,),
-                            );
+                                    row(
+                                        ui,
+                                        "GC",
+                                        format!("{:.1} %", gc as f32 * 100.0 / top.len() as f32,),
+                                    );
+                                }
+
+                                if let Some(protein) = translation_of(&feature) {
+                                    row(ui, "Aminoácidos", format!("{} aa", protein.len(),));
+
+                                    row(ui, "Masa", format!("{:.1} kDa", protein_kda(protein),));
+                                }
+
+                                for (key, label) in [
+                                    ("frame", "Marco"),
+                                    ("start_signal", "Señal de inicio"),
+                                    ("chance_e", "E esperado"),
+                                    ("orf_verdict", "Veredicto"),
+                                ] {
+                                    if let Some(value) = feature.qualifier(key) {
+                                        row(ui, label, value.to_owned());
+                                    }
+                                }
+
+                                for (key, value) in &feature.qualifiers {
+                                    let shown = [
+                                        "translation",
+                                        "frame",
+                                        "start_signal",
+                                        "chance_e",
+                                        "orf_verdict",
+                                    ];
+
+                                    if !shown.contains(&key.as_str()) {
+                                        row(ui, key, value.clone());
+                                    }
+                                }
+                            });
+
+                        let index = view
+                            .feature_ui
+                            .props_index
+                            .filter(|index| originals.features.get(*index) == Some(&feature))
+                            .or_else(|| {
+                                originals
+                                    .features
+                                    .iter()
+                                    .position(|candidate| candidate == &feature)
+                            });
+
+                        if let Some(index) = index {
+                            ui.separator();
+
+                            if ui.button("Editar feature…").clicked()
+                                && let Some(current) = originals.features.get(index)
+                            {
+                                view.feature_ui.start_editor(index, current);
+                            }
                         }
 
                         if let Some(protein) = translation_of(&feature) {
-                            row(ui, "Aminoácidos", format!("{} aa", protein.len(),));
+                            ui.separator();
 
-                            row(ui, "Masa", format!("{:.1} kDa", protein_kda(protein),));
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Traducción")
+                                        .family(crate::ui::fonts::bold()),
+                                );
+
+                                if ui.small_button("Copiar").clicked() {
+                                    ui.ctx().copy_text(protein.to_owned());
+                                }
+                            });
+
+                            egui::ScrollArea::vertical()
+                                .max_height(120.0)
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(protein).monospace());
+                                });
                         }
-
-                        for (key, label) in [
-                            ("frame", "Marco"),
-                            ("start_signal", "Señal de inicio"),
-                            ("chance_e", "E esperado"),
-                            ("orf_verdict", "Veredicto"),
-                        ] {
-                            if let Some(value) = feature.qualifier(key) {
-                                row(ui, label, value.to_owned());
-                            }
-                        }
-
-                        for (key, value) in &feature.qualifiers {
-                            let shown = [
-                                "translation",
-                                "frame",
-                                "start_signal",
-                                "chance_e",
-                                "orf_verdict",
-                            ];
-
-                            if !shown.contains(&key.as_str()) {
-                                row(ui, key, value.clone());
-                            }
-                        }
-                    });
-
-                let index = view
-                    .feature_ui
-                    .props_index
-                    .filter(|index| originals.features.get(*index) == Some(&feature))
-                    .or_else(|| {
-                        originals
-                            .features
-                            .iter()
-                            .position(|candidate| candidate == &feature)
-                    });
-
-                if let Some(index) = index {
-                    ui.separator();
-
-                    if ui.button("Editar feature…").clicked()
-                        && let Some(current) = originals.features.get(index)
-                    {
-                        view.feature_ui.start_editor(index, current);
+                    } else {
+                        render_alignments_tab(ui, &mut view.feature_ui, &feature);
                     }
-                }
 
-                if let Some(protein) = translation_of(&feature) {
-                    ui.separator();
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Traducción").family(crate::ui::fonts::bold()),
-                        );
-
-                        if ui.small_button("Copiar").clicked() {
-                            ui.ctx().copy_text(protein.to_owned());
-                        }
-                    });
-
-                    egui::ScrollArea::vertical()
-                        .max_height(120.0)
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(protein).monospace());
-                        });
-                }
-            } else {
-                render_alignments_tab(ui, &mut view.feature_ui, &feature);
-            }
-
-            view.feature_ui.props_tab = tab;
+                    view.feature_ui.props_tab = tab;
+                });
         });
 
     if !open {
@@ -1323,7 +1337,9 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
                     ui.horizontal(|ui| {
                         ui.label(message);
 
-                        if ui.small_button("×").clicked() {
+                        if crate::ui::layout::icon_button(ui, "×", "Cerrar aviso de BLAST")
+                            .clicked()
+                        {
                             close = true;
                         }
                     });

@@ -1,5 +1,7 @@
+pub mod abi;
 pub mod dna;
 pub mod fasta;
+pub mod fastq;
 pub mod genbank;
 
 use crate::model::Sequence;
@@ -98,6 +100,33 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
         "dna" => {
             let bytes = std::fs::read(path).map_err(ParseError::Io)?;
             dna::parse(&bytes).map(|imported| vec![imported])
+        }
+        "ab1" | "abi" => {
+            // For general import, read ABI and extract sequence only (no quality)
+            let mut dataset = abi::open_abi(path).map_err(ParseError::Io)?;
+            let (sequence, _, _) =
+                abi::read_base_calls(&mut *dataset, path).map_err(|e| ParseError::Format {
+                    line: 0,
+                    msg: e.to_string(),
+                })?;
+            use crate::model::Sequence;
+            use crate::model::Topology;
+            Ok(vec![ImportedSequence {
+                sequence: Sequence {
+                    name: path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("abi_sequence")
+                        .to_string(),
+                    description: String::new(),
+                    residues: sequence,
+                    kind: crate::model::SeqKind::Dna,
+                    topology: Topology::Linear,
+                    features: Vec::new(),
+                    warnings: Vec::new(),
+                },
+                primers: Vec::new(),
+            }])
         }
         other => Err(ParseError::Unsupported(format!(".{other}"))),
     };

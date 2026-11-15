@@ -2,7 +2,14 @@
 
 use crate::analysis::alignment::Alignment;
 use crate::ui::theme::{palette, spacing};
-use eframe::egui::{self, FontId, RichText, Ui};
+use eframe::egui::{
+    self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui,
+    text::{LayoutJob, TextFormat},
+};
+
+const VIEWER_LINE_HEIGHT: f32 = 18.0;
+const VIEWER_BLOCK_HEIGHT: f32 = 68.0;
+const VIEWER_GUTTER: f32 = 104.0;
 
 /// Estado de la pestaña de resultados de alineamiento.
 #[derive(Default)]
@@ -71,51 +78,57 @@ fn show_alignment_result(
 ) {
     let p = palette(ui);
 
-    // === Toolbar: title + primary actions ===
+    // === Encabezado ===
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Alineamiento pareado").family(crate::ui::fonts::bold()));
-        ui.add_space(spacing::SP_MD);
+        ui.label(
+            RichText::new("Alineamiento pareado")
+                .size(16.0)
+                .family(crate::ui::fonts::bold()),
+        );
+        ui.add_space(spacing::SP_SM);
+        ui.label(
+            RichText::new(format!("Consulta: {}", state.query_doc_name))
+                .size(12.0)
+                .color(p.fg_muted),
+        );
+    });
 
-        // Separator before stats
-        ui.separator();
+    ui.add_space(spacing::SP_XS);
 
-        // Statistics in a clean group
-        ui.group(|ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(spacing::SP_SM);
+    // === Estadísticas ===
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(
+            spacing::SP_SM as i8,
+            spacing::SP_XS as i8,
+        ))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = spacing::SP_MD;
+
                 stat_item(ui, "Puntuación", alignment.score.to_string());
-                ui.add_space(spacing::SP_SM);
                 stat_item(ui, "Identidad", format!("{:.1}%", alignment.identity));
-                ui.add_space(spacing::SP_SM);
                 if alignment.has_distinct_similarity() {
                     stat_item(ui, "Similitud", format!("{:.1}%", alignment.similarity));
-                    ui.add_space(spacing::SP_SM);
                 }
-                stat_item(ui, "Longitud", format!("{} bp", alignment.aligned_len()));
-                ui.add_space(spacing::SP_SM);
+                stat_item(ui, "Longitud", format!("{} pb", alignment.aligned_len()));
                 stat_item(
                     ui,
                     "Rango objetivo",
                     format!("{}..{}", alignment.target_start + 1, alignment.target_end),
                 );
-                ui.add_space(spacing::SP_SM);
                 stat_item(ui, "Coincidencias", alignment.matches().to_string());
-                ui.add_space(spacing::SP_SM);
                 stat_item(ui, "Diferencias", alignment.mismatches().to_string());
-                ui.add_space(spacing::SP_SM);
                 stat_item(ui, "Gaps", alignment.gaps().to_string());
-                ui.add_space(spacing::SP_SM);
             });
         });
-    });
 
-    ui.add_space(spacing::SP_SM);
-    ui.separator();
-    ui.add_space(spacing::SP_SM);
+    ui.add_space(spacing::SP_XS);
 
-    // === Action bar ===
-    ui.horizontal(|ui| {
-        // Primary actions on the left
+    // === Acciones ===
+    ui.horizontal_wrapped(|ui| {
         let can_save = state.query_doc_tab.is_some();
         if ui
             .add_enabled(can_save, egui::Button::new("Guardar como feature"))
@@ -124,16 +137,13 @@ fn show_alignment_result(
         {
             on_save_feature(alignment, &state.query_doc_name);
         }
-        ui.add_space(spacing::SP_XS);
         if ui.add(egui::Button::new("Exportar FASTA…")).clicked() {
             export_alignment(state, alignment, AlignmentExport::Fasta);
         }
-        ui.add_space(spacing::SP_XS);
         if ui.add(egui::Button::new("Exportar Clustal…")).clicked() {
             export_alignment(state, alignment, AlignmentExport::Clustal);
         }
 
-        // Close on the right
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(egui::Button::new("Cerrar")).clicked() {
                 on_close();
@@ -149,78 +159,287 @@ fn show_alignment_result(
         ui.label(RichText::new(status).color(p.fg_muted).size(12.0));
     }
 
-    ui.add_space(spacing::SP_SM);
-    ui.separator();
-    ui.add_space(spacing::SP_SM);
+    ui.add_space(spacing::SP_XS);
 
-    // === Alignment view (SnapGene style) ===
-    let font = FontId::monospace(12.0);
-    let block_size = 60;
+    // === Visor de secuencias ===
+    show_alignment_viewer(ui, alignment, state.query_offset);
+}
+
+fn show_alignment_viewer(ui: &mut Ui, alignment: &Alignment, query_offset: usize) {
+    let p = palette(ui);
+    let colors = AlignmentColors::for_ui(ui);
+    let font = FontId::monospace(13.0);
+    let char_width = ui
+        .painter()
+        .layout_no_wrap("M".to_owned(), font.clone(), p.fg)
+        .size()
+        .x
+        .max(1.0);
+
+    let total = alignment.query_aligned.len();
     let query_aligned = alignment.query_aligned.as_bytes();
     let target_aligned = alignment.target_aligned.as_bytes();
     let midline = alignment.midline.as_bytes();
 
-    let total = query_aligned.len();
-    let n_blocks = total.div_ceil(block_size);
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(6)
+        .inner_margin(spacing::SP_SM)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Secuencias alineadas")
+                        .size(13.0)
+                        .family(crate::ui::fonts::bold()),
+                );
+                ui.add_space(spacing::SP_MD);
+                legend_item(ui, "|", "coincidencia", colors.matches, p.fg_muted);
+                legend_item(ui, ":", "conservada", colors.conservative, p.fg_muted);
+                legend_item(ui, ".", "diferencia", colors.mismatch, p.fg_muted);
+                legend_item(ui, "-", "gap", colors.gap, p.fg_muted);
+            });
 
-    // Solo se construyen los bloques visibles; el alineamiento puede
-    // contener miles de filas y no debe generar todos los widgets por frame.
-    egui::ScrollArea::both()
-        .auto_shrink([false, false])
-        .show_rows(ui, 28.0, n_blocks, |ui, visible| {
-            egui::Frame::new()
-                .fill(p.surface)
-                .stroke(egui::Stroke::new(1.0, p.border))
-                .inner_margin(spacing::SP_MD)
-                .show(ui, |ui| {
-                    ui.set_min_width((block_size as f32 * 9.5) + spacing::SP_MD * 4.0);
+            ui.add_space(spacing::SP_XS);
+            ui.separator();
+            ui.add_space(spacing::SP_XS);
 
+            if total == 0 {
+                ui.weak("El alineamiento no contiene columnas.");
+                return;
+            }
+
+            let available = ui.available_width();
+            let usable = (available - VIEWER_GUTTER - 14.0).max(char_width * 24.0);
+            let bases_per_line = (usable / char_width).floor().clamp(24.0, 220.0) as usize;
+            let blocks = total.div_ceil(bases_per_line);
+
+            egui::ScrollArea::both()
+                .id_salt("alignment_result_viewer")
+                .auto_shrink([false, false])
+                .show_rows(ui, VIEWER_BLOCK_HEIGHT, blocks, |ui, visible| {
                     for block in visible {
-                        let start = block * block_size;
-                        let end = (start + block_size).min(total);
-                        let pos = start + 1;
-
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{:>6}", pos))
-                                    .font(font.clone())
-                                    .color(p.fg_muted)
-                                    .monospace(),
-                            );
-                            ui.add_space(spacing::SP_SM);
-
-                            ui.columns(3, |cols| {
-                                let segment_q =
-                                    std::str::from_utf8(&query_aligned[start..end]).unwrap();
-                                draw_aligned_line(
-                                    &mut cols[0],
-                                    "Consulta",
-                                    segment_q,
-                                    &midline[start..end],
-                                    &font,
-                                    &p,
-                                );
-
-                                let segment_m = std::str::from_utf8(&midline[start..end]).unwrap();
-                                draw_midline(&mut cols[1], segment_m, &font, &p);
-
-                                let segment_t =
-                                    std::str::from_utf8(&target_aligned[start..end]).unwrap();
-                                draw_aligned_line(
-                                    &mut cols[2],
-                                    "Objetivo",
-                                    segment_t,
-                                    &midline[start..end],
-                                    &font,
-                                    &p,
-                                );
-                            });
-                        });
-
-                        ui.add_space(spacing::SP_XS);
+                        draw_alignment_block(
+                            ui,
+                            block,
+                            bases_per_line,
+                            char_width,
+                            query_offset,
+                            alignment,
+                            query_aligned,
+                            target_aligned,
+                            midline,
+                            &font,
+                            &p,
+                            colors,
+                        );
                     }
                 });
         });
+}
+
+/// Dibuja un bloque de hasta `bases_per_line` columnas con tres líneas:
+/// consulta, identidad y objetivo.
+#[allow(clippy::too_many_arguments)]
+fn draw_alignment_block(
+    ui: &mut Ui,
+    block: usize,
+    bases_per_line: usize,
+    char_width: f32,
+    query_offset: usize,
+    alignment: &Alignment,
+    query_aligned: &[u8],
+    target_aligned: &[u8],
+    midline: &[u8],
+    font: &FontId,
+    p: &crate::ui::theme::Palette,
+    colors: AlignmentColors,
+) {
+    let start = block * bases_per_line;
+    let end = (start + bases_per_line).min(query_aligned.len());
+    let row_width = ui
+        .available_width()
+        .max(VIEWER_GUTTER + bases_per_line as f32 * char_width + 16.0);
+
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(row_width, VIEWER_BLOCK_HEIGHT), Sense::hover());
+
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 0.0, p.surface_hover.gamma_multiply(0.28));
+    }
+
+    if end <= start {
+        return;
+    }
+
+    let query_pos = aligned_position(query_aligned, start, query_offset + alignment.query_start);
+    let target_pos = aligned_position(target_aligned, start, alignment.target_start);
+
+    let y = rect.top() + 6.0;
+    let coord_font = FontId::monospace(11.0);
+    let label_font = FontId::proportional(10.5);
+    let painter = ui.painter();
+
+    painter.text(
+        egui::pos2(rect.left() + 46.0, y),
+        Align2::RIGHT_TOP,
+        query_pos.to_string(),
+        coord_font.clone(),
+        p.fg_subtle,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 54.0, y + 1.0),
+        Align2::LEFT_TOP,
+        "Consulta",
+        label_font.clone(),
+        p.fg_muted,
+    );
+
+    painter.text(
+        egui::pos2(rect.left() + 46.0, y + VIEWER_LINE_HEIGHT * 2.0),
+        Align2::RIGHT_TOP,
+        target_pos.to_string(),
+        coord_font,
+        p.fg_subtle,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 54.0, y + VIEWER_LINE_HEIGHT * 2.0 + 1.0),
+        Align2::LEFT_TOP,
+        "Objetivo",
+        label_font,
+        p.fg_muted,
+    );
+
+    let seq_x = rect.left() + VIEWER_GUTTER;
+
+    let query_segment = &query_aligned[start..end];
+    let target_segment = &target_aligned[start..end];
+    let midline_segment = &midline[start..end];
+
+    let query_job = sequence_job(query_segment, midline_segment, font, p, colors);
+    let midline_job = midline_job(midline_segment, font, p, colors);
+    let target_job = sequence_job(target_segment, midline_segment, font, p, colors);
+
+    painter.galley(egui::pos2(seq_x, y), painter.layout_job(query_job), p.fg);
+    painter.galley(
+        egui::pos2(seq_x, y + VIEWER_LINE_HEIGHT),
+        painter.layout_job(midline_job),
+        p.fg_muted,
+    );
+    painter.galley(
+        egui::pos2(seq_x, y + VIEWER_LINE_HEIGHT * 2.0),
+        painter.layout_job(target_job),
+        p.fg,
+    );
+
+    if block + 1 < query_aligned.len().div_ceil(bases_per_line) {
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + 4.0, rect.bottom() - 1.0),
+                egui::pos2(rect.right() - 4.0, rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, p.divider),
+        );
+    }
+}
+
+fn aligned_position(sequence: &[u8], start: usize, offset: usize) -> usize {
+    let consumed = sequence[..start]
+        .iter()
+        .filter(|&&base| base != b'-')
+        .count();
+
+    offset + consumed + 1
+}
+
+/// Construye una línea monoespaciada agrupando tramos del mismo color.
+fn sequence_job(
+    sequence: &[u8],
+    midline: &[u8],
+    font: &FontId,
+    p: &crate::ui::theme::Palette,
+    colors: AlignmentColors,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    job.wrap.max_rows = 1;
+
+    let mut run = String::new();
+    let mut run_color = None;
+
+    for (index, &base) in sequence.iter().enumerate() {
+        let middle = midline.get(index).copied().unwrap_or(b' ');
+        let character = base as char;
+        let color = if character == '-' || character == '.' {
+            colors.gap
+        } else if middle == b'.' {
+            colors.mismatch
+        } else if middle == b':' {
+            colors.conservative
+        } else {
+            p.fg
+        };
+
+        if run_color != Some(color) {
+            flush_run(&mut job, &mut run, run_color, font);
+            run_color = Some(color);
+        }
+        run.push(character);
+    }
+
+    flush_run(&mut job, &mut run, run_color, font);
+    job
+}
+
+fn midline_job(
+    midline: &[u8],
+    font: &FontId,
+    p: &crate::ui::theme::Palette,
+    colors: AlignmentColors,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    job.wrap.max_rows = 1;
+
+    let mut run = String::new();
+    let mut run_color = None;
+
+    for &symbol in midline {
+        let color = match symbol {
+            b'|' => colors.matches,
+            b':' => colors.conservative,
+            b'.' => colors.mismatch,
+            b'-' => colors.gap,
+            _ => p.fg_subtle,
+        };
+
+        if run_color != Some(color) {
+            flush_run(&mut job, &mut run, run_color, font);
+            run_color = Some(color);
+        }
+        run.push(symbol as char);
+    }
+
+    flush_run(&mut job, &mut run, run_color, font);
+    job
+}
+
+fn flush_run(job: &mut LayoutJob, run: &mut String, color: Option<Color32>, font: &FontId) {
+    if run.is_empty() {
+        return;
+    }
+
+    job.append(
+        run,
+        0.0,
+        TextFormat {
+            font_id: font.clone(),
+            color: color.unwrap_or(Color32::PLACEHOLDER),
+            ..Default::default()
+        },
+    );
+    run.clear();
 }
 
 /// Renders a single stat item: label + value
@@ -234,104 +453,47 @@ fn stat_item(ui: &mut Ui, label: &str, value: String) {
     ui.label(RichText::new(value).strong().monospace().size(12.0));
 }
 
-/// Draws one aligned sequence line with label
-fn draw_aligned_line(
+fn legend_item(
     ui: &mut Ui,
+    symbol: &str,
     label: &str,
-    seq: &str,
-    midline: &[u8],
-    font: &FontId,
-    p: &crate::ui::theme::Palette,
+    symbol_color: Color32,
+    label_color: Color32,
 ) {
-    // Label
     ui.label(
-        RichText::new(label)
+        RichText::new(symbol)
+            .monospace()
             .strong()
-            .font(font.clone())
-            .color(p.link)
-            .monospace(),
+            .color(symbol_color),
     );
-    ui.add_space(spacing::SP_SM);
-
-    // Colored sequence
-    draw_colored_sequence(ui, seq, midline, font, p);
+    ui.label(RichText::new(label).size(10.5).color(label_color));
 }
 
-/// Draws the midline (match/mismatch/gap indicators)
-fn draw_midline(ui: &mut Ui, midline: &str, font: &FontId, p: &crate::ui::theme::Palette) {
-    // Offset to align with sequence labels
-    ui.add_space(spacing::SP_SM * 2.0); // "Query  " width approximation
-    ui.add_space(spacing::SP_SM);
-
-    // Midline uses muted color
-    ui.label(
-        RichText::new(midline)
-            .font(font.clone())
-            .color(p.fg_muted)
-            .monospace(),
-    );
+#[derive(Clone, Copy)]
+struct AlignmentColors {
+    matches: Color32,
+    conservative: Color32,
+    mismatch: Color32,
+    gap: Color32,
 }
 
-/// Dibuja una secuencia con colores: match=verde, mismatch=rojo, gap=gris
-fn draw_colored_sequence(
-    ui: &mut Ui,
-    seq: &str,
-    midline: &[u8],
-    font: &FontId,
-    p: &crate::ui::theme::Palette,
-) {
-    // Colores para match/mismatch/gap - tema-adaptados
-    let match_color = if ui.visuals().dark_mode {
-        egui::Color32::from_rgb(0x81, 0xC7, 0x84) // green 300
-    } else {
-        egui::Color32::from_rgb(0x38, 0x8E, 0x3C) // green 700
-    };
-    let mismatch_color = if ui.visuals().dark_mode {
-        egui::Color32::from_rgb(0xE5, 0x73, 0x73) // red 300
-    } else {
-        egui::Color32::from_rgb(0xC6, 0x28, 0x28) // red 700
-    };
-    let gap_color = if ui.visuals().dark_mode {
-        egui::Color32::from_rgb(0xB0, 0xB0, 0xB0) // gray 400
-    } else {
-        egui::Color32::from_rgb(0x75, 0x75, 0x75) // gray 600
-    };
-
-    let mut last_color = None;
-    let mut current_segment = String::new();
-
-    for (i, ch) in seq.chars().enumerate() {
-        let mid = midline.get(i).copied().unwrap_or(b' ');
-        let color = if ch == '-' || ch == '.' {
-            gap_color
-        } else if mid == b'|' || mid == b':' {
-            match_color
-        } else {
-            mismatch_color
-        };
-
-        if last_color != Some(color) {
-            if !current_segment.is_empty() {
-                ui.label(
-                    RichText::new(&current_segment)
-                        .font(font.clone())
-                        .color(last_color.unwrap_or(p.fg))
-                        .monospace(),
-                );
-                current_segment.clear();
+impl AlignmentColors {
+    fn for_ui(ui: &Ui) -> Self {
+        if ui.visuals().dark_mode {
+            Self {
+                matches: Color32::from_rgb(0x81, 0xC7, 0x84),
+                conservative: Color32::from_rgb(0x64, 0xB5, 0xF6),
+                mismatch: Color32::from_rgb(0xE5, 0x73, 0x73),
+                gap: Color32::from_rgb(0xB0, 0xB0, 0xB0),
             }
-            last_color = Some(color);
+        } else {
+            Self {
+                matches: Color32::from_rgb(0x2E, 0x7D, 0x32),
+                conservative: Color32::from_rgb(0x15, 0x65, 0xC0),
+                mismatch: Color32::from_rgb(0xC6, 0x28, 0x28),
+                gap: Color32::from_rgb(0x75, 0x75, 0x75),
+            }
         }
-        current_segment.push(ch);
-    }
-
-    if !current_segment.is_empty() {
-        ui.label(
-            RichText::new(&current_segment)
-                .font(font.clone())
-                .color(last_color.unwrap_or(p.fg))
-                .monospace(),
-        );
     }
 }
 
@@ -392,7 +554,7 @@ fn export_alignment(
     match crate::export::write_atomically(&path, contents.as_bytes()) {
         Ok(()) => {
             state.error = None;
-            state.status = Some(format!("Exported to {}.", path.display()));
+            state.status = Some(format!("Exportado a {}.", path.display()));
         }
         Err(error) => {
             state.status = None;

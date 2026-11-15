@@ -1,7 +1,17 @@
 use super::*;
+use crate::ui::commands;
+use crate::ui::sequencing_results_page;
+use std::hash::{Hash, Hasher};
+
+/// 90 % del monitor: casi maximizado, con un margen visible.
+pub(super) fn startup_window_size(monitor: egui::Vec2) -> egui::Vec2 {
+    egui::vec2((monitor.x * 0.90).max(900.0), (monitor.y * 0.90).max(600.0))
+}
 
 impl GeneRs {
-    pub(super) fn menu_state(&self) -> titlebar::MenuState {
+    pub(super) fn menu_state(&mut self) -> titlebar::MenuState<'_> {
+        self.refresh_tab_titles();
+
         let document = match self.tabs.get(self.active) {
             Some(Tab::Sequence(document)) => Some(document),
             _ => None,
@@ -18,7 +28,7 @@ impl GeneRs {
 
             tab: document.map(|document| document.view.tab),
 
-            tabs: self.tabs.iter().map(Tab::title).collect(),
+            tabs: &self.tab_titles,
 
             active: self.active,
             has_session_path: document.is_some_and(|doc| doc.storage.save_path.is_some()),
@@ -27,7 +37,96 @@ impl GeneRs {
                 .iter()
                 .filter(|tab| matches!(tab, Tab::Sequence(_)))
                 .count(),
+            pcr_panel_open: document.is_some_and(|doc| doc.view.pcr_panel_open),
+            gel_panel_open: document.is_some_and(|doc| doc.view.gel_panel_open),
+            common_features_open: document.is_some_and(|doc| doc.view.feature_ui.common.panel_open),
+            project_panel_open: self.project_panel_open,
         }
+    }
+
+    /// Firma barata de todo lo que puede cambiar el título de una pestaña.
+    /// Evita formatear y clonar los títulos en cada frame.
+    fn tab_titles_signature(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+
+        self.tabs.len().hash(&mut hasher);
+
+        for tab in &self.tabs {
+            match tab {
+                Tab::Home => 0u8.hash(&mut hasher),
+                Tab::NewSequence => 1u8.hash(&mut hasher),
+                Tab::Sequence(document) => {
+                    2u8.hash(&mut hasher);
+                    document.data.sequence.name.hash(&mut hasher);
+                    document.is_dirty().hash(&mut hasher);
+                }
+                Tab::AlignmentResults(state) => {
+                    3u8.hash(&mut hasher);
+                    state.query_doc_name.hash(&mut hasher);
+                }
+                Tab::MsaResults(state) => {
+                    4u8.hash(&mut hasher);
+                    state
+                        .result
+                        .as_ref()
+                        .and_then(|result| result.rows.first())
+                        .map(|row| row.name.as_str())
+                        .unwrap_or("Múltiple")
+                        .hash(&mut hasher);
+                }
+                Tab::SequencingResults(state) => {
+                    5u8.hash(&mut hasher);
+                    state.report.dataset_name.hash(&mut hasher);
+                }
+            }
+        }
+
+        hasher.finish()
+    }
+
+    fn refresh_tab_titles(&mut self) {
+        let signature = self.tab_titles_signature();
+
+        if self.tab_titles_revision == Some(signature) && self.tab_titles.len() == self.tabs.len() {
+            return;
+        }
+
+        self.tab_titles = self.tabs.iter().map(Tab::title).collect();
+        self.tab_titles_revision = Some(signature);
+    }
+
+    /// Arranca con una ventana amplia, pero deja margen alrededor para que
+    /// no parezca maximizada. Se ejecuta una sola vez, cuando el monitor ya
+    /// es conocido.
+    fn apply_initial_window_size(&mut self, ctx: &egui::Context) {
+        if self.initial_window_sized {
+            return;
+        }
+
+        let Some(monitor) = ctx.input(|input| input.viewport().monitor_size) else {
+            return;
+        };
+
+        if monitor.x <= 0.0 || monitor.y <= 0.0 {
+            return;
+        }
+
+        self.initial_window_sized = true;
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(startup_window_size(
+            monitor,
+        )));
+    }
+
+    /// Auto-colapsa el panel de proyecto en ventanas estrechas. La primera
+    /// transición es automática; cualquier ajuste manual del usuario manda
+    /// a partir de ese momento.
+    fn sync_project_panel(&mut self, available_width: f32) {
+        if self.project_panel_manual_override {
+            return;
+        }
+
+        self.project_panel_open = available_width >= 760.0;
     }
 
     /// Reconstruye la cache de documentos solo si cambió alguno.
@@ -197,11 +296,39 @@ impl eframe::App for GeneRs {
 
         self.active = self.active.min(self.tabs.len() - 1);
 
+        self.apply_initial_window_size(ui.ctx());
+
         self.refresh_sequence_doc_infos();
+        self.refresh_tab_titles();
+        self.sync_project_panel(ui.available_width());
 
-        let menu_state = self.menu_state();
+        let active_title = self
+            .tab_titles
+            .get(self.active)
+            .cloned()
+            .unwrap_or_else(|| "gene-rs".to_owned());
+        let window_title = if active_title == "Inicio" {
+            "gene-rs".to_owned()
+        } else {
+            format!("{active_title} — gene-rs")
+        };
 
-        let close_clicked = titlebar::show(ui, "gene-rs", &menu_state, &mut action);
+        if self.window_title != window_title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
+            self.window_title = window_title.clone();
+        }
+
+        // El estado solo toma prestados los títulos cacheados; el bloque
+        // termina el préstamo antes de mutar el resto de la aplicación.
+        let (close_clicked, shortcut_action) = {
+            let menu_state = self.menu_state();
+            let close_clicked = titlebar::show(ui, &window_title, &menu_state, &mut action);
+            let typing = ui.ctx().egui_wants_keyboard_input();
+            let shortcut_action = commands::shortcut_action(ui.ctx(), &menu_state, typing);
+
+            (close_clicked, shortcut_action)
+        };
 
         let os_close = ui.input(|input| input.viewport().close_requested());
 
@@ -218,39 +345,33 @@ impl eframe::App for GeneRs {
             }
         }
 
-        let (save, save_as, save_session, save_session_as) = ui.input(|input| {
-            let pressed = input.modifiers.command && input.key_pressed(egui::Key::S);
-
-            let session = input.modifiers.alt;
-
-            (
-                pressed && !input.modifiers.shift && !session,
-                pressed && input.modifiers.shift && !session,
-                pressed && session && !input.modifiers.shift,
-                pressed && session && input.modifiers.shift,
-            )
-        });
-
-        if save {
-            self.save_native_active(false);
-        } else if save_as {
-            self.save_native_active(true);
-        } else if save_session {
-            self.save_native_active(false);
-        } else if save_session_as {
-            self.save_native_active(true);
+        if matches!(action, HomeAction::None)
+            && let Some(shortcut_action) = shortcut_action
+        {
+            action = shortcut_action;
         }
 
         // Root panels, creados antes del contenido central.
         tabs::show(ui, self, &mut action);
         home::toolbar(ui, &mut action);
 
+        let requested_open = self.project_panel_open;
+        let mut panel_open = requested_open;
+
         egui::Panel::left("project_panel")
+            .resizable(true)
             .default_size(220.0)
+            .min_size(160.0)
+            .max_size(360.0)
             .frame(egui::Frame::side_top_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut panel_open, |ui| {
                 home::project_panel(ui, self, &mut action);
             });
+
+        if panel_open != requested_open {
+            self.project_panel_open = panel_open;
+            self.project_panel_manual_override = true;
+        }
 
         if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
             status_bar::show(
@@ -272,7 +393,7 @@ impl eframe::App for GeneRs {
                         let p = palette(ui);
                         ui.colored_label(p.danger, error);
 
-                        if ui.small_button("×").clicked() {
+                        if crate::ui::layout::icon_button(ui, "×", "Descartar error").clicked() {
                             dismiss_error = true;
                         }
                     });
@@ -282,7 +403,7 @@ impl eframe::App for GeneRs {
                     ui.horizontal_wrapped(|ui| {
                         ui.weak(notice);
 
-                        if ui.small_button("×").clicked() {
+                        if crate::ui::layout::icon_button(ui, "×", "Descartar aviso").clicked() {
                             dismiss_notice = true;
                         }
                     });
@@ -399,6 +520,21 @@ impl eframe::App for GeneRs {
                             self.active = self.active.saturating_sub(1);
                         }
                     }
+                } else {
+                    // Sequencing results tab
+                    let mut close_tab = false;
+                    if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
+                        sequencing_results_page::show(ui, state, &mut || {
+                            close_tab = true;
+                        });
+                    }
+
+                    if close_tab {
+                        self.tabs.remove(index);
+                        if index < self.active || self.active >= self.tabs.len() {
+                            self.active = self.active.saturating_sub(1);
+                        }
+                    }
                 }
             });
 
@@ -500,6 +636,10 @@ impl eframe::App for GeneRs {
                 self.alignment_dialog.open();
             }
 
+            HomeAction::OpenSequencingDialog => {
+                self.sequencing_dialog.open();
+            }
+
             HomeAction::CreateSequence(kind) => {
                 self.create_sequence(kind);
             }
@@ -518,14 +658,6 @@ impl eframe::App for GeneRs {
 
             HomeAction::Export => {
                 self.export_active(false);
-            }
-
-            HomeAction::Save => {
-                self.save_native_active(false);
-            }
-
-            HomeAction::SaveAs => {
-                self.save_native_active(true);
             }
 
             HomeAction::SaveAll => {
@@ -591,6 +723,14 @@ impl eframe::App for GeneRs {
                 self.save_native_active(true);
             }
 
+            HomeAction::Quit => {
+                if self.has_unsaved() {
+                    self.quit_pending = true;
+                } else {
+                    self.quit(&ctx);
+                }
+            }
+
             HomeAction::DuplicateDocument => {
                 self.duplicate_active_document();
             }
@@ -607,7 +747,7 @@ impl eframe::App for GeneRs {
                 self.save_versioned_session();
             }
 
-            HomeAction::OpenSelection | HomeAction::CreateFromSelection => {
+            HomeAction::OpenSelection => {
                 self.create_selection_document();
             }
 
@@ -627,6 +767,11 @@ impl eframe::App for GeneRs {
                         document.view.tab = DocTab::Map;
                     }
                 }
+            }
+
+            HomeAction::ToggleProjectPanel => {
+                self.project_panel_open = !self.project_panel_open;
+                self.project_panel_manual_override = true;
             }
 
             HomeAction::ToggleCommonFeaturesPanel => {
@@ -669,6 +814,7 @@ impl eframe::App for GeneRs {
 
         self.assembly_dialog(&ctx);
         self.alignment_dialog(&ctx);
+        self.sequencing_dialog(&ctx);
         self.background_job_ui(&ctx);
 
         window_frame.finish(ui);
