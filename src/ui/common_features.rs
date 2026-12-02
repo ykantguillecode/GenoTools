@@ -9,6 +9,7 @@ use crate::model::{SeqKind, Sequence};
 use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
+use crate::ui::window_frame::WindowFrame;
 
 #[derive(Clone, Debug)]
 pub(crate) enum ScanScope {
@@ -271,16 +272,15 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
     let height = overlay::dialog_height(ctx, 560.0);
     let list_height = (height - 220.0).clamp(60.0, 320.0);
 
-    egui::Window::new("Biblioteca de features")
-        .id(egui::Id::unique("common_features_library"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(width)
-        .default_height(height)
-        .max_width(width)
-        .max_height(height)
-        .show(ctx, |ui| {
+    WindowFrame::show_window(
+        ctx,
+        egui::Id::unique("common_features_library"),
+        "Biblioteca de features",
+        width,
+        Some(height),
+        true,
+        &mut open,
+        |ui| {
             let search_width = (ui.available_width() * 0.35).clamp(140.0, 280.0);
             let list_width = (ui.available_width() * 0.38).clamp(160.0, 300.0);
             ui.horizontal_wrapped(|ui| {
@@ -476,7 +476,8 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                         });
                 });
             });
-        });
+        },
+    );
 
     common.browser_selected = selected;
     common.browser_notice = notice;

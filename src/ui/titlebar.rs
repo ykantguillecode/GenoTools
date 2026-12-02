@@ -75,7 +75,7 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
-            close = traffic_lights(ui, rect, maximized);
+            close = traffic_lights(ui, rect, maximized, true);
 
             let menu_rect = Rect::from_min_max(
                 rect.left_top() + vec2(MENU_LEFT, 0.0),
@@ -153,7 +153,7 @@ fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) -> bool
     });
 
     ui.menu_button("Ayuda", |ui| {
-        ui.label(format!("gene-rs {}", env!("CARGO_PKG_VERSION")));
+        ui.label(format!("GenoTools {}", env!("CARGO_PKG_VERSION")));
     });
 
     quit
@@ -195,16 +195,17 @@ fn menu_entries(
     quit
 }
 
-fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
+fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool, show_maximize: bool) -> bool {
     let p = palette(ui);
     let mut close = false;
     let radius = 6.0;
     let gap = 20.0;
     let start = bar.left_center() + vec2(18.0, 0.0);
+    let count = if show_maximize { 3 } else { 2 };
 
     let group = Rect::from_min_max(
         start - vec2(radius + 4.0, HEIGHT / 2.0),
-        start + vec2(gap * 2.0 + radius + 4.0, HEIGHT / 2.0),
+        start + vec2(gap * (count - 1) as f32 + radius + 4.0, HEIGHT / 2.0),
     );
     let group_hovered = ui.rect_contains_pointer(group);
 
@@ -212,20 +213,17 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let labels = ["Cerrar", "Minimizar", "Maximizar"];
     let glyphs = ["×", "–", "+"];
 
-    for (i, (color, label, glyph)) in colors
-        .iter()
-        .zip(labels)
-        .zip(glyphs)
-        .map(|((c, l), g)| (c, l, g))
-        .enumerate()
-    {
+    for i in 0..count {
         let center = start + vec2(gap * i as f32, 0.0);
         let hit = Rect::from_center_size(center, vec2(16.0, 16.0));
         let resp = ui.interact(hit, ui.scope_id().with(("traffic", i)), Sense::click());
+        let color = colors[i];
+        let label = labels[i];
+        let glyph = glyphs[i];
         let fill = if resp.is_pointer_button_down_on() {
             color.gamma_multiply(0.7)
         } else {
-            *color
+            color
         };
         ui.painter().circle_filled(center, radius, fill);
         if resp.has_focus() {
@@ -246,19 +244,10 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             );
         }
 
-        if resp.clicked() {
-            let ctx = ui.ctx();
-            match i {
-                0 => close = true,
-                1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                _ => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
-            }
-        }
-
-        // Keyboard activation: Enter/Space
-        if resp.has_focus()
-            && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-                || ui.input(|i| i.key_pressed(egui::Key::Space)))
+        if resp.clicked()
+            || (resp.has_focus()
+                && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    || ui.input(|i| i.key_pressed(egui::Key::Space))))
         {
             let ctx = ui.ctx();
             match i {
@@ -268,6 +257,33 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             }
         }
     }
+    close
+}
+
+/// Barra de título para diálogos embebidos en la ventana principal.
+///
+/// No dibuja maximizar/restaurar: esos diálogos no son ventanas del sistema.
+/// Devuelve true cuando se pulsa el botón de cerrar.
+pub fn dialog_header(ui: &mut egui::Ui, title: &str) -> bool {
+    let p = palette(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    let close = traffic_lights(ui, rect, false, false);
+
+    let title_rect = Rect::from_min_max(
+        rect.left_top() + vec2(MENU_LEFT, 0.0),
+        rect.right_bottom() - vec2(MENU_LEFT, 0.0),
+    );
+
+    if title_rect.width() > 0.0 {
+        ui.painter().with_clip_rect(title_rect).text(
+            title_rect.center(),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::proportional(13.0),
+            p.fg_muted,
+        );
+    }
+
     close
 }
 
@@ -288,23 +304,16 @@ pub fn show_dialog(ui: &mut egui::Ui, title: &str) -> bool {
                 egui::WidgetInfo::labeled(
                     egui::Role::TitleBar,
                     true,
-                    "Barra de título del diálogo (doble clic para maximizar, arrastrar para mover)",
+                    "Barra de título del diálogo (arrastrar para mover)",
                 )
             });
-
-            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-
-            if bar.double_clicked() {
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-            }
 
             if bar.drag_started_by(PointerButton::Primary) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
-            // Mismo dibujo y comportamiento que en la ventana principal.
-            close = traffic_lights(ui, rect, maximized);
+            // Mismo dibujo que en la ventana principal, sin maximizar.
+            close = traffic_lights(ui, rect, false, false);
 
             // Reserva una zona simétrica para no invadir los controles.
             let title_rect = Rect::from_min_max(

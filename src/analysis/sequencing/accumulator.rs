@@ -4,15 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::analysis::alignment;
+use crate::analysis::iupac::reverse_complement;
 use crate::analysis::sequencing::histogram::{GcHistogram, LengthHistogram, QualityHistogram};
-use crate::analysis::sequencing::report::{ConsensusSequence, PairedConsensus};
+use crate::analysis::sequencing::report::{ConsensusSequence, PairedConsensus, SequencingReadView};
 use crate::analysis::sequencing::{
     CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, SequencingOptions,
     SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning,
 };
-use crate::formats::abi::{open_abi, read_base_calls, ChromatogramData};
+use crate::formats::abi::{open_abi, read_base_calls};
 use crate::formats::fastq::{FastqReader, FastqRecord, open_fastq};
-use crate::analysis::iupac::reverse_complement;
 
 /// Accumulates metrics across multiple FASTQ files.
 pub struct SequencingAccumulator {
@@ -44,6 +44,8 @@ pub struct SequencingAccumulator {
     gc_hist: GcHistogram,
     // Per-file summaries
     file_summaries: Vec<FileSummary>,
+    // Individual ABI reads with raw traces
+    read_views: Vec<SequencingReadView>,
     // Warnings
     warnings: Vec<SequencingWarning>,
     // Options
@@ -88,6 +90,7 @@ impl SequencingAccumulator {
             length_hist: LengthHistogram::new(10000),
             gc_hist: GcHistogram::new(),
             file_summaries: Vec::new(),
+            read_views: Vec::new(),
             warnings: Vec::new(),
             options,
             bytes_processed: 0,
@@ -195,7 +198,7 @@ impl SequencingAccumulator {
         let mut dataset =
             open_abi(path).map_err(|e| format!("No se pudo abrir {}: {}", path.display(), e))?;
 
-        let (sequence, qualities, _chromatogram) = read_base_calls(&mut *dataset, path)
+        let (sequence, qualities, chromatogram) = read_base_calls(&mut *dataset, path)
             .map_err(|e| format!("Error leyendo base calls: {e}"))?;
 
         if cancel.load(Ordering::Relaxed) {
@@ -215,6 +218,13 @@ impl SequencingAccumulator {
         };
 
         self.process_record(&record);
+
+        self.read_views.push(SequencingReadView {
+            name: record.id.clone(),
+            sequence: record.sequence.clone(),
+            quality: record.qualities.clone(),
+            chromatogram: (!chromatogram.base_positions.is_empty()).then_some(chromatogram),
+        });
 
         let file_reads = 1u64;
         let file_bases = record.sequence.len() as u64;
@@ -316,17 +326,6 @@ impl SequencingAccumulator {
                     b'N' => self.cycle_n[i] += 1,
                     _ => self.cycle_other[i] += 1,
                 }
-
-                // Update consensus base tracking
-                // Base index for potential future use (consensus tracking done via counts)
-                let _base_idx = match base {
-                    b'A' => 0,
-                    b'C' => 1,
-                    b'G' => 2,
-                    b'T' => 3,
-                    b'N' => 4,
-                    _ => 4, // Other -> N
-                };
             }
         }
 
@@ -545,15 +544,6 @@ impl SequencingAccumulator {
             cycles,
             quality_histogram: Histogram {
                 bins: self.quality_hist.bins.to_vec(),
-                min: Some(0.0),
-                max: Some(93.0),
-                sum: self
-                    .quality_hist
-                    .bins
-                    .iter()
-                    .enumerate()
-                    .map(|(q, &c)| q as f64 * c as f64)
-                    .sum(),
                 count: self.quality_hist.total,
             },
             length_histogram: Histogram {
@@ -564,26 +554,15 @@ impl SequencingAccumulator {
                     .copied()
                     .chain(self.length_hist.bins_10bp.iter().copied())
                     .collect(),
-                min: self.length_hist.min.map(|v| v as f64),
-                max: self.length_hist.max.map(|v| v as f64),
-                sum: self.length_hist.sum as f64,
                 count: self.length_hist.total,
             },
             gc_histogram: Histogram {
                 bins: self.gc_hist.bins.to_vec(),
-                min: Some(0.0),
-                max: Some(100.0),
-                sum: self
-                    .gc_hist
-                    .bins
-                    .iter()
-                    .enumerate()
-                    .map(|(pct, &c)| pct as f64 * c as f64)
-                    .sum(),
                 count: self.gc_hist.total,
             },
             warnings: self.warnings,
             consensus,
+            reads: self.read_views,
             paired_consensuses: Vec::new(),
         }
     }
@@ -679,13 +658,16 @@ pub fn analyze_paired_paths(
     progress: &mut dyn FnMut(SequencingProgress),
 ) -> Result<SequencingReport, String> {
     // First, run the standard analysis on all files
-    let all_paths: Vec<PathBuf> = pairs.iter().flat_map(|p| {
-        let mut v = vec![p.forward.clone()];
-        if let Some(rev) = &p.reverse {
-            v.push(rev.clone());
-        }
-        v
-    }).collect();
+    let all_paths: Vec<PathBuf> = pairs
+        .iter()
+        .flat_map(|p| {
+            let mut v = vec![p.forward.clone()];
+            if let Some(rev) = &p.reverse {
+                v.push(rev.clone());
+            }
+            v
+        })
+        .collect();
 
     let mut report = analyze_paths(&all_paths, options, cancel, progress)?;
 
@@ -693,17 +675,12 @@ pub fn analyze_paired_paths(
     let mut paired_consensuses = Vec::new();
 
     for pair in pairs {
-        if pair.is_paired {
-            if let Some(reverse_path) = &pair.reverse {
-                if let Ok(paired_consensus) = process_paired_files(
-                    &pair.forward,
-                    reverse_path,
-                    options,
-                    cancel,
-                ) {
-                    paired_consensuses.push(paired_consensus);
-                }
-            }
+        if pair.is_paired
+            && let Some(reverse_path) = &pair.reverse
+            && let Ok(paired_consensus) =
+                process_paired_files(&pair.forward, reverse_path, options, cancel)
+        {
+            paired_consensuses.push(paired_consensus);
         }
     }
 
@@ -720,31 +697,15 @@ fn process_paired_files(
 ) -> Result<PairedConsensus, String> {
     // Read forward file
     let mut forward_progress = |_p: SequencingProgress| {};
-    let mut forward_accumulator = SequencingAccumulator::new(options.clone(), &[forward_path.to_path_buf()]);
+    let mut forward_accumulator =
+        SequencingAccumulator::new(options.clone(), &[forward_path.to_path_buf()]);
     forward_accumulator.process_file(forward_path, cancel, &mut forward_progress)?;
 
     // Read reverse file
     let mut reverse_progress = |_p: SequencingProgress| {};
-    let mut reverse_accumulator = SequencingAccumulator::new(options.clone(), &[reverse_path.to_path_buf()]);
+    let mut reverse_accumulator =
+        SequencingAccumulator::new(options.clone(), &[reverse_path.to_path_buf()]);
     reverse_accumulator.process_file(reverse_path, cancel, &mut reverse_progress)?;
-
-    // For ABI files, we can get chromatogram data
-    let (forward_chrom, reverse_chrom) = match (
-        forward_path.extension().and_then(|e| e.to_str()),
-        reverse_path.extension().and_then(|e| e.to_str()),
-    ) {
-        (Some(ext_fwd), Some(ext_rev)) if matches!(ext_fwd.to_lowercase().as_str(), "ab1" | "abi") && matches!(ext_rev.to_lowercase().as_str(), "ab1" | "abi") => {
-            // Read ABI chromatograms
-            let mut fwd_dataset = open_abi(forward_path).map_err(|e| format!("No se pudo abrir {}: {}", forward_path.display(), e))?;
-            let (fwd_seq, fwd_qual, fwd_chrom) = read_base_calls(&mut *fwd_dataset, forward_path).map_err(|e| e.to_string())?;
-
-            let mut rev_dataset = open_abi(reverse_path).map_err(|e| format!("No se pudo abrir {}: {}", reverse_path.display(), e))?;
-            let (rev_seq, rev_qual, rev_chrom) = read_base_calls(&mut *rev_dataset, reverse_path).map_err(|e| e.to_string())?;
-
-            (Some(fwd_chrom), Some(rev_chrom))
-        }
-        _ => (None, None),
-    };
 
     // Get consensus sequences from accumulators
     let forward_report = forward_accumulator.finalize();
@@ -767,7 +728,8 @@ fn process_paired_files(
         &reverse_complement_seq,
         &config,
         cancel,
-    ).ok_or("Alignment cancelled")?;
+    )
+    .ok_or("Alignment cancelled")?;
 
     // Build consensus from alignment
     let (consensus_seq, consensus_qual, consensus_conf, consensus_cov) = build_paired_consensus(
@@ -780,25 +742,11 @@ fn process_paired_files(
         &alignment,
     );
 
-    // Merge chromatograms if available
-    let merged_chromatogram = if let (Some(fwd_chrom), Some(rev_chrom)) = (&forward_chrom, &reverse_chrom) {
-        Some(merge_chromatograms(fwd_chrom, rev_chrom, &alignment))
-    } else {
-        None
-    };
-
-    // Extract alignment pairs from aligned strings
-    let alignment_pairs = extract_alignment_pairs(&alignment);
-
     Ok(crate::analysis::sequencing::report::PairedConsensus {
         sequence: consensus_seq,
         quality: consensus_qual,
         confidence: consensus_conf,
         coverage: consensus_cov,
-        chromatogram: merged_chromatogram,
-        forward_chromatogram: forward_chrom,
-        reverse_chromatogram: reverse_chrom,
-        alignment: alignment_pairs,
     })
 }
 
@@ -827,17 +775,32 @@ fn build_paired_consensus(
     for i in 0..q_aligned.len().min(t_aligned.len()).min(midline.len()) {
         let q_char = q_aligned[i] as char;
         let t_char = t_aligned[i] as char;
-        let mid_char = midline[i] as char;
 
         if q_char != '-' && t_char != '-' {
             // Match or mismatch - both have bases
             let fwd_base = q_char;
             let rev_base = t_char;
 
-            let fwd_q = if fwd_pos < fwd_qual.len() { fwd_qual[fwd_pos] } else { 0.0 };
-            let rev_q = if rev_pos < rev_qual.len() { rev_qual[rev_pos] } else { 0.0 };
-            let fwd_c = if fwd_pos < fwd_conf.len() { fwd_conf[fwd_pos] } else { 0.0 };
-            let rev_c = if rev_pos < rev_conf.len() { rev_conf[rev_pos] } else { 0.0 };
+            let fwd_q = if fwd_pos < fwd_qual.len() {
+                fwd_qual[fwd_pos]
+            } else {
+                0.0
+            };
+            let rev_q = if rev_pos < rev_qual.len() {
+                rev_qual[rev_pos]
+            } else {
+                0.0
+            };
+            let fwd_c = if fwd_pos < fwd_conf.len() {
+                fwd_conf[fwd_pos]
+            } else {
+                0.0
+            };
+            let rev_c = if rev_pos < rev_conf.len() {
+                rev_conf[rev_pos]
+            } else {
+                0.0
+            };
 
             // Pick base with higher quality
             let (base, qual, conf) = if fwd_q >= rev_q {
@@ -856,8 +819,16 @@ fn build_paired_consensus(
         } else if q_char != '-' {
             // Insertion in forward (gap in reverse)
             let base = q_char;
-            let qual = if fwd_pos < fwd_qual.len() { fwd_qual[fwd_pos] } else { 0.0 };
-            let conf = if fwd_pos < fwd_conf.len() { fwd_conf[fwd_pos] } else { 0.0 };
+            let qual = if fwd_pos < fwd_qual.len() {
+                fwd_qual[fwd_pos]
+            } else {
+                0.0
+            };
+            let conf = if fwd_pos < fwd_conf.len() {
+                fwd_conf[fwd_pos]
+            } else {
+                0.0
+            };
             consensus_seq.push(base);
             consensus_qual.push(qual);
             consensus_conf.push(conf * 0.5); // Lower confidence for single-read
@@ -866,8 +837,16 @@ fn build_paired_consensus(
         } else if t_char != '-' {
             // Deletion in forward (gap in forward, base in reverse)
             let base = t_char;
-            let qual = if rev_pos < rev_qual.len() { rev_qual[rev_pos] } else { 0.0 };
-            let conf = if rev_pos < rev_conf.len() { rev_conf[rev_pos] } else { 0.0 };
+            let qual = if rev_pos < rev_qual.len() {
+                rev_qual[rev_pos]
+            } else {
+                0.0
+            };
+            let conf = if rev_pos < rev_conf.len() {
+                rev_conf[rev_pos]
+            } else {
+                0.0
+            };
             consensus_seq.push(base);
             consensus_qual.push(qual);
             consensus_conf.push(conf * 0.5); // Lower confidence for single-read
@@ -879,8 +858,16 @@ fn build_paired_consensus(
     // Add remaining forward bases
     while fwd_pos < fwd_seq.len() {
         let base = fwd_seq.as_bytes()[fwd_pos] as char;
-        let qual = if fwd_pos < fwd_qual.len() { fwd_qual[fwd_pos] } else { 0.0 };
-        let conf = if fwd_pos < fwd_conf.len() { fwd_conf[fwd_pos] } else { 0.0 };
+        let qual = if fwd_pos < fwd_qual.len() {
+            fwd_qual[fwd_pos]
+        } else {
+            0.0
+        };
+        let conf = if fwd_pos < fwd_conf.len() {
+            fwd_conf[fwd_pos]
+        } else {
+            0.0
+        };
         consensus_seq.push(base);
         consensus_qual.push(qual);
         consensus_conf.push(conf * 0.5);
@@ -891,8 +878,16 @@ fn build_paired_consensus(
     // Add remaining reverse bases
     while rev_pos < rev_seq.len() {
         let base = rev_seq.as_bytes()[rev_pos] as char;
-        let qual = if rev_pos < rev_qual.len() { rev_qual[rev_pos] } else { 0.0 };
-        let conf = if rev_pos < rev_conf.len() { rev_conf[rev_pos] } else { 0.0 };
+        let qual = if rev_pos < rev_qual.len() {
+            rev_qual[rev_pos]
+        } else {
+            0.0
+        };
+        let conf = if rev_pos < rev_conf.len() {
+            rev_conf[rev_pos]
+        } else {
+            0.0
+        };
         consensus_seq.push(base);
         consensus_qual.push(qual);
         consensus_conf.push(conf * 0.5);
@@ -903,90 +898,71 @@ fn build_paired_consensus(
     (consensus_seq, consensus_qual, consensus_conf, consensus_cov)
 }
 
-/// Extract alignment pairs (forward_pos, reverse_pos) from alignment strings.
-fn extract_alignment_pairs(alignment: &alignment::Alignment) -> Vec<(usize, usize)> {
-    let q_aligned = alignment.query_aligned.as_bytes();
-    let t_aligned = alignment.target_aligned.as_bytes();
-
-    let mut fwd_pos = alignment.query_start;
-    let mut rev_pos = alignment.target_start;
-    let mut pairs = Vec::new();
-
-    for i in 0..q_aligned.len().min(t_aligned.len()) {
-        let q_char = q_aligned[i] as char;
-        let t_char = t_aligned[i] as char;
-
-        if q_char != '-' && t_char != '-' {
-            pairs.push((fwd_pos, rev_pos));
-            fwd_pos += 1;
-            rev_pos += 1;
-        } else if q_char != '-' {
-            fwd_pos += 1;
-        } else if t_char != '-' {
-            rev_pos += 1;
-        }
-    }
-
-    pairs
-}
-
-/// Merge forward and reverse chromatograms based on alignment.
-fn merge_chromatograms(
-    fwd_chrom: &ChromatogramData,
-    rev_chrom: &ChromatogramData,
-    _alignment: &alignment::Alignment,
-) -> ChromatogramData {
-    // This is a simplified merge - in reality you'd map traces through the alignment
-    // For now, just return the forward chromatogram as the primary
-    fwd_chrom.clone()
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::analysis::sequencing::quality;
-    use std::path::PathBuf;
-    use std::sync::atomic::AtomicBool;
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
 
-    #[test]
-    fn test_quality_functions() {
-        let qualities = vec![40, 40, 40, 40, 40, 40, 40, 40]; // 'I'=40, 'J'=41
-        assert!((quality::q_fraction(&qualities, 20) - 1.0).abs() < 1e-10);
-        assert!((quality::q_fraction(&qualities, 30) - 1.0).abs() < 1e-10);
+    const FASTQ: &str = concat!(
+        "@read1\n",
+        "ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n",
+        "+\n",
+        "IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n",
+        "@read2\n",
+        "ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n",
+        "+\n",
+        "IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n",
+    );
+
+    fn temporary_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "genotools-sequencing-{}-{name}",
+            std::process::id()
+        ))
     }
 
-    #[test]
-    fn test_analyze_paths() {
-        let paths = vec![PathBuf::from("/tmp/test.fastq")];
-        let options = crate::analysis::sequencing::SequencingOptions::default();
+    fn analyze_one(path: &Path) -> Result<SequencingReport, Box<dyn std::error::Error>> {
+        let paths = vec![path.to_path_buf()];
+        let options = SequencingOptions::default();
         let cancel = AtomicBool::new(false);
-        let mut progress = |_p: crate::analysis::sequencing::SequencingProgress| {};
+        let mut progress = |_progress: SequencingProgress| {};
 
-        let report = super::analyze_paths(&paths, &options, &cancel, &mut progress).unwrap();
+        analyze_paths(&paths, &options, &cancel, &mut progress)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
+    }
 
+    fn assert_two_60_base_reads(report: &SequencingReport) {
         assert_eq!(report.totals.reads, 2);
         assert_eq!(report.totals.bases, 120);
         assert_eq!(report.files.len(), 1);
         assert!(!report.cycles.is_empty());
-        eprintln!(
-            "Report: reads={}, bases={}, cycles={}, mean_q={:.1}, gc={:.1}%",
-            report.totals.reads,
-            report.totals.bases,
-            report.cycles.len(),
-            report.totals.mean_q,
-            report.totals.gc_fraction * 100.0
-        );
     }
 
     #[test]
-    fn test_analyze_paths_gzipped() {
-        let paths = vec![PathBuf::from("/tmp/test.fastq.gz")];
-        let options = crate::analysis::sequencing::SequencingOptions::default();
-        let cancel = AtomicBool::new(false);
-        let mut progress = |_p: crate::analysis::sequencing::SequencingProgress| {};
+    fn analyzes_fastq_file() -> Result<(), Box<dyn std::error::Error>> {
+        let path = temporary_path("reads.fastq");
+        std::fs::write(&path, FASTQ)?;
 
-        let report = super::analyze_paths(&paths, &options, &cancel, &mut progress).unwrap();
+        let result = analyze_one(&path);
+        let _ = std::fs::remove_file(&path);
 
-        assert_eq!(report.totals.reads, 2);
-        assert_eq!(report.totals.bases, 120);
+        assert_two_60_base_reads(&result?);
+        Ok(())
+    }
+
+    #[test]
+    fn analyzes_gzipped_fastq_file() -> Result<(), Box<dyn std::error::Error>> {
+        let path = temporary_path("reads.fastq.gz");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(FASTQ.as_bytes())?;
+        std::fs::write(&path, encoder.finish()?)?;
+
+        let result = analyze_one(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert_two_60_base_reads(&result?);
+        Ok(())
     }
 }

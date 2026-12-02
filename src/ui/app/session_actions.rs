@@ -4,8 +4,10 @@ use crate::analysis::sequencing::PairedConsensus;
 use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::sequence_editor::SequenceEditorState;
+use crate::ui::sequencing_results_page::OpenSequenceRequest;
+use crate::ui::window_frame::WindowFrame;
 
-impl GeneRs {
+impl GenoTools {
     pub(super) fn open_sequence(&mut self, path: PathBuf) {
         match formats::read_imported_path(&path) {
             Ok(imported) => {
@@ -65,30 +67,29 @@ impl GeneRs {
     }
 
     /// Open a sequence editor tab from a paired consensus result.
+    ///
+    /// The consensus has no chromatogram of its own, so the editor is opened
+    /// without a trace instead of pairing it with the forward read's trace.
     pub(super) fn open_sequence_editor(&mut self, paired: PairedConsensus) {
-        // Extract chromatogram data from the paired consensus
-        let forward_chromatogram = paired.forward_chromatogram.clone().unwrap_or_default();
-        let reverse_chromatogram = paired.reverse_chromatogram.clone().unwrap_or_default();
-
-        // We need the forward sequence and quality scores.
-        // The forward chromatogram's base_positions correspond to the forward sequence.
-        // For now, use the consensus sequence as the primary sequence.
-        let name = format!("{} (consenso)", paired.sequence.chars().take(20).collect::<String>());
-
-        let state = SequenceEditorState::from_paired_consensus(
-            forward_chromatogram,
-            paired.sequence.clone(),  // forward sequence (using consensus as approximation)
-            vec![30; paired.sequence.len()],  // placeholder quality
-            reverse_chromatogram,
-            String::new(),  // reverse sequence
-            vec![],         // reverse quality
-            paired.sequence.clone(),
-            paired.quality,
-            paired.confidence,
-            name,
+        let name = format!(
+            "{} (consenso)",
+            paired.sequence.chars().take(20).collect::<String>()
         );
 
+        let state = SequenceEditorState::from_sequence(paired.sequence, name);
+
         self.tabs.push(Tab::SequenceEditor(Box::new(state)));
+        self.active = self.tabs.len() - 1;
+    }
+
+    /// Open a sequence produced by the sequencing results page in the normal
+    /// sequence viewer, preserving the requested range name.
+    pub(super) fn open_sequence_in_viewer(&mut self, request: OpenSequenceRequest) {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.name = self.available_document_name(&request.name);
+        sequence.residues = request.sequence;
+
+        self.tabs.push(Tab::sequence(Document::new(sequence)));
         self.active = self.tabs.len() - 1;
     }
 
@@ -173,7 +174,7 @@ impl GeneRs {
             return;
         }
 
-        let Some(path) = recovery_path() else {
+        let Some(path) = self.autosave_path() else {
             return;
         };
 
@@ -220,41 +221,44 @@ impl GeneRs {
             return;
         };
 
-        let mut choice = None;
+        let response = WindowFrame::show_modal(
+            ctx,
+            egui::Id::NULL.with("recovery_modal"),
+            "Recuperación disponible",
+            overlay::dialog_width(ctx, 440.0),
+            |ui| {
+                let mut choice = None;
 
-        let modal = egui::Modal::new(egui::Id::NULL.with("recovery_modal")).show(ctx, |ui| {
-            ui.set_width(overlay::dialog_width(ctx, 440.0));
-
-            ui.heading("Recuperación disponible");
-
-            ui.add_space(spacing::SP_XS);
-
-            ui.label(
-                "Se ha encontrado una copia de recuperación \
+                ui.label(
+                    "Se ha encontrado una copia de recuperación \
              con cambios recientes.",
-            );
+                );
 
-            ui.add_space(spacing::SP_MD);
+                ui.add_space(spacing::SP_MD);
 
-            let (recover, discard, secondary) = layout::dialog_action_bar(
-                ui,
-                "Recuperar copia",
-                Some("Descartar copia"),
-                &["Decidir más tarde"],
-            );
+                let (recover, discard, secondary) = layout::dialog_action_bar(
+                    ui,
+                    "Recuperar copia",
+                    Some("Descartar copia"),
+                    &["Decidir más tarde"],
+                );
 
-            if recover {
-                choice = Some(Choice::Recover);
-            }
-            if discard {
-                choice = Some(Choice::Discard);
-            }
-            if secondary.first().copied().unwrap_or(false) {
-                choice = Some(Choice::Cancel);
-            }
-        });
+                if recover {
+                    choice = Some(Choice::Recover);
+                }
+                if discard {
+                    choice = Some(Choice::Discard);
+                }
+                if secondary.first().copied().unwrap_or(false) {
+                    choice = Some(Choice::Cancel);
+                }
 
-        if choice.is_none() && modal.should_close() {
+                choice
+            },
+        );
+
+        let mut choice = response.inner;
+        if choice.is_none() && response.close_requested {
             choice = Some(Choice::Cancel);
         }
 
@@ -421,7 +425,7 @@ impl GeneRs {
     pub(super) fn session_dialog(&self, document: Option<&Document>) -> Option<PathBuf> {
         let mut dialog = rfd::FileDialog::new()
             .set_title("Guardar sesión")
-            .add_filter("gene-rs session", &["grsx"]);
+            .add_filter("GenoTools session", &["grsx"]);
 
         let default_name = document
             .map(|document| format!("{}.grsx", document.data.sequence.name,))
@@ -443,7 +447,9 @@ impl GeneRs {
             dialog = dialog.set_directory(directory);
         }
 
-        dialog.add_filter("gene-rs session", &["grsx"]).save_file()
+        dialog
+            .add_filter("GenoTools session", &["grsx"])
+            .save_file()
     }
 
     pub(super) fn save_session_active(

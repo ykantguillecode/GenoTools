@@ -1,9 +1,10 @@
 use super::*;
+use crate::ui::sequencing_results_page::OpenSequenceRequest;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn assembly_product_name_is_preserved_until_a_collision() {
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
 
     app.tabs.clear();
 
@@ -32,9 +33,28 @@ fn assembly_product_name_is_preserved_until_a_collision() {
 }
 
 #[test]
+fn sequencing_sequence_opens_in_the_normal_viewer() {
+    let mut app = GenoTools::for_tests();
+    app.tabs.clear();
+
+    app.open_sequence_in_viewer(OpenSequenceRequest {
+        name: "consenso".to_owned(),
+        sequence: "ACGTACGT".to_owned(),
+    });
+
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("the sequencing sequence must open as a normal document");
+    };
+
+    assert_eq!(document.data.sequence.name, "consenso");
+    assert_eq!(document.data.sequence.residues, "ACGTACGT");
+    assert!(matches!(app.tabs.get(app.active), Some(Tab::Sequence(_))));
+}
+
+#[test]
 fn versioned_path_skips_existing_destinations() {
     let directory = std::env::temp_dir().join(format!(
-        "gene-rs-version-{}",
+        "genotools-version-{}",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|value| value.as_nanos())
@@ -54,7 +74,7 @@ fn versioned_path_skips_existing_destinations() {
 
 fn temp_dir(label: &str) -> PathBuf {
     let directory = std::env::temp_dir().join(format!(
-        "gene-rs-{label}-{}-{}",
+        "genotools-{label}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -77,7 +97,7 @@ fn native_session_save_writes_grsx_and_clears_dirty_state() {
     let directory = temp_dir("native-save");
     let path = directory.join("working.grsx");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -102,7 +122,7 @@ fn opening_a_session_does_not_discard_dirty_documents() {
     let directory = temp_dir("open-session");
     let path = directory.join("incoming.grsx");
 
-    let mut source = GeneRs::default();
+    let mut source = GenoTools::default();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -110,7 +130,7 @@ fn opening_a_session_does_not_discard_dirty_documents() {
         .write_session(path.clone())
         .expect("incoming session fixture");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -144,7 +164,7 @@ fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
     let working = directory.join("working.grsx");
     let incoming = directory.join("incoming.grsx");
 
-    let mut source = GeneRs::default();
+    let mut source = GenoTools::default();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -152,7 +172,7 @@ fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
         .write_session(incoming.clone())
         .expect("incoming session fixture");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     let mut document = test_document("Working");
     document.storage.save_path = Some(working.clone());
@@ -178,7 +198,7 @@ fn opening_session_discard_choice_loads_incoming_without_saving() {
     let working = directory.join("working.grsx");
     let incoming = directory.join("incoming.grsx");
 
-    let mut source = GeneRs::default();
+    let mut source = GenoTools::default();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -186,7 +206,7 @@ fn opening_session_discard_choice_loads_incoming_without_saving() {
         .write_session(incoming.clone())
         .expect("incoming session fixture");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     let mut document = test_document("Working");
     document.storage.save_path = Some(working.clone());
@@ -210,7 +230,7 @@ fn opening_session_cancel_choice_keeps_working_document() {
     let directory = temp_dir("open-session-cancel");
     let incoming = directory.join("incoming.grsx");
 
-    let mut source = GeneRs::default();
+    let mut source = GenoTools::default();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -218,7 +238,7 @@ fn opening_session_cancel_choice_keeps_working_document() {
         .write_session(incoming.clone())
         .expect("incoming session fixture");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -243,7 +263,7 @@ fn save_all_writes_every_dirty_document_to_the_session() {
     let directory = temp_dir("save-all");
     let path = directory.join("session.grsx");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
 
     let mut first = test_document("First");
@@ -273,7 +293,7 @@ fn save_all_writes_every_dirty_document_to_the_session() {
 
 #[test]
 fn autosave_failure_is_reported_without_setting_an_error() {
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -311,7 +331,7 @@ fn autosave_failure_is_reported_without_setting_an_error() {
 
 #[test]
 fn autosave_build_keeps_progress_while_documents_are_edited() {
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
 
     let mut first = test_document("First");
@@ -359,7 +379,7 @@ fn autosave_build_keeps_progress_while_documents_are_edited() {
 
 #[test]
 fn sequence_info_cache_stays_put_until_a_document_changes() {
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
 
     let mut document = test_document("Cached");
@@ -391,7 +411,7 @@ fn native_save_uses_existing_grsx_path_without_exporting() {
     let directory = temp_dir("native-existing-path");
     let path = directory.join("working.grsx");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     let mut document = test_document("Working");
     document.storage.save_path = Some(path.clone());
@@ -416,7 +436,7 @@ fn failed_session_save_keeps_documents_dirty_and_leaves_no_partial_file() {
     let path = directory.join("existing.grsx");
     std::fs::create_dir(&path).expect("destination directory");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -447,7 +467,7 @@ fn export_writes_sequence_without_clearing_dirty_state() {
     let directory = temp_dir("export-not-save");
     let path = directory.join("working.fa");
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -471,7 +491,7 @@ fn imported_sequence_opens_as_a_document() {
     let path = directory.join("incoming.fa");
     std::fs::write(&path, ">Imported\nACGT\n").unwrap();
 
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.open_sequence(path);
 
@@ -485,7 +505,7 @@ fn imported_sequence_opens_as_a_document() {
 
 #[test]
 fn sequence_info_cache_keeps_unchanged_documents_untouched() {
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
 
     let mut first = test_document("First");
@@ -513,8 +533,8 @@ fn sequence_info_cache_keeps_unchanged_documents_untouched() {
     assert_eq!(app.sequence_doc_infos[1].2.as_ptr(), untouched);
 }
 
-fn cached_feature_alignment_fixture() -> (GeneRs, Feature, u64) {
-    let mut app = GeneRs::default();
+fn cached_feature_alignment_fixture() -> (GenoTools, Feature, u64) {
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Cached")));
     app.active = 0;
@@ -599,7 +619,7 @@ fn feature_alignment_cache_invalidates_after_document_edit() {
 
 #[test]
 fn feature_alignment_cache_key_tracks_document_revisions() {
-    let mut app = GeneRs::default();
+    let mut app = GenoTools::default();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("First")));
     app.tabs.push(Tab::sequence(test_document("Second")));
@@ -667,7 +687,7 @@ fn missing_project_folder_is_reported() {
 #[ignore = "benchmark manual"]
 fn benchmark_sequence_info_cache_1mb_and_10mb() {
     for size in [1_000_000_usize, 10_000_000] {
-        let mut app = GeneRs::default();
+        let mut app = GenoTools::default();
         app.tabs.clear();
 
         let mut sequence = Sequence::new_empty(SeqKind::Dna);

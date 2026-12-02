@@ -1,10 +1,11 @@
-use crate::app::GeneRs;
+use crate::app::GenoTools;
 use crate::icons;
 use crate::model::SeqKind;
 use crate::seqview::DocTab;
 use crate::ui::components::help_text;
 use crate::ui::layout::{
-    activated, centered_column, collapsing_header, empty_state, icon_button, primary_action, section_header, toolbar_button,
+    activated, centered_column, collapsing_header, empty_state, icon_button, primary_action,
+    section_header, toolbar_button,
 };
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, RichText};
@@ -58,7 +59,7 @@ pub fn file_name(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
-pub fn project_panel(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
+pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     let Some(folder) = &app.project_folder else {
         let p = palette(ui);
         centered_column(ui, 320.0, |ui| {
@@ -81,7 +82,7 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
     folder_view(ui, app, folder, action);
 }
 
-fn folder_view(ui: &mut egui::Ui, app: &GeneRs, folder: &Path, action: &mut HomeAction) {
+fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut HomeAction) {
     // Texto del buscador, guardado en la memoria temporal de egui
     let search_id = ui.make_persistent_id("project_search");
     let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
@@ -203,7 +204,7 @@ pub fn toolbar(ui: &mut egui::Ui, action: &mut HomeAction) {
         });
 }
 
-fn project_dashboard(ui: &mut egui::Ui, app: &GeneRs, folder: &Path, action: &mut HomeAction) {
+fn project_dashboard(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut HomeAction) {
     let p = palette(ui);
 
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -304,7 +305,7 @@ fn project_dashboard(ui: &mut egui::Ui, app: &GeneRs, folder: &Path, action: &mu
     });
 }
 
-pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
+pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     if let Some(folder) = &app.project_folder {
         project_dashboard(ui, app, folder, action);
         return;
@@ -314,7 +315,7 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
         centered_column(ui, 600.0, |ui| {
             ui.add_space(spacing::SP_2XL);
             ui.label(
-                RichText::new("gene-rs")
+                RichText::new("GenoTools")
                     .size(40.0)
                     .family(crate::ui::fonts::bold()),
             );
@@ -421,11 +422,17 @@ pub fn content(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
 
             ui.add_space(spacing::SP_XL);
             collapsing_header(ui, "Novedades", "home_changelog_open", false, |ui| {
-                ui.label("Primera versión de gene-rs.");
+                ui.label("Primera versión de GenoTools.");
             });
-            collapsing_header(ui, "Primeros pasos con gene-rs", "home_getting_started_open", true, |ui| {
-                ui.label("Abre una carpeta de proyecto o crea una secuencia nueva.");
-            });
+            collapsing_header(
+                ui,
+                "Primeros pasos con GenoTools",
+                "home_getting_started_open",
+                true,
+                |ui| {
+                    ui.label("Abre una carpeta de proyecto o crea una secuencia nueva.");
+                },
+            );
         });
     });
 }

@@ -17,6 +17,7 @@ use crate::ui::doc_tabs::DocTab;
 use crate::ui::feature_editor::{EditorOutcome, FeatureEdit, FeatureEditor};
 use crate::ui::overlay;
 use crate::ui::seqview::{SeqViewState, complement, protein_kda, translation_of};
+use crate::ui::window_frame::WindowFrame;
 
 const COPY_WITH_ENDS: bool = false;
 
@@ -820,17 +821,16 @@ fn properties(
     let width = overlay::dialog_width(ctx, 400.0);
     let body_height = overlay::window_body_height(ctx, 560.0).min(480.0);
 
-    egui::Window::new(format!("Propiedades · {}", feature.name,))
-        .id(egui::Id::unique("feature_props"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(width)
-        .max_width(width)
-        .max_height(overlay::dialog_height(ctx, 560.0))
-        .pivot(Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
+    let title = format!("Propiedades · {}", feature.name);
+    WindowFrame::show_window(
+        ctx,
+        egui::Id::unique("feature_props"),
+        &title,
+        width,
+        Some(overlay::dialog_height(ctx, 560.0)),
+        true,
+        &mut open,
+        |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("feature_props_scroll")
                 .max_height(body_height)
@@ -974,7 +974,8 @@ fn properties(
 
                     view.feature_ui.props_tab = tab;
                 });
-        });
+        },
+    );
 
     if !open {
         view.feature_ui.props = None;
@@ -1287,7 +1288,7 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
 
                 state.blast_history.push(BlastSummary {
                     name: job.label.clone(),
-                    program: job.kind.label(),
+                    program: job.kind.program(),
                     rid: submission.rid.clone(),
                     query_len: job.query_len,
                     submitted: Instant::now(),

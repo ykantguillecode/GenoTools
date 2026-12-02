@@ -23,9 +23,9 @@ use crate::ui::job::{
 };
 use crate::ui::msa_results_page;
 use crate::ui::msa_results_page::MsaResultsState;
+use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
-use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::status_bar;
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
@@ -138,7 +138,7 @@ impl Tab {
     }
 }
 
-pub struct GeneRs {
+pub struct GenoTools {
     pub project_folder: Option<PathBuf>,
     pub recent_files: Vec<PathBuf>,
     pub recent_projects: Vec<PathBuf>,
@@ -196,6 +196,11 @@ pub struct GeneRs {
 
     pub quit_pending: bool,
     pub allow_close: bool,
+
+    /// Ruta de recuperación alternativa para tests de interfaz, de modo
+    /// que el autoguardado no escriba en la configuración del usuario.
+    #[cfg(test)]
+    tests_autosave_path: Option<PathBuf>,
 
     /// Copia de recuperación disponible al arrancar.
     pub recovery_available: Option<PathBuf>,
@@ -269,7 +274,7 @@ const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(120);
 const AUTOSAVE_BACKOFF_INITIAL: Duration = Duration::from_secs(30);
 const AUTOSAVE_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
-impl GeneRs {
+impl GenoTools {
     /// Estado inicial sin tocar disco ni configuración del usuario.
     fn blank() -> Self {
         Self {
@@ -309,6 +314,9 @@ impl GeneRs {
             quit_pending: false,
             allow_close: false,
 
+            #[cfg(test)]
+            tests_autosave_path: None,
+
             recovery_available: None,
             pending_export: None,
 
@@ -333,7 +341,19 @@ impl GeneRs {
         let mut app = Self::blank();
         // Kittest fija el tamaño del harness; no debe recibir un resize.
         app.initial_window_sized = true;
+        app.tests_autosave_path = Some(test_autosave_path());
         app
+    }
+
+    /// Ruta usada por el autoguardado, separada en tests para no tocar
+    /// la recuperación real del usuario.
+    fn autosave_path(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(path) = &self.tests_autosave_path {
+            return Some(path.clone());
+        }
+
+        recovery_path()
     }
 
     fn sequence_file_dialog() -> Option<PathBuf> {
@@ -348,7 +368,20 @@ impl GeneRs {
     }
 }
 
-impl Default for GeneRs {
+#[cfg(test)]
+fn test_autosave_path() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    std::env::temp_dir().join(format!(
+        "genotools-test-recovery-{}-{}.grsx",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+    ))
+}
+
+impl Default for GenoTools {
     fn default() -> Self {
         Self {
             recent_files: load_list("recent_files.txt"),

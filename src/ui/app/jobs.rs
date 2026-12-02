@@ -4,8 +4,9 @@ use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::sequencing_dialog;
 use crate::ui::sequencing_results_page::SequencingResultsState;
+use crate::ui::window_frame::WindowFrame;
 
-impl GeneRs {
+impl GenoTools {
     pub(super) fn request_close(&mut self, index: usize) {
         let dirty = matches!(
             self.tabs.get(index),
@@ -34,47 +35,50 @@ impl GeneRs {
             }
         };
 
-        let mut choice = None;
+        let response = WindowFrame::show_modal(
+            ctx,
+            egui::Id::NULL.with("unsaved_modal"),
+            "Cambios pendientes",
+            overlay::dialog_width(ctx, 430.0),
+            |ui| {
+                let mut choice = None;
 
-        let modal = egui::Modal::new(egui::Id::NULL.with("unsaved_modal")).show(ctx, |ui| {
-            ui.set_width(overlay::dialog_width(ctx, 430.0));
+                ui.label(format!("«{name}» contiene cambios sin guardar.",));
 
-            ui.heading("Cambios pendientes");
-
-            ui.add_space(spacing::SP_XS);
-
-            ui.label(format!("«{name}» contiene cambios sin guardar.",));
-
-            ui.weak(
-                "Guardar conserva la secuencia, las anotaciones, los primers \
+                ui.weak(
+                    "Guardar conserva la secuencia, las anotaciones, los primers \
                  y las condiciones de PCR en un archivo .grsx. Exportar a \
                  FASTA o GenBank no conserva todos esos datos.",
-            );
+                );
 
-            ui.add_space(spacing::SP_MD);
+                ui.add_space(spacing::SP_MD);
 
-            let (save, discard, secondary) = layout::dialog_action_bar(
-                ui,
-                "Guardar",
-                Some("Descartar y cerrar"),
-                &["Exportar secuencia…", "Cancelar"],
-            );
+                let (save, discard, secondary) = layout::dialog_action_bar(
+                    ui,
+                    "Guardar",
+                    Some("Descartar y cerrar"),
+                    &["Exportar secuencia…", "Cancelar"],
+                );
 
-            if save {
-                choice = Some(Choice::SaveSession);
-            }
-            if discard {
-                choice = Some(Choice::Discard);
-            }
-            if secondary.first().copied().unwrap_or(false) {
-                choice = Some(Choice::Export);
-            }
-            if secondary.get(1).copied().unwrap_or(false) {
-                choice = Some(Choice::Cancel);
-            }
-        });
+                if save {
+                    choice = Some(Choice::SaveSession);
+                }
+                if discard {
+                    choice = Some(Choice::Discard);
+                }
+                if secondary.first().copied().unwrap_or(false) {
+                    choice = Some(Choice::Export);
+                }
+                if secondary.get(1).copied().unwrap_or(false) {
+                    choice = Some(Choice::Cancel);
+                }
 
-        if choice.is_none() && modal.should_close() {
+                choice
+            },
+        );
+
+        let mut choice = response.inner;
+        if choice.is_none() && response.close_requested {
             choice = Some(Choice::Cancel);
         }
 
@@ -150,52 +154,55 @@ impl GeneRs {
             return;
         }
 
-        let mut choice = None;
+        let response = WindowFrame::show_modal(
+            ctx,
+            egui::Id::NULL.with("open_session_modal"),
+            "Cambios pendientes",
+            overlay::dialog_width(ctx, 460.0),
+            |ui| {
+                let mut choice = None;
 
-        let modal = egui::Modal::new(egui::Id::NULL.with("open_session_modal")).show(ctx, |ui| {
-            ui.set_width(overlay::dialog_width(ctx, 460.0));
+                ui.label(format!(
+                    "Vas a abrir «{}». Estos documentos contienen cambios sin guardar:",
+                    home::file_name(&path),
+                ));
 
-            ui.heading("Cambios pendientes");
+                for name in &names {
+                    ui.label(format!("• {name}",));
+                }
 
-            ui.add_space(spacing::SP_XS);
+                ui.add_space(spacing::SP_SM);
 
-            ui.label(format!(
-                "Vas a abrir «{}». Estos documentos contienen cambios sin guardar:",
-                home::file_name(&path),
-            ));
-
-            for name in &names {
-                ui.label(format!("• {name}",));
-            }
-
-            ui.add_space(spacing::SP_SM);
-
-            ui.weak(
-                "Guardar escribe la sesión completa en un archivo .grsx. \
+                ui.weak(
+                    "Guardar escribe la sesión completa en un archivo .grsx. \
                  Descartar perderá los cambios de los documentos actuales.",
-            );
+                );
 
-            ui.add_space(spacing::SP_MD);
+                ui.add_space(spacing::SP_MD);
 
-            let (save, discard, secondary) = layout::dialog_action_bar(
-                ui,
-                "Guardar y abrir",
-                Some("Descartar y abrir"),
-                &["Cancelar"],
-            );
+                let (save, discard, secondary) = layout::dialog_action_bar(
+                    ui,
+                    "Guardar y abrir",
+                    Some("Descartar y abrir"),
+                    &["Cancelar"],
+                );
 
-            if save {
-                choice = Some(Choice::SaveSession);
-            }
-            if discard {
-                choice = Some(Choice::Discard);
-            }
-            if secondary.first().copied().unwrap_or(false) {
-                choice = Some(Choice::Cancel);
-            }
-        });
+                if save {
+                    choice = Some(Choice::SaveSession);
+                }
+                if discard {
+                    choice = Some(Choice::Discard);
+                }
+                if secondary.first().copied().unwrap_or(false) {
+                    choice = Some(Choice::Cancel);
+                }
 
-        if choice.is_none() && modal.should_close() {
+                choice
+            },
+        );
+
+        let mut choice = response.inner;
+        if choice.is_none() && response.close_requested {
             choice = Some(Choice::Cancel);
         }
 

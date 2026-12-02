@@ -4,9 +4,72 @@
 //! with the application theme and work in both light and dark modes.
 
 use crate::ui::theme::palette;
+use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
+/// A selected range of x-values to highlight behind a chart.
+///
+/// `start` and `end` are inclusive data indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChartHighlight {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl ChartHighlight {
+    pub fn new(start: usize, end: usize) -> Self {
+        Self {
+            start: start.min(end),
+            end: start.max(end),
+        }
+    }
+}
+
+fn paint_range_highlight(
+    painter: &egui::Painter,
+    plot_rect: Rect,
+    min_x: f32,
+    max_x: f32,
+    highlight: Option<ChartHighlight>,
+    color: Color32,
+) {
+    let Some(highlight) = highlight else {
+        return;
+    };
+
+    let span = max_x - min_x;
+    if span <= 0.0 {
+        return;
+    }
+
+    let to_x = |value: f32| plot_rect.min.x + (value - min_x) / span * plot_rect.width();
+
+    let mut left = to_x(highlight.start as f32).clamp(plot_rect.left(), plot_rect.right());
+    let mut right = to_x((highlight.end + 1) as f32).clamp(plot_rect.left(), plot_rect.right());
+
+    // A single-base selection is narrower than a pixel; keep it visible.
+    if right - left < 2.0 {
+        let center = (left + right) * 0.5;
+        left = (center - 1.0).max(plot_rect.left());
+        right = (center + 1.0).min(plot_rect.right());
+    }
+
+    if right <= left {
+        return;
+    }
+
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(left, plot_rect.top()),
+            Pos2::new(right, plot_rect.bottom()),
+        ),
+        0.0,
+        color,
+    );
+}
+
 /// Draw a line chart with one or more series.
+#[allow(clippy::too_many_arguments)]
 pub fn line_chart(
     ui: &mut Ui,
     series: &[(&str, &[f32], Color32)],
@@ -15,6 +78,7 @@ pub fn line_chart(
     y_range: Option<(f32, f32)>,
     reference_lines: &[(f32, Color32, &str)],
     height: f32,
+    highlight: Option<ChartHighlight>,
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
@@ -67,15 +131,18 @@ pub fn line_chart(
     }
 
     // Override with provided range
+    let explicit_y_range = y_range.is_some();
     if let Some((y_min, y_max)) = y_range {
         min_y = y_min;
         max_y = y_max;
     }
 
-    // Add padding
-    let y_padding = f32::max(max_y - min_y, 1.0) * 0.05;
-    min_y -= y_padding;
-    max_y += y_padding;
+    // Add padding only when the caller did not choose an exact range.
+    if !explicit_y_range {
+        let y_padding = f32::max(max_y - min_y, 1.0) * 0.05;
+        min_y -= y_padding;
+        max_y += y_padding;
+    }
 
     let x_padding = f32::max(max_x - min_x, 1.0) * 0.02;
     min_x -= x_padding;
@@ -91,6 +158,8 @@ pub fn line_chart(
         Pos2::new(rect.min.x + margin_left, rect.min.y + margin_top),
         Pos2::new(rect.max.x - margin_right, rect.max.y - margin_bottom),
     );
+
+    paint_range_highlight(&painter, plot_rect, min_x, max_x, highlight, p.selection);
 
     // Draw grid lines and Y axis labels
     let num_y_ticks = 5;
@@ -118,17 +187,25 @@ pub fn line_chart(
         );
     }
 
-    // X axis labels (downsample)
+    // X axis labels. Data positions are one-based, and the chart pads the
+    // x-range for drawing, so clamp the label to the actual last sample.
+    let max_data_index = series
+        .iter()
+        .map(|(_, data, _)| data.len().saturating_sub(1))
+        .max()
+        .unwrap_or(0);
     let num_x_ticks = 6;
     for i in 0..=num_x_ticks {
         let t = i as f32 / num_x_ticks as f32;
         let x = plot_rect.min.x + t * plot_rect.width();
-        let data_idx = (min_x + t * (max_x - min_x)).round() as usize;
+        let data_idx = (min_x + t * (max_x - min_x))
+            .round()
+            .clamp(0.0, max_data_index as f32) as usize;
 
         painter.text(
             plot_rect.max + Vec2::new(0.0, 8.0) + Vec2::new(x - plot_rect.max.x, 0.0),
             egui::Align2::CENTER_TOP,
-            data_idx.to_string(),
+            (data_idx + 1).to_string(),
             egui::FontId::proportional(10.0),
             p.fg_muted,
         );
@@ -240,228 +317,38 @@ pub fn line_chart(
     rect
 }
 
-/// Data for a quality score percentile chart (min, Q1, median, Q3, max per position).
-#[derive(Debug, Clone)]
-pub struct QualityPercentileData {
-    pub cycle: usize,
-    pub min: f32,
-    pub q1: f32,
-    pub median: f32,
-    pub q3: f32,
-    pub max: f32,
-}
-
-/// Draw a quality score percentile chart (box-plot style per position) like SnapGene.
-/// Shows min, Q1, median, Q3, max as a vertical box with whiskers per cycle.
-pub fn quality_percentile_chart(ui: &mut Ui, data: &[QualityPercentileData], height: f32) -> Rect {
-    let p = palette(ui);
-    let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), Sense::hover())
-        .0;
-    let painter = ui.painter_at(rect);
-
-    painter.rect_filled(rect, 4.0, p.surface);
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, p.border),
-        egui::StrokeKind::Outside,
-    );
-
-    if data.is_empty() {
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Sin datos",
-            egui::FontId::proportional(14.0),
-            p.fg_muted,
-        );
-        return rect;
+/// Fill the area between a data curve and a horizontal baseline.
+///
+/// `points` must be ordered left to right. Each adjacent pair becomes two
+/// triangles, which keeps the fill correct even when the curve is concave.
+fn fill_under_curve(painter: &egui::Painter, points: &[Pos2], baseline: f32, color: Color32) {
+    if points.len() < 2 {
+        return;
     }
 
-    let margin_left = 55.0;
-    let margin_bottom = 35.0;
-    let margin_top = 15.0;
-    let margin_right = 15.0;
+    let mut mesh = Mesh::default();
 
-    let plot_rect = Rect::from_min_max(
-        Pos2::new(rect.min.x + margin_left, rect.min.y + margin_top),
-        Pos2::new(rect.max.x - margin_right, rect.max.y - margin_bottom),
-    );
+    for pair in points.windows(2) {
+        let first = mesh.vertices.len() as u32;
 
-    // Y range: 0 to max Q score (typically 40-45)
-    let max_y = data.iter().map(|d| d.max).fold(0.0, f32::max).max(40.0);
-    let min_y = 0.0_f32;
-
-    // Y grid lines and labels (Q10, Q20, Q30, Q40)
-    for q in [10.0, 20.0, 30.0, 40.0] {
-        if q > max_y {
-            continue;
+        for position in [
+            pair[0],
+            pair[1],
+            Pos2::new(pair[1].x, baseline),
+            Pos2::new(pair[0].x, baseline),
+        ] {
+            mesh.vertices.push(Vertex {
+                pos: position,
+                uv: WHITE_UV,
+                color,
+            });
         }
-        let t = (q - min_y) / (max_y - min_y);
-        let y = plot_rect.max.y - t * plot_rect.height();
 
-        // Grid line
-        painter.line_segment(
-            [
-                plot_rect.min + Vec2::new(0.0, y - plot_rect.min.y),
-                plot_rect.max - Vec2::new(0.0, plot_rect.max.y - y),
-            ],
-            Stroke::new(0.5, p.border),
-        );
-
-        // Y label
-        painter.text(
-            plot_rect.min - Vec2::new(8.0, 0.0) + Vec2::new(0.0, y - plot_rect.min.y),
-            egui::Align2::RIGHT_CENTER,
-            format!("Q{:.0}", q),
-            egui::FontId::proportional(10.0),
-            p.fg_muted,
-        );
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first, first + 2, first + 3);
     }
 
-    // X axis labels
-    let num_x_ticks = 10;
-    for i in 0..=num_x_ticks {
-        let t = i as f32 / num_x_ticks as f32;
-        let x = plot_rect.min.x + t * plot_rect.width();
-        let data_idx = (t * (data.len() - 1) as f32).round() as usize;
-        let data_idx = data_idx.min(data.len() - 1);
-
-        painter.text(
-            plot_rect.max + Vec2::new(0.0, 8.0) + Vec2::new(x - plot_rect.max.x, 0.0),
-            egui::Align2::CENTER_TOP,
-            data[data_idx].cycle.to_string(),
-            egui::FontId::proportional(10.0),
-            p.fg_muted,
-        );
-    }
-
-    // Reference lines Q20, Q30
-    for (q, color, label) in [
-        (20.0, seq_colors::Q20_LINE, "Q20"),
-        (30.0, seq_colors::Q30_LINE, "Q30"),
-    ] {
-        if q > max_y {
-            continue;
-        }
-        let t = (q - min_y) / (max_y - min_y);
-        let y_pos = plot_rect.max.y - t * plot_rect.height();
-        painter.line_segment(
-            [
-                plot_rect.min + Vec2::new(0.0, y_pos - plot_rect.min.y),
-                plot_rect.max - Vec2::new(0.0, plot_rect.max.y - y_pos),
-            ],
-            Stroke::new(1.0, color),
-        );
-        painter.text(
-            plot_rect.max + Vec2::new(-5.0, y_pos - plot_rect.max.y - 4.0),
-            egui::Align2::RIGHT_CENTER,
-            label,
-            egui::FontId::proportional(9.0),
-            color,
-        );
-    }
-
-    // Draw axes
-    painter.line_segment(
-        [plot_rect.left_bottom(), plot_rect.left_top()],
-        Stroke::new(1.0, p.fg_muted),
-    );
-    painter.line_segment(
-        [plot_rect.left_bottom(), plot_rect.right_bottom()],
-        Stroke::new(1.0, p.fg_muted),
-    );
-
-    // Axis labels
-    painter.text(
-        rect.min + Vec2::new(8.0, rect.height() / 2.0),
-        egui::Align2::LEFT_CENTER,
-        "Calidad Phred",
-        egui::FontId::proportional(11.0),
-        p.fg,
-    );
-    painter.text(
-        rect.max - Vec2::new(rect.width() / 2.0, 4.0),
-        egui::Align2::CENTER_BOTTOM,
-        "Posición (ciclo)",
-        egui::FontId::proportional(11.0),
-        p.fg,
-    );
-
-    // Draw box plots for each cycle
-    let num_cycles = data.len();
-    let bar_width = plot_rect.width() / num_cycles as f32 * 0.6;
-    let gap = plot_rect.width() / num_cycles as f32 * 0.4;
-
-    for (i, d) in data.iter().enumerate() {
-        let x_center = plot_rect.min.x + i as f32 * (bar_width + gap) + gap / 2.0 + bar_width / 2.0;
-        let x_left = x_center - bar_width / 2.0;
-        let x_right = x_center + bar_width / 2.0;
-
-        // Map Q values to Y positions
-        let y_min = plot_rect.max.y - (d.min - min_y) / (max_y - min_y) * plot_rect.height();
-        let y_q1 = plot_rect.max.y - (d.q1 - min_y) / (max_y - min_y) * plot_rect.height();
-        let y_median = plot_rect.max.y - (d.median - min_y) / (max_y - min_y) * plot_rect.height();
-        let y_q3 = plot_rect.max.y - (d.q3 - min_y) / (max_y - min_y) * plot_rect.height();
-        let y_max = plot_rect.max.y - (d.max - min_y) / (max_y - min_y) * plot_rect.height();
-
-        // Whiskers (min to Q1, Q3 to max)
-        painter.line_segment(
-            [Pos2::new(x_center, y_min), Pos2::new(x_center, y_q1)],
-            Stroke::new(1.0, seq_colors::MEAN_Q),
-        );
-        painter.line_segment(
-            [Pos2::new(x_center, y_q3), Pos2::new(x_center, y_max)],
-            Stroke::new(1.0, seq_colors::MEAN_Q),
-        );
-
-        // Whisker caps
-        let cap_width = bar_width * 0.4;
-        painter.line_segment(
-            [
-                Pos2::new(x_center - cap_width / 2.0, y_min),
-                Pos2::new(x_center + cap_width / 2.0, y_min),
-            ],
-            Stroke::new(1.0, seq_colors::MEAN_Q),
-        );
-        painter.line_segment(
-            [
-                Pos2::new(x_center - cap_width / 2.0, y_max),
-                Pos2::new(x_center + cap_width / 2.0, y_max),
-            ],
-            Stroke::new(1.0, seq_colors::MEAN_Q),
-        );
-
-        // Box (Q1 to Q3)
-        let box_rect = Rect::from_min_max(Pos2::new(x_left, y_q3), Pos2::new(x_right, y_q1));
-        painter.rect_filled(
-            box_rect,
-            1.0,
-            Color32::from_rgba_unmultiplied(231, 76, 60, 60),
-        ); // Semi-transparent red
-        painter.rect_stroke(
-            box_rect,
-            1.0,
-            Stroke::new(1.5, seq_colors::MEAN_Q),
-            egui::StrokeKind::Outside,
-        );
-
-        // Median line
-        painter.line_segment(
-            [Pos2::new(x_left, y_median), Pos2::new(x_right, y_median)],
-            Stroke::new(2.0, Color32::WHITE),
-        );
-
-        // Hover tooltip area (for future tooltip implementation)
-        let _hover_rect = Rect::from_min_max(
-            Pos2::new(x_left, plot_rect.min.y),
-            Pos2::new(x_right, plot_rect.max.y),
-        );
-    }
-
-    rect
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Draw a multi-series line chart with filled areas (for GC content, N content, etc.)
@@ -475,6 +362,7 @@ pub fn multi_line_chart(
     reference_lines: &[(f32, Color32, &str)],
     height: f32,
     fill: bool,
+    highlight: Option<ChartHighlight>,
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
@@ -525,15 +413,18 @@ pub fn multi_line_chart(
     }
 
     // Override with provided range
+    let explicit_y_range = y_range.is_some();
     if let Some((y_min, y_max)) = y_range {
         min_y = y_min;
         max_y = y_max;
     }
 
-    // Add padding
-    let y_padding = f32::max(max_y - min_y, 1.0) * 0.05;
-    min_y -= y_padding;
-    max_y += y_padding;
+    // Add padding only when the caller did not choose an exact range.
+    if !explicit_y_range {
+        let y_padding = f32::max(max_y - min_y, 1.0) * 0.05;
+        min_y -= y_padding;
+        max_y += y_padding;
+    }
 
     let x_padding = f32::max(max_x - min_x, 1.0) * 0.02;
     min_x -= x_padding;
@@ -549,6 +440,8 @@ pub fn multi_line_chart(
         Pos2::new(rect.min.x + margin_left, rect.min.y + margin_top),
         Pos2::new(rect.max.x - margin_right, rect.max.y - margin_bottom),
     );
+
+    paint_range_highlight(&painter, plot_rect, min_x, max_x, highlight, p.selection);
 
     // Draw grid lines and Y axis labels
     let num_y_ticks = 5;
@@ -576,17 +469,25 @@ pub fn multi_line_chart(
         );
     }
 
-    // X axis labels
+    // X axis labels. Data positions are one-based, and the chart pads the
+    // x-range for drawing, so clamp the label to the actual last sample.
+    let max_data_index = series
+        .iter()
+        .map(|(_, data, _)| data.len().saturating_sub(1))
+        .max()
+        .unwrap_or(0);
     let num_x_ticks = 10;
     for i in 0..=num_x_ticks {
         let t = i as f32 / num_x_ticks as f32;
         let x = plot_rect.min.x + t * plot_rect.width();
-        let data_idx = (min_x + t * (max_x - min_x)).round() as usize;
+        let data_idx = (min_x + t * (max_x - min_x))
+            .round()
+            .clamp(0.0, max_data_index as f32) as usize;
 
         painter.text(
             plot_rect.max + Vec2::new(0.0, 8.0) + Vec2::new(x - plot_rect.max.x, 0.0),
             egui::Align2::CENTER_TOP,
-            data_idx.to_string(),
+            (data_idx + 1).to_string(),
             egui::FontId::proportional(10.0),
             p.fg_muted,
         );
@@ -668,21 +569,13 @@ pub fn multi_line_chart(
         }
 
         if points.len() >= 2 {
-            // Draw fill area if requested
+            // Draw fill area if requested. A filled area under a data curve
+            // is usually concave, so it cannot be one convex polygon: build
+            // a mesh of trapezoids instead.
             if fill {
-                let mut fill_points = points.clone();
-                // Add bottom edge points
-                fill_points.push(egui::pos2(points.last().unwrap().x, plot_rect.max.y));
-                fill_points.push(egui::pos2(points.first().unwrap().x, plot_rect.max.y));
-                fill_points.push(*points.first().unwrap());
-
                 let fill_color =
                     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30);
-                painter.add(egui::Shape::convex_polygon(
-                    fill_points,
-                    fill_color,
-                    Stroke::NONE,
-                ));
+                fill_under_curve(&painter, &points, plot_rect.max.y, fill_color);
             }
 
             // Draw line
@@ -834,6 +727,7 @@ pub fn stacked_bar_chart(
     x_label: &str,
     y_label: &str,
     height: f32,
+    highlight: Option<ChartHighlight>,
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
@@ -870,6 +764,15 @@ pub fn stacked_bar_chart(
     let plot_rect = Rect::from_min_max(
         Pos2::new(rect.min.x + margin_left, rect.min.y + margin_top),
         Pos2::new(rect.max.x - margin_right, rect.max.y - margin_bottom),
+    );
+
+    paint_range_highlight(
+        &painter,
+        plot_rect,
+        0.0,
+        num_cycles as f32,
+        highlight,
+        p.selection,
     );
 
     // Compute totals per cycle for percentage scaling
@@ -993,6 +896,14 @@ pub mod seq_colors {
 mod tests {
     use super::*;
     use egui::Color32;
+
+    #[test]
+    fn chart_highlight_normalizes_reversed_ranges() {
+        assert_eq!(
+            ChartHighlight::new(8, 3),
+            ChartHighlight { start: 3, end: 8 }
+        );
+    }
 
     #[test]
     fn seq_colors_defined() {

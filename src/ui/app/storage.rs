@@ -24,7 +24,7 @@ pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> 
 }
 
 pub(super) fn config_path(name: &str) -> Option<PathBuf> {
-    let directory = dirs::config_dir()?.join("gene-rs");
+    let directory = dirs::config_dir()?.join("genotools");
 
     std::fs::create_dir_all(&directory).ok()?;
 
@@ -83,7 +83,7 @@ pub(super) fn save_list(name: &str, list: &[PathBuf]) {
 }
 
 pub(super) fn recovery_path() -> Option<PathBuf> {
-    let directory = dirs::config_dir()?.join("gene-rs");
+    let directory = dirs::config_dir()?.join("genotools");
 
     std::fs::create_dir_all(&directory).ok()?;
 

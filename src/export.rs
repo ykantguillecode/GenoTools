@@ -54,7 +54,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("export");
-    let temporary = directory.join(format!(".{name}.gene-rs-export.tmp"));
+    let temporary = directory.join(format!(".{name}.genotools-export.tmp"));
 
     let result = (|| {
         std::fs::write(&temporary, bytes)?;
@@ -376,7 +376,7 @@ mod tests {
     fn genbank_round_trip() {
         let sequence = sample();
 
-        let path = std::env::temp_dir().join("gene_rs_roundtrip.gb");
+        let path = std::env::temp_dir().join("genotools_roundtrip.gb");
 
         write_path(&sequence, &path).unwrap();
 
@@ -407,7 +407,7 @@ mod tests {
     fn fasta_round_trip() {
         let sequence = sample();
 
-        let path = std::env::temp_dir().join("gene_rs_roundtrip.fasta");
+        let path = std::env::temp_dir().join("genotools_roundtrip.fasta");
 
         write_path(&sequence, &path).unwrap();
 
@@ -453,7 +453,7 @@ mod tests {
     fn unknown_extension_is_rejected() {
         let sequence = sample();
 
-        let path = std::env::temp_dir().join("gene_rs_invalid_export.grsx");
+        let path = std::env::temp_dir().join("genotools_invalid_export.grsx");
 
         let error = write_path(&sequence, &path).unwrap_err();
 

@@ -18,6 +18,13 @@ pub use load::{LoadedSession, load_session};
 pub use grsx::StoredDocument;
 pub use save::{SessionSaveError, save_session, save_session_snapshots};
 
+/// Identificador actual del formato de sesión.
+pub const SESSION_FORMAT: &str = "genotools-session";
+
+/// Identificador usado por versiones anteriores; se acepta al cargar para no
+/// romper las sesiones `.grsx` existentes.
+pub const LEGACY_SESSION_FORMAT: &str = "gene-rs-session";
+
 /// Versión del formato de sesión.
 pub const SESSION_FORMAT_VERSION: u32 = 1;
 

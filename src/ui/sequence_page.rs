@@ -10,6 +10,7 @@ use crate::feature_menu;
 use crate::model::{DocumentData, SeqKind};
 use crate::restriction::ENZYMES;
 use crate::search::Marks;
+use crate::ui::chromatogram_viewer::ChromatogramViewer;
 use crate::ui::edit_input::{self, EditCmd};
 use crate::ui::feature_draw::feature_tip;
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
@@ -17,7 +18,7 @@ use crate::ui::sequence_viewer::{
     Metrics, PrimerLayout, SequenceBlock, draw_features, draw_primers_with_mismatches, draw_ruler,
     draw_strands, primer_lane_counts,
 };
-use crate::ui::seqview::{DocumentDerived, SeqViewState, TOP_PAD};
+use crate::ui::seqview::{DocumentDerived, SeqViewState};
 
 // ---------- Página ----------
 
@@ -27,8 +28,10 @@ pub(crate) fn show(
     view: &mut SeqViewState,
     derived: &mut DocumentDerived,
     marks: &Marks,
+    mut chromatogram: Option<&mut ChromatogramViewer>,
+    top_pad: f32,
 ) -> Option<EditCmd> {
-    ui.add_space(TOP_PAD);
+    ui.add_space(top_pad);
 
     let command = edit_input::read(ui, &data.sequence, view);
 
@@ -114,16 +117,20 @@ pub(crate) fn show(
     let font_size = 14.0;
 
     // Compute layout parameters needed for rendering (always needed)
-    let probe = ui
-        .painter()
-        .layout_no_wrap("0000000000".to_owned(), font.clone(), ui.visuals().text_color());
+    let probe = ui.painter().layout_no_wrap(
+        "0000000000".to_owned(),
+        font.clone(),
+        ui.visuals().text_color(),
+    );
 
     let cw = probe.size().x / 10.0;
     let row_h = probe.size().y;
 
-    let probe_small =
-        ui.painter()
-            .layout_no_wrap("0000000000".to_owned(), small.clone(), ui.visuals().text_color());
+    let probe_small = ui.painter().layout_no_wrap(
+        "0000000000".to_owned(),
+        small.clone(),
+        ui.visuals().text_color(),
+    );
 
     let small_cw = probe_small.size().x / 10.0;
 
@@ -199,16 +206,22 @@ pub(crate) fn show(
 
     let reverse_h = reverse_lanes as f32 * primer_lane_h;
 
+    let chromatogram_h = chromatogram
+        .as_ref()
+        .map(|viewer| viewer.total_height() + 4.0)
+        .unwrap_or(0.0);
+
     // Check if cached metrics are valid
     let metrics = if let Some(cached) = &view.cached_metrics
         && view.metrics_content_revision == derived.content_revision
         && view.metrics_font_size == font_size
         && view.metrics_zoom == view.zoom
+        && (view.metrics_width - width).abs() < 0.5
+        && (cached.chromatogram_h - chromatogram_h).abs() < 0.01
     {
         cached.clone()
     } else {
-        // Recompute metrics (chromatogram_h = 0 for standard sequence view)
-        let chromatogram_h = 0.0;
+        // Recompute metrics
         let new_metrics = Metrics {
             cw,
             row_h,
@@ -247,6 +260,7 @@ pub(crate) fn show(
         view.metrics_content_revision = derived.content_revision;
         view.metrics_font_size = font_size;
         view.metrics_zoom = view.zoom;
+        view.metrics_width = width;
 
         new_metrics
     };
@@ -319,6 +333,8 @@ pub(crate) fn show(
                 }
             }
 
+            let text_left = rect.min.x + metrics.gutter;
+
             if let Some(position) = response.hover_pos() {
                 let (base, lane) = metrics.hit(rect.min, position);
 
@@ -330,6 +346,47 @@ pub(crate) fn show(
 
                     if let Some((_, feature)) = hovered {
                         let _ = response.clone().on_hover_text(feature_tip(feature));
+                    }
+                }
+
+                if metrics.chromatogram_h > 0.0 {
+                    let chrom_rect = Rect::from_min_size(
+                        Pos2::new(rect.min.x, rect.min.y + metrics.chromatogram_top()),
+                        vec2(width, metrics.chromatogram_h),
+                    );
+
+                    if chrom_rect.contains(position)
+                        && let Some(viewer) = chromatogram.as_deref_mut()
+                        && let Some(hit) = viewer.hit_test(
+                            chrom_rect,
+                            &SequenceBlock {
+                                start: 0,
+                                end: seq.len(),
+                                left: text_left,
+                                top: rect.min.y + metrics.sequence_top(),
+                                cell_width: metrics.cw,
+                                row_height: metrics.row_h,
+                            },
+                            &metrics,
+                            position,
+                        )
+                    {
+                        let info = format!(
+                            "Posición: {} | Base: {} | Calidad: {} | Traces: A={} C={} G={} T={}",
+                            hit.base_index + 1,
+                            hit.called_base
+                                .map(|c| c.to_string())
+                                .unwrap_or("-".to_string()),
+                            hit.quality
+                                .map(|q| q.to_string())
+                                .unwrap_or("-".to_string()),
+                            hit.trace_values.0,
+                            hit.trace_values.1,
+                            hit.trace_values.2,
+                            hit.trace_values.3
+                        );
+
+                        let _ = response.clone().on_hover_text(info);
                     }
                 }
             }
@@ -359,10 +416,6 @@ pub(crate) fn show(
                         .open_menu(&feature_menu::selection_feature(lo, hi), position);
                 }
             }
-
-            let painter = ui.painter();
-
-            let text_left = rect.min.x + metrics.gutter;
 
             let selection = view.selection();
 
@@ -400,6 +453,19 @@ pub(crate) fn show(
 
                     row_height: metrics.row_h,
                 };
+
+                if metrics.chromatogram_h > 0.0 {
+                    let chrom_rect = Rect::from_min_size(
+                        Pos2::new(rect.min.x, top + metrics.chromatogram_top()),
+                        vec2(width, metrics.chromatogram_h),
+                    );
+
+                    if let Some(viewer) = chromatogram.as_deref_mut() {
+                        viewer.draw(ui, chrom_rect, &block, &metrics);
+                    }
+                }
+
+                let painter = ui.painter();
 
                 draw_ruler(painter, &block, top, metrics.ruler_h, &small, weak);
 

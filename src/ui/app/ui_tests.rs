@@ -18,26 +18,26 @@ use std::path::PathBuf;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(900.0, 600.0);
 
-fn snapshot_harness(app: GeneRs, mode: egui::Theme) -> Harness<'static, GeneRs> {
+fn snapshot_harness(app: GenoTools, mode: egui::Theme) -> Harness<'static, GenoTools> {
     snapshot_harness_with(app, mode, WINDOW_SIZE, 1.0)
 }
 
 fn snapshot_harness_with(
-    app: GeneRs,
+    app: GenoTools,
     mode: egui::Theme,
     size: egui::Vec2,
     pixels_per_point: f32,
-) -> Harness<'static, GeneRs> {
+) -> Harness<'static, GenoTools> {
     snapshot_harness_zoomed(app, mode, size, pixels_per_point, 1.0)
 }
 
 fn snapshot_harness_zoomed(
-    app: GeneRs,
+    app: GenoTools,
     mode: egui::Theme,
     size: egui::Vec2,
     pixels_per_point: f32,
     zoom_factor: f32,
-) -> Harness<'static, GeneRs> {
+) -> Harness<'static, GenoTools> {
     Harness::builder()
         .with_size(size)
         .with_pixels_per_point(pixels_per_point)
@@ -96,7 +96,7 @@ fn demo_document(tab: DocTab) -> Document {
             name: "ori".to_owned(),
             kind: "rep_origin".to_owned(),
             strand: Strand::Forward,
-            ranges: single_range(760..860),
+            ranges: single_range(40..140),
             qualifiers: Vec::new(),
         },
     ];
@@ -108,23 +108,38 @@ fn demo_document(tab: DocTab) -> Document {
     document
 }
 
-fn app_with_document(tab: DocTab) -> GeneRs {
-    let mut app = GeneRs::for_tests();
+fn app_with_document(tab: DocTab) -> GenoTools {
+    let mut app = GenoTools::for_tests();
     app.tabs = vec![Tab::sequence(demo_document(tab))];
     app.active = 0;
     app
 }
 
 #[test]
+fn demo_document_round_trips_through_session_format() {
+    let document = demo_document(DocTab::Map);
+    let stored = crate::session::StoredDocument::from_document(&document);
+
+    let restored = stored
+        .to_document()
+        .expect("el documento de demostración debe ser una sesión válida");
+
+    assert_eq!(
+        restored.data.sequence.residues,
+        document.data.sequence.residues
+    );
+}
+
+#[test]
 fn home_snapshot_light() {
-    let mut harness = snapshot_harness(GeneRs::for_tests(), egui::Theme::Light);
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
     harness.run();
     harness.snapshot("home_empty_light");
 }
 
 #[test]
 fn new_sequence_snapshot_dark() {
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.tabs = vec![Tab::NewSequence];
     let mut harness = snapshot_harness(app, egui::Theme::Dark);
     harness.run();
@@ -161,7 +176,7 @@ fn alignment_dialog_snapshot_light() {
 #[test]
 fn home_compact_snapshot_light() {
     let mut harness = snapshot_harness_with(
-        GeneRs::for_tests(),
+        GenoTools::for_tests(),
         egui::Theme::Light,
         egui::vec2(600.0, 400.0),
         1.0,
@@ -203,7 +218,8 @@ fn home_theme_size_scale_matrix() {
     let mut snapshot_results = egui_kittest::SnapshotResults::new();
 
     for (theme, size, pixels_per_point, name) in cases {
-        let mut harness = snapshot_harness_with(GeneRs::for_tests(), theme, size, pixels_per_point);
+        let mut harness =
+            snapshot_harness_with(GenoTools::for_tests(), theme, size, pixels_per_point);
         harness.run();
         harness.snapshot(name);
         snapshot_results.extend_harness(&mut harness);
@@ -214,7 +230,7 @@ fn home_theme_size_scale_matrix() {
 
 #[test]
 fn home_folder_compact_snapshot_light() {
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
     app.project_files = vec![
         PathBuf::from("/tmp/genoma/plasmido.gb"),
@@ -230,7 +246,7 @@ fn home_folder_compact_snapshot_light() {
 #[test]
 fn home_hidpi_snapshot_dark() {
     let mut harness =
-        snapshot_harness_with(GeneRs::for_tests(), egui::Theme::Dark, WINDOW_SIZE, 1.5);
+        snapshot_harness_with(GenoTools::for_tests(), egui::Theme::Dark, WINDOW_SIZE, 1.5);
     harness.run();
     harness.snapshot("home_hidpi_dark_900x600_150pct");
 }
@@ -257,13 +273,13 @@ fn alignment_dialog_compact_snapshot_light() {
     harness.snapshot("alignment_dialog_compact_light_600x400");
 }
 
-fn snapshot_compact(app: GeneRs, mode: egui::Theme, name: &str) {
+fn snapshot_compact(app: GenoTools, mode: egui::Theme, name: &str) {
     let mut harness = snapshot_harness_with(app, mode, egui::vec2(600.0, 400.0), 1.0);
     harness.run();
     harness.snapshot(name);
 }
 
-fn app_with_library_open() -> GeneRs {
+fn app_with_library_open() -> GenoTools {
     let mut app = app_with_document(DocTab::Map);
 
     if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
@@ -273,7 +289,7 @@ fn app_with_library_open() -> GeneRs {
     app
 }
 
-fn app_with_feature_editor() -> GeneRs {
+fn app_with_feature_editor() -> GenoTools {
     let mut app = app_with_document(DocTab::Map);
 
     if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
@@ -284,7 +300,7 @@ fn app_with_feature_editor() -> GeneRs {
     app
 }
 
-fn app_with_pcr_open() -> GeneRs {
+fn app_with_pcr_open() -> GenoTools {
     let mut app = app_with_document(DocTab::Map);
 
     if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
@@ -311,7 +327,7 @@ fn app_with_pcr_open() -> GeneRs {
 #[test]
 fn home_zoom150_snapshot_light() {
     let mut harness = snapshot_harness_zoomed(
-        GeneRs::for_tests(),
+        GenoTools::for_tests(),
         egui::Theme::Light,
         egui::vec2(400.0, 266.6667),
         1.0,
@@ -324,7 +340,7 @@ fn home_zoom150_snapshot_light() {
 #[test]
 fn home_zoom150_menu_snapshot_light() {
     let mut harness = snapshot_harness_zoomed(
-        GeneRs::for_tests(),
+        GenoTools::for_tests(),
         egui::Theme::Light,
         egui::vec2(400.0, 266.6667),
         1.0,
@@ -552,7 +568,7 @@ fn menus_are_grouped_by_task_without_duplicate_actions() {
 
 #[test]
 fn home_toolbar_and_new_sequence_cards_activate_with_keyboard() {
-    let mut harness = snapshot_harness(GeneRs::for_tests(), egui::Theme::Light);
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
     harness.run();
 
     harness
@@ -582,9 +598,9 @@ fn home_toolbar_and_new_sequence_cards_activate_with_keyboard() {
 
 #[test]
 fn project_file_row_activates_with_keyboard() {
-    let mut app = GeneRs::for_tests();
-    app.project_folder = Some(PathBuf::from("/tmp/gene-rs-keyboard-project"));
-    app.project_files = vec![PathBuf::from("/tmp/gene-rs-keyboard-project/missing.fa")];
+    let mut app = GenoTools::for_tests();
+    app.project_folder = Some(PathBuf::from("/tmp/genotools-keyboard-project"));
+    app.project_files = vec![PathBuf::from("/tmp/genotools-keyboard-project/missing.fa")];
 
     let mut harness = snapshot_harness(app, egui::Theme::Light);
     harness.run();
@@ -617,7 +633,7 @@ fn export_warning_closes_with_escape() {
 
 #[test]
 fn keyboard_new_and_close_tab_shortcuts() {
-    let mut harness = snapshot_harness(GeneRs::for_tests(), egui::Theme::Light);
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
     harness.run();
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
@@ -679,7 +695,7 @@ fn startup_window_uses_ninety_percent_of_monitor() {
 
 #[test]
 fn project_panel_is_visible_without_folder() {
-    let mut harness = snapshot_harness(GeneRs::for_tests(), egui::Theme::Light);
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
     harness.run();
 
     assert!(harness.state().project_panel_open);
@@ -696,7 +712,7 @@ fn project_panel_is_visible_without_folder() {
 
 #[test]
 fn project_panel_auto_collapses_below_760_points() {
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
     app.project_files = vec![PathBuf::from("/tmp/genoma/plasmido.gb")];
 
@@ -715,7 +731,7 @@ fn project_panel_auto_collapses_below_760_points() {
 
 #[test]
 fn project_panel_can_reopen_manually_on_compact_window() {
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
     app.project_files = vec![PathBuf::from("/tmp/genoma/plasmido.gb")];
     app.project_panel_open = true;
@@ -739,12 +755,12 @@ fn window_title_tracks_active_document() {
     let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
     harness.run();
 
-    assert_eq!(harness.state().window_title, "GFP demo — gene-rs");
+    assert_eq!(harness.state().window_title, "GFP demo — GenoTools");
 }
 
 #[test]
 fn project_home_is_a_dashboard_without_duplicate_open_folder_action() {
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
 
     let mut harness = snapshot_harness(app, egui::Theme::Light);
@@ -759,7 +775,7 @@ fn project_home_is_a_dashboard_without_duplicate_open_folder_action() {
 
 #[test]
 fn project_panel_long_name_snapshot_light() {
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
     app.project_files = vec![
         PathBuf::from(
@@ -826,34 +842,26 @@ fn make_test_sequencing_report() -> SequencingReport {
         ],
         quality_histogram: Histogram {
             bins: vec![0; 94],
-            min: Some(0.0),
-            max: Some(93.0),
-            sum: 0.0,
             count: 0,
         },
         length_histogram: Histogram {
             bins: vec![0; 101],
-            min: Some(50.0),
-            max: Some(150.0),
-            sum: 10000.0,
             count: 100,
         },
         gc_histogram: Histogram {
             bins: vec![0; 101],
-            min: Some(0.0),
-            max: Some(100.0),
-            sum: 5000.0,
             count: 100,
         },
         warnings: vec![],
         consensus: None,
+        reads: Vec::new(),
         paired_consensuses: Vec::new(),
     }
 }
 
 fn make_test_sequencing_report_with_consensus() -> SequencingReport {
     let mut report = make_test_sequencing_report();
-    report.consensus = Some(crate::analysis::sequencing::ConsensusSequence {
+    report.consensus = Some(crate::analysis::sequencing::report::ConsensusSequence {
         sequence: "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCAC"
             .to_string(),
         length: 100,
@@ -865,8 +873,8 @@ fn make_test_sequencing_report_with_consensus() -> SequencingReport {
     report
 }
 
-fn app_with_sequencing_results() -> GeneRs {
-    let mut app = GeneRs::for_tests();
+fn app_with_sequencing_results() -> GenoTools {
+    let mut app = GenoTools::for_tests();
     app.tabs = vec![Tab::SequencingResults(Box::new(
         SequencingResultsState::new(make_test_sequencing_report()),
     ))];
@@ -874,8 +882,8 @@ fn app_with_sequencing_results() -> GeneRs {
     app
 }
 
-fn app_with_sequencing_results_consensus() -> GeneRs {
-    let mut app = GeneRs::for_tests();
+fn app_with_sequencing_results_consensus() -> GenoTools {
+    let mut app = GenoTools::for_tests();
     app.tabs = vec![Tab::SequencingResults(Box::new(
         SequencingResultsState::new(make_test_sequencing_report_with_consensus()),
     ))];
@@ -883,14 +891,14 @@ fn app_with_sequencing_results_consensus() -> GeneRs {
     app
 }
 
-fn app_with_sequencing_dialog() -> GeneRs {
-    let mut app = GeneRs::for_tests();
+fn app_with_sequencing_dialog() -> GenoTools {
+    let mut app = GenoTools::for_tests();
     app.sequencing_dialog.open();
     app
 }
 
-fn app_with_sequencing_dialog_files() -> GeneRs {
-    let mut app = GeneRs::for_tests();
+fn app_with_sequencing_dialog_files() -> GenoTools {
+    let mut app = GenoTools::for_tests();
     app.sequencing_dialog.open();
     app.sequencing_dialog.pairs = vec![
         SequencingFilePair::single(PathBuf::from("sample1.fastq")),
@@ -899,14 +907,14 @@ fn app_with_sequencing_dialog_files() -> GeneRs {
     app
 }
 
-fn app_with_sequencing_dialog_abi() -> GeneRs {
-    let mut app = GeneRs::for_tests();
+fn app_with_sequencing_dialog_abi() -> GenoTools {
+    let mut app = GenoTools::for_tests();
     app.sequencing_dialog.open();
     app.sequencing_dialog.pairs = vec![SequencingFilePair::single(PathBuf::from("sanger.ab1"))];
     app
 }
 
-fn app_with_assembly_dialog() -> GeneRs {
+fn app_with_assembly_dialog() -> GenoTools {
     let mut app = app_with_document(DocTab::Map);
     let mut second = demo_document(DocTab::Map);
     second.data.sequence.name = "Fragmento B".to_owned();
@@ -922,7 +930,7 @@ fn app_with_assembly_dialog() -> GeneRs {
     app
 }
 
-fn app_with_assembly_dialog_with_primers() -> GeneRs {
+fn app_with_assembly_dialog_with_primers() -> GenoTools {
     let mut app = app_with_assembly_dialog();
 
     if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
@@ -945,16 +953,19 @@ fn app_with_assembly_dialog_with_primers() -> GeneRs {
     app
 }
 
-fn app_with_primer_designer() -> GeneRs {
+fn app_with_primer_designer() -> GenoTools {
     let mut app = app_with_document(DocTab::Map);
     if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
         document.data.sequence.residues = "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCACAAATTTTCTGTCAGTGGAGAGGGTGAAGGTGATGCAACATACGGAAAACTTACCCTTAAATTTATTTGCACTACTGGAAACTACCTGTTCCATGGCCAACACTTGTCACTACTTTCGGTTATGGTGTTCAATGCTTTGCGAGATACCCAGATCAT".to_owned();
-        document.view.primers.begin_design(20..60, &document.data.primers);
+        document
+            .view
+            .primers
+            .begin_design(20..60, &document.data.primers);
     }
     app
 }
 
-fn app_with_alignment() -> GeneRs {
+fn app_with_alignment() -> GenoTools {
     let query = concat!(
         "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCAC",
         "AAATTTTCTGTCAGTGGAGAGGGTGAAGGTGATGCAACATACGGAAAACTTACCCTTAAATTTATTTGCACTACTGGA",
@@ -966,7 +977,7 @@ fn app_with_alignment() -> GeneRs {
     target.insert_str(240, "GGGGGG");
 
     let alignment = align_pairwise(&query, &target, &AlignmentConfig::dna_global());
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.tabs = vec![Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
         alignment,
         "GFP demo".to_owned(),
@@ -989,7 +1000,7 @@ fn alignment_results_snapshot_light() {
     harness.snapshot("alignment_results_light_1280x720");
 }
 
-fn app_with_msa() -> GeneRs {
+fn app_with_msa() -> GenoTools {
     let base: String = concat!(
         "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGGTGATGTTAATGGGCAC",
         "AAATTTTCTGTCAGTGGAGAGGGTGAAGGTGATGCAACATACGGAAAACTTACCCTTAAATTTATTTGCACTACTGGA",
@@ -1030,7 +1041,7 @@ fn app_with_msa() -> GeneRs {
     )
     .expect("MSA de prueba");
 
-    let mut app = GeneRs::for_tests();
+    let mut app = GenoTools::for_tests();
     app.tabs = vec![Tab::MsaResults(Box::new(MsaResultsState::new(result)))];
     app.active = 0;
     app
@@ -1079,7 +1090,7 @@ fn background_job_card_snapshot_light() {
 #[test]
 fn ui_frame_does_not_rescan_project_or_rebuild_sequence_cache() {
     let mut app = app_with_document(DocTab::Map);
-    app.project_folder = Some(PathBuf::from("/gene-rs-missing-project-folder"));
+    app.project_folder = Some(PathBuf::from("/genotools-missing-project-folder"));
     app.project_files = vec![PathBuf::from("kept.fa")];
     app.refresh_sequence_doc_infos();
     let cache = Arc::clone(&app.sequence_doc_infos);
@@ -1096,6 +1107,66 @@ fn ui_frame_does_not_rescan_project_or_rebuild_sequence_cache() {
 }
 
 // Sequencing dialog snapshots
+#[test]
+fn pcr_header_close_button_closes_window() {
+    let mut harness = snapshot_harness(app_with_pcr_open(), egui::Theme::Light);
+    harness.run();
+
+    assert_eq!(
+        harness.get_all_by_label("Cerrar").count(),
+        2,
+        "la ventana principal y el PCR deben tener Cerrar"
+    );
+    assert_eq!(
+        harness.get_all_by_label("Maximizar").count(),
+        1,
+        "el PCR no debe ofrecer Maximizar/restaurar"
+    );
+
+    harness
+        .get_all_by_label("Cerrar")
+        .last()
+        .expect("el PCR debe exponer un botón Cerrar")
+        .click();
+    harness.run();
+
+    let Tab::Sequence(document) = &harness.state().tabs[0] else {
+        panic!("la primera pestaña debe ser una secuencia");
+    };
+    assert!(!document.view.pcr_page_open);
+}
+
+#[test]
+fn sequencing_dialog_header_close_button_closes_dialog() {
+    let mut harness = snapshot_harness(app_with_sequencing_dialog(), egui::Theme::Light);
+    harness.run();
+
+    assert_eq!(
+        harness.get_all_by_label("Cerrar").count(),
+        2,
+        "la ventana principal y el diálogo deben tener Cerrar"
+    );
+    assert_eq!(
+        harness.get_all_by_label("Minimizar").count(),
+        2,
+        "la ventana principal y el diálogo deben tener Minimizar"
+    );
+    assert_eq!(
+        harness.get_all_by_label("Maximizar").count(),
+        1,
+        "el diálogo no debe ofrecer Maximizar/restaurar"
+    );
+
+    let close = harness
+        .get_all_by_label("Cerrar")
+        .last()
+        .expect("el diálogo debe exponer un botón Cerrar");
+    close.click();
+    harness.run();
+
+    assert!(!harness.state().sequencing_dialog.open);
+}
+
 #[test]
 fn sequencing_dialog_empty_snapshot_light() {
     let mut harness = snapshot_harness(app_with_sequencing_dialog(), egui::Theme::Light);
@@ -1237,6 +1308,43 @@ fn assembly_dialog_with_primers_snapshot_dark() {
 }
 
 // Primer designer snapshots
+#[test]
+fn primer_designer_cancel_closes_the_dialog() {
+    let mut harness = snapshot_harness(app_with_primer_designer(), egui::Theme::Light);
+    harness.run();
+
+    harness
+        .get_all_by_label("Cancelar")
+        .last()
+        .expect("el diálogo debe exponer Cancelar")
+        .click();
+    harness.run();
+
+    assert_eq!(
+        harness.get_all_by_label("Cerrar").count(),
+        1,
+        "solo debe quedar el botón Cerrar de la ventana principal"
+    );
+}
+
+#[test]
+fn primer_designer_keeps_its_header_controls_on_screen() {
+    let mut harness = snapshot_harness(app_with_primer_designer(), egui::Theme::Light);
+    harness.run();
+
+    for label in ["Cerrar", "Minimizar"] {
+        let control = harness
+            .get_all_by_label(label)
+            .last()
+            .expect("el diálogo debe exponer sus controles");
+        let rect = control.rect();
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= WINDOW_SIZE.x,
+            "{label} fuera de la ventana: {rect:?}"
+        );
+    }
+}
+
 #[test]
 fn primer_designer_snapshot_light() {
     let app = app_with_primer_designer();

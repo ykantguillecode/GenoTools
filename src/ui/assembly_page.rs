@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use crate::ui::layout::{self, action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
 use crate::ui::theme::{self, palette, spacing};
+use crate::ui::window_frame::WindowFrame;
 use eframe::egui::{self, RichText};
 
 use crate::analysis::assembly_primers::{self, ExternalPrimerSites, InternalPrimer};
@@ -29,7 +30,7 @@ const DEFAULT_DESIGNED_OVERLAP: usize = 20;
 
 /// Sal del id raíz del modal. Es constante para conservar la identidad de
 /// la ventana entre frames y no depender de la pila de widgets.
-const MODAL_ID_SALT: &str = "gene-rs.overlap-assembly.modal";
+const MODAL_ID_SALT: &str = "genotools.overlap-assembly.modal";
 
 fn modal_id() -> egui::Id {
     egui::Id::NULL.with(MODAL_ID_SALT)
@@ -456,10 +457,13 @@ pub(crate) fn show(
     let max_height = overlay::body_max_height(ctx);
     let width = overlay::dialog_width(ctx, 680.0);
 
-    let modal = egui::Modal::new(modal_id()).show(ctx, |ui| {
-        ui.set_width(width);
-
-        egui::ScrollArea::both()
+    let response = WindowFrame::show_modal(
+        ctx,
+        modal_id(),
+        "Ensamblaje por solapamiento",
+        width,
+        |ui| {
+            egui::ScrollArea::both()
             .id_salt("assembly_modal_scroll")
             .max_height(max_height)
             .auto_shrink([false, true])
@@ -1078,9 +1082,10 @@ pub(crate) fn show(
                 }
                 }); // end Frame.show (card)
             }); // end scroll area
-        }); // end modal
+        },
+    ); // end modal
 
-    if matches!(assembly_action, Some(AssemblyAction::Create(_))) || modal.should_close() {
+    if matches!(assembly_action, Some(AssemblyAction::Create(_))) || response.close_requested {
         state.open = false;
     }
 

@@ -257,11 +257,15 @@ fn progressive_impl(
 
     let rows = entries
         .into_iter()
-        .map(|(_, name, sequence)| MsaRow {
-            name,
-            sequence: String::from_utf8(sequence).unwrap_or_default(),
+        .map(|(_, name, sequence)| match String::from_utf8(sequence) {
+            Ok(sequence) => Ok(MsaRow { name, sequence }),
+            Err(_) => Err(MsaError::InvalidSequence(name)),
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>();
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => return Some(Err(error)),
+    };
 
     Some(Ok(MsaResult {
         rows,
@@ -644,7 +648,7 @@ fn add_score(value: i32, penalty: i32) -> i32 {
 
 fn consensus_and_conservation(profile: &Profile) -> (String, Vec<f32>) {
     let columns = profile.columns();
-    let mut consensus = Vec::with_capacity(columns);
+    let mut consensus = String::with_capacity(columns);
     let mut conservation = Vec::with_capacity(columns);
 
     for column in 0..columns {
@@ -660,7 +664,7 @@ fn consensus_and_conservation(profile: &Profile) -> (String, Vec<f32>) {
         }
 
         if non_gap == 0 {
-            consensus.push(b'-');
+            consensus.push('-');
             conservation.push(0.0);
             continue;
         }
@@ -672,14 +676,11 @@ fn consensus_and_conservation(profile: &Profile) -> (String, Vec<f32>) {
             .map(|(residue, count)| (residue as u8, *count))
             .unwrap_or((b'-', 0));
 
-        consensus.push(best);
+        consensus.push(best as char);
         conservation.push(count as f32 / non_gap as f32);
     }
 
-    (
-        String::from_utf8(consensus).unwrap_or_default(),
-        conservation,
-    )
+    (consensus, conservation)
 }
 
 fn newick_name(name: &str) -> String {

@@ -27,7 +27,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "gene-rs",
+        "GenoTools",
         options,
         Box::new(|cc| {
             fonts::setup(&cc.egui_ctx);
@@ -41,9 +41,15 @@ fn main() -> eframe::Result {
                 egui::Theme::Light,
                 theme::visuals_for_theme(theme::Theme::Light),
             );
+            // En Linux, winit no informa del tema del sistema. Sin un fallback
+            // explícito, egui elige oscuro; el portal XDG decide claro/oscuro.
+            let fallback = theme::system_theme_fallback();
+            cc.egui_ctx
+                .options_mut(|options| options.fallback_theme = fallback);
             cc.egui_ctx.set_theme(egui::ThemePreference::System);
+            theme::watch_system_theme(cc.egui_ctx.clone());
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            Ok(Box::new(app::GeneRs::default()))
+            Ok(Box::new(app::GenoTools::default()))
         }),
     )
 }

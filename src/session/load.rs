@@ -226,7 +226,7 @@ mod tests {
 
     fn temporary_directory() -> PathBuf {
         let directory =
-            std::env::temp_dir().join(format!("gene-rs-load-test-{}", std::process::id(),));
+            std::env::temp_dir().join(format!("genotools-load-test-{}", std::process::id(),));
 
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -307,11 +307,11 @@ mod tests {
         save_session(&path, &[&first], None).unwrap();
 
         let manifest_json = r#"{
-            "format":"gene-rs-session",
+            "format":"genotools-session",
             "version":1,
             "created_at":"2026-01-01T00:00:00Z",
             "modified_at":"2026-01-01T00:00:00Z",
-            "application":"gene-rs",
+            "application":"GenoTools",
             "documents":[
                 {
                     "id":"document-0000",
@@ -382,11 +382,11 @@ mod tests {
         let path = directory.join("bad-doc.grsx");
 
         let manifest_json = r#"{
-            "format":"gene-rs-session",
+            "format":"genotools-session",
             "version":1,
             "created_at":"2026-01-01T00:00:00Z",
             "modified_at":"2026-01-01T00:00:00Z",
-            "application":"gene-rs",
+            "application":"GenoTools",
             "documents":[
                 {
                     "id":"document-0000",

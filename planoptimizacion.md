@@ -1,8 +1,8 @@
-Optimization Plan for gene-rs
+Optimization Plan for GenoTools
 
 Context
 
-The gene-rs codebase is a well-structured Rust GUI application for molecular biology sequence analysis (primers, alignments, assembly, sequencing). It uses egui/eframe 0.37 with a custom theming system and has extensive snapshot tests using egui_kittest. The user wants a fresh review for new optimizations and UI improvements, plus more snapshot tests.
+The GenoTools codebase is a well-structured Rust GUI application for molecular biology sequence analysis (primers, alignments, assembly, sequencing). It uses egui/eframe 0.37 with a custom theming system and has extensive snapshot tests using egui_kittest. The user wants a fresh review for new optimizations and UI improvements, plus more snapshot tests.
 
 Current State Summary
 
@@ -10,7 +10,7 @@ Current State Summary
 - UI: 49 UI modules including tabs, dialogs, pages, components, layout, theme
 - Testing: ~60 snapshot tests covering home, sequences, dialogs, results pages, keyboard accessibility
 - Theming: Semantic palette (Dark/Light ~VS Code), spacing tokens, custom Visuals
-- State: App-level (GeneRs), Document-level (Document), Dialog-level (separate state structs)
+- State: App-level (GenoTools), Document-level (Document), Dialog-level (separate state structs)
 
 Recommended Optimizations
 

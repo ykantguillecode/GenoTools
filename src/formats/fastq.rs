@@ -20,20 +20,16 @@ pub enum QualityEncoding {
 
 impl QualityEncoding {
     /// Convert a quality character to a Phred score.
-    pub fn to_phred(self, c: u8) -> Result<u8, FastqError> {
-        let q = match self {
-            QualityEncoding::Phred33 => c.saturating_sub(33),
-            QualityEncoding::Phred64 => c.saturating_sub(64),
+    ///
+    /// Returns `None` for characters below the encoding offset or above Q93;
+    /// treating them as Q0 would silently accept corrupted quality strings.
+    pub fn to_phred(self, c: u8) -> Option<u8> {
+        let offset = match self {
+            QualityEncoding::Phred33 => 33,
+            QualityEncoding::Phred64 => 64,
         };
-        if q > 93 {
-            return Err(FastqError::QualityOutOfRange {
-                path: String::new(),
-                record: 0,
-                line: 0,
-                encoding: self,
-            });
-        }
-        Ok(q)
+
+        c.checked_sub(offset).filter(|&score| score <= 93)
     }
 }
 
@@ -118,7 +114,6 @@ pub struct FastqReader<R: BufRead> {
     // Reusable buffers
     header_buf: String,
     sequence_buf: String,
-    plus_buf: String,
     quality_buf: String,
 }
 
@@ -133,7 +128,6 @@ impl<R: BufRead> FastqReader<R> {
             line_number: 0,
             header_buf: String::new(),
             sequence_buf: String::new(),
-            plus_buf: String::new(),
             quality_buf: String::new(),
         }
     }
@@ -211,7 +205,6 @@ impl<R: BufRead> FastqReader<R> {
             }
             let line = line_buf.trim_end_matches('\n').trim_end_matches('\r');
             if line.starts_with('+') {
-                self.plus_buf = line.to_owned();
                 break;
             }
             // Collect valid characters first to avoid borrow conflict
@@ -258,15 +251,15 @@ impl<R: BufRead> FastqReader<R> {
                 .trim_end_matches('\r');
             quality_len += line.len();
             for c in line.chars() {
-                let q =
-                    self.encoding
-                        .to_phred(c as u8)
-                        .map_err(|_| FastqError::QualityOutOfRange {
-                            path: self.path.clone(),
-                            record: self.record_count + 1,
-                            line: self.line_number,
-                            encoding: self.encoding,
-                        })?;
+                let q = u8::try_from(c)
+                    .ok()
+                    .and_then(|byte| self.encoding.to_phred(byte))
+                    .ok_or_else(|| FastqError::QualityOutOfRange {
+                        path: self.path.clone(),
+                        record: self.record_count + 1,
+                        line: self.line_number,
+                        encoding: self.encoding,
+                    })?;
                 record.qualities.push(q);
             }
             self.quality_buf.clear();
@@ -420,61 +413,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_real_fastq_file() {
-        use std::fs::File;
-        use std::io::BufReader;
-        use std::path::Path;
-
-        let path = Path::new("/tmp/test.fastq");
-        if !path.exists() {
-            eprintln!("Test file not found, skipping");
-            return;
-        }
-        let file = File::open(path).unwrap();
-        let reader = BufReader::new(file);
-        let mut fastq_reader = FastqReader::new(reader, QualityEncoding::Phred33);
-        fastq_reader.set_path(path);
-
-        let mut record = FastqRecord::default();
-        let mut count = 0;
-        while fastq_reader.read_into(&mut record).unwrap() {
-            count += 1;
-            eprintln!(
-                "Record {}: id={}, seq_len={}, qual_len={}",
-                count,
-                record.id,
-                record.sequence.len(),
-                record.qualities.len()
-            );
-        }
-        assert_eq!(count, 2, "Expected 2 records in test.fastq");
+    fn quality_below_encoding_offset_is_rejected() {
+        assert_eq!(QualityEncoding::Phred33.to_phred(b' '), None);
+        assert_eq!(QualityEncoding::Phred64.to_phred(b'?'), None);
     }
 
     #[test]
-    fn parse_gzipped_fastq_file() {
-        use std::path::Path;
+    fn non_ascii_quality_is_rejected() {
+        let fastq = "@r\nACGT\n+\nII\u{100}I\n";
 
-        let path = Path::new("/tmp/test.fastq.gz");
-        if !path.exists() {
-            eprintln!("Test file not found, skipping");
-            return;
-        }
-        let reader = open_fastq(path).unwrap();
-        let mut fastq_reader = FastqReader::new(reader, QualityEncoding::Phred33);
-        fastq_reader.set_path(path);
-
-        let mut record = FastqRecord::default();
-        let mut count = 0;
-        while fastq_reader.read_into(&mut record).unwrap() {
-            count += 1;
-            eprintln!(
-                "Record {}: id={}, seq_len={}, qual_len={}",
-                count,
-                record.id,
-                record.sequence.len(),
-                record.qualities.len()
-            );
-        }
-        assert_eq!(count, 2, "Expected 2 records in test.fastq.gz");
+        assert!(matches!(
+            parse_all(fastq, QualityEncoding::Phred33),
+            Err(FastqError::QualityOutOfRange { .. })
+        ));
     }
 }

@@ -2,7 +2,7 @@
 
 ## Project
 
-**gene-rs** is a Rust desktop application for editing and analyzing biological sequences.
+**GenoTools** is a Rust desktop application for editing and analyzing biological sequences.
 
 It uses Rust, `eframe`/`egui`, `serde`/`serde_json`, `zip`, `rfd`, and `image`.
 

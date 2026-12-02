@@ -1,5 +1,6 @@
 //! Sequencing report types.
 
+use crate::analysis::sequencing::histogram::length_bin_bounds;
 use crate::formats::abi::ChromatogramData;
 use crate::formats::fastq::QualityEncoding;
 use serde::{Deserialize, Serialize};
@@ -88,13 +89,10 @@ pub struct FileSummary {
     pub q30_fraction: f64,
 }
 
-/// Generic histogram.
+/// Histogram stored in a sequencing report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Histogram {
     pub bins: Vec<u64>,
-    pub min: Option<f64>,
-    pub max: Option<f64>,
-    pub sum: f64,
     pub count: u64,
 }
 
@@ -120,17 +118,25 @@ impl ConsensusSequence {
     }
 }
 
-/// Paired-read consensus with merged chromatogram data.
+/// Paired-read consensus. It intentionally has no chromatogram: the trace
+/// belongs to a single read, not to the merged consensus.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedConsensus {
     pub sequence: String,
     pub quality: Vec<f32>,
     pub confidence: Vec<f32>,
-    pub coverage: Vec<usize>,        // 1 or 2 (forward only, reverse only, or both)
-    pub chromatogram: Option<ChromatogramData>,  // merged traces
-    pub forward_chromatogram: Option<ChromatogramData>,
-    pub reverse_chromatogram: Option<ChromatogramData>,
-    pub alignment: Vec<(usize, usize)>,  // (forward_pos, reverse_pos) alignment pairs
+    pub coverage: Vec<usize>, // 1 or 2 (forward only, reverse only, or both)
+}
+
+/// A single read that can be opened in the SnapGene-style sequence view.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SequencingReadView {
+    pub name: String,
+    pub sequence: String,
+    #[serde(default)]
+    pub quality: Vec<u8>,
+    #[serde(default)]
+    pub chromatogram: Option<ChromatogramData>,
 }
 
 /// Complete sequencing analysis report.
@@ -146,24 +152,67 @@ pub struct SequencingReport {
     pub warnings: Vec<SequencingWarning>,
     /// Consensus sequence derived from all reads (single-end or merged paired-end).
     pub consensus: Option<ConsensusSequence>,
+    /// Individual ABI reads with raw traces, for the sequence + chromatogram view.
+    #[serde(default)]
+    pub reads: Vec<SequencingReadView>,
     /// Paired-read consensuses for each forward/reverse pair.
     pub paired_consensuses: Vec<PairedConsensus>,
 }
 
 impl SequencingReport {
-    /// Get median length from histogram.
+    /// Approximate median length from the binned histogram.
+    ///
+    /// Bins above 1000 bp cover ten bases, so their midpoint is used instead
+    /// of the bin index.
     pub fn median_length(&self) -> usize {
-        if self.length_histogram.count == 0 {
-            return 0;
+        median_from_bins(
+            &self.length_histogram.bins,
+            self.length_histogram.count,
+            self.totals.max_length,
+        )
+    }
+}
+
+fn median_from_bins(bins: &[u64], count: u64, max_length: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+
+    let mid = count.div_ceil(2);
+    let mut cumulative = 0u64;
+    for (index, &bin) in bins.iter().enumerate() {
+        cumulative += bin;
+        if cumulative >= mid {
+            let (start, end) = length_bin_bounds(index);
+            let midpoint = (start + end) / 2;
+            return if max_length > 0 {
+                midpoint.min(max_length)
+            } else {
+                midpoint
+            };
         }
-        let mid = self.length_histogram.count.div_ceil(2);
-        let mut cum = 0u64;
-        for (i, &bin) in self.length_histogram.bins.iter().enumerate() {
-            cum += bin;
-            if cum >= mid {
-                return i;
-            }
-        }
-        self.totals.max_length
+    }
+
+    max_length
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn median_uses_the_midpoint_of_ten_base_bins() {
+        let mut bins = vec![0; 1003];
+        bins[1001] = 2;
+
+        assert_eq!(median_from_bins(&bins, 2, 2000), 1005);
+    }
+
+    #[test]
+    fn median_uses_exact_one_base_bins() {
+        let mut bins = vec![0; 200];
+        bins[150] = 3;
+
+        assert_eq!(median_from_bins(&bins, 3, 150), 150);
     }
 }

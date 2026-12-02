@@ -14,6 +14,7 @@
 /// cc.egui_ctx.set_visuals_of(Theme::Dark, visuals_for_theme(Theme::Dark));
 /// cc.egui_ctx.set_visuals_of(Theme::Light, visuals_for_theme(Theme::Light));
 /// cc.egui_ctx.set_theme(eframe::egui::ThemePreference::System);
+/// watch_system_theme(cc.egui_ctx.clone());
 /// setup_text_styles(&cc.egui_ctx);
 /// ```
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
@@ -159,6 +160,89 @@ pub fn palette(ui: &egui::Ui) -> Palette {
     match ui.style().visuals.dark_mode {
         true => Palette::DARK,
         false => Palette::LIGHT,
+    }
+}
+
+/// Theme to use when the windowing backend does not report the OS theme.
+///
+/// On Linux, winit reports no system theme. Without an explicit fallback,
+/// egui uses `Theme::Dark`, so the app is dark even on light desktops.
+/// Prefer the XDG portal's color scheme; when the desktop has no explicit
+/// preference (or the portal is unavailable), default to light.
+pub fn system_theme_fallback() -> egui::Theme {
+    #[cfg(target_os = "linux")]
+    {
+        match dark_light::detect() {
+            Ok(dark_light::Mode::Dark) => egui::Theme::Dark,
+            Ok(dark_light::Mode::Light) | Ok(dark_light::Mode::Unspecified) | Err(_) => {
+                egui::Theme::Light
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        egui::Theme::Dark
+    }
+}
+
+/// Keep the live UI in sync with the OS appearance.
+///
+/// On Linux, winit does not report system theme changes. The XDG desktop
+/// portal exposes the current color scheme and emits a signal when it
+/// changes, so listen to it instead of waiting for a restart.
+#[cfg(target_os = "linux")]
+pub fn watch_system_theme(ctx: egui::Context) {
+    let _ = std::thread::Builder::new()
+        .name("genotools-theme-watcher".to_owned())
+        .spawn(move || {
+            // Close the small race between startup detection and subscription.
+            if let Ok(mode) = dark_light::detect() {
+                apply_system_mode(&ctx, mode);
+            }
+
+            let Ok(watcher) = dark_light::subscribe() else {
+                return;
+            };
+
+            for mode in watcher.iter() {
+                apply_system_mode(&ctx, mode);
+            }
+        });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn watch_system_theme(_ctx: egui::Context) {}
+
+#[cfg(target_os = "linux")]
+fn apply_system_mode(ctx: &egui::Context, mode: dark_light::Mode) {
+    let preference = match mode {
+        dark_light::Mode::Dark => egui::ThemePreference::Dark,
+        dark_light::Mode::Light => egui::ThemePreference::Light,
+        // No explicit preference: keep the current theme.
+        dark_light::Mode::Unspecified => return,
+    };
+
+    ctx.set_theme(preference);
+    ctx.request_repaint();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_theme_changes_apply_to_live_context() {
+        let ctx = egui::Context::default();
+
+        apply_system_mode(&ctx, dark_light::Mode::Dark);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+
+        apply_system_mode(&ctx, dark_light::Mode::Light);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+
+        apply_system_mode(&ctx, dark_light::Mode::Unspecified);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
     }
 }
 
