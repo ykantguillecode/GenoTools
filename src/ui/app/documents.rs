@@ -2,8 +2,9 @@ use super::*;
 
 use crate::ui::layout;
 use crate::ui::overlay;
+use crate::ui::window_frame::WindowFrame;
 
-impl GeneRs {
+impl GenoTools {
     pub(super) fn unique_document_name(&self, base: &str) -> String {
         let candidate = |suffix: &str| format!("{base} ({suffix})");
         let mut name = candidate("copia");
@@ -122,7 +123,7 @@ impl GeneRs {
                     .and_then(|value| value.to_str())
                     .unwrap_or("session-v2.grsx"),
             )
-            .add_filter("gene-rs session", &["grsx"])
+            .add_filter("GenoTools session", &["grsx"])
             .save_file()
         else {
             return;
@@ -282,26 +283,32 @@ impl GeneRs {
         let Some((path, warning)) = self.pending_export.clone() else {
             return;
         };
-        let mut choice = None;
+        let response = WindowFrame::show_modal(
+            ctx,
+            egui::Id::NULL.with("export_warning"),
+            "Información que no se exportará",
+            overlay::dialog_width(ctx, 460.0),
+            |ui| {
+                let mut choice = None;
+                ui.label(warning);
 
-        let modal = egui::Modal::new(egui::Id::NULL.with("export_warning")).show(ctx, |ui| {
-            ui.set_width(overlay::dialog_width(ctx, 460.0));
-            ui.heading("Información que no se exportará");
-            ui.label(warning);
+                ui.add_space(spacing::SP_MD);
+                let (continue_clicked, _, secondary) =
+                    layout::dialog_action_bar(ui, "Continuar", None, &["Cancelar"]);
 
-            ui.add_space(spacing::SP_MD);
-            let (continue_clicked, _, secondary) =
-                layout::dialog_action_bar(ui, "Continuar", None, &["Cancelar"]);
+                if continue_clicked {
+                    choice = Some(true);
+                }
+                if secondary.first().copied().unwrap_or(false) {
+                    choice = Some(false);
+                }
 
-            if continue_clicked {
-                choice = Some(true);
-            }
-            if secondary.first().copied().unwrap_or(false) {
-                choice = Some(false);
-            }
-        });
+                choice
+            },
+        );
 
-        if choice.is_none() && modal.should_close() {
+        let mut choice = response.inner;
+        if choice.is_none() && response.close_requested {
             choice = Some(false);
         }
 
@@ -437,53 +444,56 @@ impl GeneRs {
             return;
         }
 
-        let mut choice = None;
+        let response = WindowFrame::show_modal(
+            ctx,
+            egui::Id::NULL.with("quit_modal"),
+            "Cambios pendientes",
+            overlay::dialog_width(ctx, 460.0),
+            |ui| {
+                let mut choice = None;
 
-        let modal = egui::Modal::new(egui::Id::NULL.with("quit_modal")).show(ctx, |ui| {
-            ui.set_width(overlay::dialog_width(ctx, 460.0));
+                ui.label("Estos documentos contienen cambios sin guardar:");
 
-            ui.heading("Cambios pendientes");
+                for name in &names {
+                    ui.label(format!("• {name}",));
+                }
 
-            ui.add_space(spacing::SP_XS);
+                ui.add_space(spacing::SP_SM);
 
-            ui.label("Estos documentos contienen cambios sin guardar:");
-
-            for name in &names {
-                ui.label(format!("• {name}",));
-            }
-
-            ui.add_space(spacing::SP_SM);
-
-            ui.weak(
-                "Guardar escribe la sesión completa en un archivo .grsx, \
+                ui.weak(
+                    "Guardar escribe la sesión completa en un archivo .grsx, \
                  incluyendo anotaciones, primers y condiciones de PCR. \
                  Exportar las secuencias no conserva todos esos datos.",
-            );
+                );
 
-            ui.add_space(spacing::SP_MD);
+                ui.add_space(spacing::SP_MD);
 
-            let (save, discard, secondary) = layout::dialog_action_bar(
-                ui,
-                "Guardar",
-                Some("Descartar y salir"),
-                &["Exportar secuencias…", "Cancelar"],
-            );
+                let (save, discard, secondary) = layout::dialog_action_bar(
+                    ui,
+                    "Guardar",
+                    Some("Descartar y salir"),
+                    &["Exportar secuencias…", "Cancelar"],
+                );
 
-            if save {
-                choice = Some(Choice::SaveSession);
-            }
-            if discard {
-                choice = Some(Choice::Discard);
-            }
-            if secondary.first().copied().unwrap_or(false) {
-                choice = Some(Choice::Export);
-            }
-            if secondary.get(1).copied().unwrap_or(false) {
-                choice = Some(Choice::Cancel);
-            }
-        });
+                if save {
+                    choice = Some(Choice::SaveSession);
+                }
+                if discard {
+                    choice = Some(Choice::Discard);
+                }
+                if secondary.first().copied().unwrap_or(false) {
+                    choice = Some(Choice::Export);
+                }
+                if secondary.get(1).copied().unwrap_or(false) {
+                    choice = Some(Choice::Cancel);
+                }
 
-        if choice.is_none() && modal.should_close() {
+                choice
+            },
+        );
+
+        let mut choice = response.inner;
+        if choice.is_none() && response.close_requested {
             choice = Some(Choice::Cancel);
         }
 

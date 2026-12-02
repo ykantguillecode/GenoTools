@@ -6,14 +6,8 @@ use crate::analysis::sequencing::{SequencingReport, SequencingWarning};
 
 /// Write a file atomically (write to temp, then rename).
 pub fn write_atomically(path: &Path, contents: &str) -> Result<(), String> {
-    let tmp_path = path.with_extension(format!(
-        "{}.tmp",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("tmp")
-    ));
-    std::fs::write(&tmp_path, contents)
-        .map_err(|e| format!("No se pudo escribir archivo temporal: {e}"))?;
-    std::fs::rename(&tmp_path, path).map_err(|e| format!("No se pudo mover archivo: {e}"))?;
-    Ok(())
+    crate::export::write_atomically(path, contents.as_bytes())
+        .map_err(|error| format!("No se pudo escribir {}: {error}", path.display()))
 }
 
 /// Export report to Markdown.
@@ -200,27 +194,19 @@ mod tests {
             ],
             quality_histogram: Histogram {
                 bins: vec![0; 94],
-                min: Some(0.0),
-                max: Some(93.0),
-                sum: 0.0,
                 count: 0,
             },
             length_histogram: Histogram {
                 bins: vec![0; 101],
-                min: Some(50.0),
-                max: Some(150.0),
-                sum: 10000.0,
                 count: 100,
             },
             gc_histogram: Histogram {
                 bins: vec![0; 101],
-                min: Some(0.0),
-                max: Some(100.0),
-                sum: 5000.0,
                 count: 100,
             },
             warnings: vec![],
             consensus: None,
+            reads: Vec::new(),
             paired_consensuses: Vec::new(),
         }
     }

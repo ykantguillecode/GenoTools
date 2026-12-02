@@ -27,7 +27,7 @@ fn temporary_directory() -> PathBuf {
 
     let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
     let directory =
-        std::env::temp_dir().join(format!("gene-rs-session-it-{}-{id}", std::process::id(),));
+        std::env::temp_dir().join(format!("genotools-session-it-{}-{id}", std::process::id(),));
 
     std::fs::create_dir_all(&directory).unwrap();
 
@@ -104,7 +104,7 @@ fn pcr_provenance(document: &Document) -> Provenance {
 
     Provenance::Pcr(PcrProvenance {
         created_at: "2026-01-01T00:00:00Z".to_owned(),
-        application: "gene-rs-test".to_owned(),
+        application: "GenoTools-test".to_owned(),
         template: TemplateRef::new(sequence, None),
         forward: PrimerRef::new(forward, Some((0, Strand::Forward)), &[]),
         reverse: PrimerRef::new(reverse, Some((12, Strand::Reverse)), &[]),
@@ -284,11 +284,11 @@ fn invalid_session_does_not_return_documents() {
         .add_text(
             super::MANIFEST_ENTRY,
             r#"{
-                "format":"gene-rs-session",
+                "format":"genotools-session",
                 "version":1,
                 "created_at":"2026-01-01T00:00:00Z",
                 "modified_at":"2026-01-01T00:00:00Z",
-                "application":"gene-rs",
+                "application":"GenoTools",
                 "documents":[
                     {
                         "id":"document-0000",

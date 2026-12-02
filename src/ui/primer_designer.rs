@@ -9,15 +9,15 @@ use crate::analysis::primer_design::{self, DesignOptions, DesignReport, PrimerPa
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
+use crate::ui::layout::collapsing_header;
 use crate::ui::primer_preview::PrimerPreview;
 use crate::ui::sequence_viewer::{
     PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_primers, draw_ruler, draw_strands,
 };
-use crate::ui::layout::collapsing_header;
 use crate::ui::theme::spacing;
+use crate::ui::window_frame::WindowFrame;
 use eframe::egui;
 
-const FOOTER_HEIGHT: f32 = 68.0;
 const PANEL_GAP: f32 = 14.0;
 
 pub enum DesignerResult {
@@ -99,58 +99,48 @@ impl PrimerDesigner {
         let mut result = None;
 
         let available = ctx.content_rect().size();
-        let dialog_width = (available.x - 40.0).clamp(800.0, 1200.0);
-        let content_height = (available.y - 170.0).clamp(400.0, 700.0);
+        // El ancho incluye el marco del diálogo; deja margen para que los
+        // controles de la cabecera nunca queden fuera de la ventana.
+        let dialog_width = (available.x - 56.0).clamp(520.0, 1200.0);
+        let content_height = (available.y - 170.0).clamp(300.0, 700.0);
+        let mut add = false;
+        let mut cancel = false;
 
-        let modal = egui::Modal::new(egui::Id::NULL.with("primer_designer")).show(ctx, |ui| {
-            ui.set_width(dialog_width);
+        let response = WindowFrame::show_modal(
+            ctx,
+            egui::Id::NULL.with("primer_designer"),
+            "Diseñar pareja de primers",
+            dialog_width,
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(content_height)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        self.contents(ui, seq, reaction);
+                    });
 
-            // Title bar
-            ui.vertical_centered(|ui| {
-                ui.add_space(spacing::SP_XS);
-                ui.heading("Diseñar pareja de primers");
-                ui.add_space(spacing::SP_XS);
-            });
-            ui.separator();
-            ui.add_space(spacing::SP_SM);
-
-            let mut add = false;
-            let mut cancel = false;
-
-            egui::ScrollArea::vertical()
-                .max_height(content_height)
-                .auto_shrink([false, true])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .show(ui, |ui| {
-                    self.contents(ui, seq, reaction, &mut add, &mut cancel);
-                });
-
-            ui.add_space(spacing::SP_MD);
-            ui.separator();
-            ui.add_space(spacing::SP_SM);
-
-            // Action bar
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancelar").clicked() {
-                    cancel = true;
-                }
                 ui.add_space(spacing::SP_SM);
-                if ui.add_enabled(add, egui::Button::new("Añadir pareja")).clicked() {
-                    match self.build_pair(items) {
-                        Ok((forward, reverse)) => {
-                            result = Some(DesignerResult::AddPair { forward, reverse });
-                        }
-                        Err(error) => {
-                            self.error = Some(error);
-                        }
-                    }
-                }
-            });
-        });
+                ui.separator();
+                ui.add_space(spacing::SP_XS);
+                self.footer_ui(ui, &mut add, &mut cancel);
+            },
+        );
 
-        if modal.should_close() {
+        if response.close_requested || cancel {
             self.close();
             return Some(DesignerResult::Cancel);
+        }
+
+        if add {
+            match self.build_pair(items) {
+                Ok((forward, reverse)) => {
+                    result = Some(DesignerResult::AddPair { forward, reverse });
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                }
+            }
         }
 
         result
@@ -165,14 +155,7 @@ impl PrimerDesigner {
         // The caller should clear the designer state when None is returned
     }
 
-    fn contents(
-        &mut self,
-        ui: &mut egui::Ui,
-        seq: &Sequence,
-        reaction: &TmParams,
-        add: &mut bool,
-        cancel: &mut bool,
-    ) {
+    fn contents(&mut self, ui: &mut egui::Ui, seq: &Sequence, reaction: &TmParams) {
         ui.spacing_mut().item_spacing.y = 5.0;
 
         ui.horizontal_wrapped(|ui| {
@@ -235,7 +218,7 @@ impl PrimerDesigner {
 
         ui.separator();
 
-        let body_height = (ui.available_height() - FOOTER_HEIGHT).max(0.0);
+        let body_height = ui.available_height().max(0.0);
 
         let body_width = ui.available_width();
 
@@ -248,9 +231,6 @@ impl PrimerDesigner {
                 self.workspace_ui(ui, seq, reaction, body_height);
             },
         );
-
-        ui.separator();
-        self.footer_ui(ui, add, cancel);
     }
 
     fn workspace_ui(
@@ -471,100 +451,123 @@ impl PrimerDesigner {
     }
 
     fn options_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_top(|ui| {
-            ui.group(|ui| {
-                ui.label("Longitud y búsqueda");
+        let width = ui.available_width();
 
-                egui::Grid::new("designer_length_options")
-                    .num_columns(2)
-                    .spacing([10.0, 5.0])
-                    .show(ui, |ui| {
-                        ui.label("Mínima");
-                        ui.add(egui::DragValue::new(&mut self.options.min_len).range(2..=100));
-                        ui.end_row();
-
-                        ui.label("Preferida");
-                        ui.add(
-                            egui::DragValue::new(&mut self.options.preferred_len).range(2..=100),
-                        );
-                        ui.end_row();
-
-                        ui.label("Máxima");
-                        ui.add(egui::DragValue::new(&mut self.options.max_len).range(2..=100));
-                        ui.end_row();
-
-                        ui.label("Flanco por lado");
-                        ui.add(
-                            egui::DragValue::new(&mut self.options.flank)
-                                .range(1..=500)
-                                .suffix(" pb"),
-                        );
-                        ui.end_row();
-                    });
+        if width >= 980.0 {
+            ui.horizontal_top(|ui| {
+                self.length_options_ui(ui);
+                self.temperature_options_ui(ui);
+                self.product_options_ui(ui);
             });
-
-            ui.group(|ui| {
-                ui.label("Temperatura");
-
-                egui::Grid::new("designer_temperature_options")
-                    .num_columns(2)
-                    .spacing([10.0, 5.0])
-                    .show(ui, |ui| {
-                        ui.label("Tm mínima");
-                        temperature(ui, &mut self.options.min_tm);
-                        ui.end_row();
-
-                        ui.label("Tm preferida");
-                        temperature(ui, &mut self.options.preferred_tm);
-                        ui.end_row();
-
-                        ui.label("Tm máxima");
-                        temperature(ui, &mut self.options.max_tm);
-                        ui.end_row();
-
-                        ui.label("ΔTm máxima");
-                        ui.add(
-                            egui::DragValue::new(&mut self.options.max_tm_difference)
-                                .range(0.0..=30.0)
-                                .speed(0.1)
-                                .suffix(" °C"),
-                        );
-                        ui.end_row();
-                    });
+        } else if width >= 640.0 {
+            ui.horizontal_top(|ui| {
+                self.length_options_ui(ui);
+                self.temperature_options_ui(ui);
             });
+            ui.add_space(6.0);
+            self.product_options_ui(ui);
+        } else {
+            self.length_options_ui(ui);
+            self.temperature_options_ui(ui);
+            self.product_options_ui(ui);
+        }
+    }
 
-            ui.group(|ui| {
-                ui.label("GC y producto");
+    fn length_options_ui(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.label("Longitud y búsqueda");
 
-                egui::Grid::new("designer_product_options")
-                    .num_columns(2)
-                    .spacing([10.0, 5.0])
-                    .show(ui, |ui| {
-                        ui.label("GC mínimo");
-                        percentage(ui, &mut self.options.min_gc);
-                        ui.end_row();
+            egui::Grid::new("designer_length_options")
+                .num_columns(2)
+                .spacing([10.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("Mínima");
+                    ui.add(egui::DragValue::new(&mut self.options.min_len).range(2..=100));
+                    ui.end_row();
 
-                        ui.label("GC máximo");
-                        percentage(ui, &mut self.options.max_gc);
-                        ui.end_row();
+                    ui.label("Preferida");
+                    ui.add(egui::DragValue::new(&mut self.options.preferred_len).range(2..=100));
+                    ui.end_row();
 
-                        ui.label("Producto mínimo");
-                        ui.add(
-                            egui::DragValue::new(&mut self.options.min_product)
-                                .range(1..=1_000_000)
-                                .suffix(" pb"),
-                        );
-                        ui.end_row();
+                    ui.label("Máxima");
+                    ui.add(egui::DragValue::new(&mut self.options.max_len).range(2..=100));
+                    ui.end_row();
 
-                        ui.label("Producto máximo");
-                        ui.add(
-                            egui::DragValue::new(&mut self.options.max_product)
-                                .range(1..=1_000_000)
-                                .suffix(" pb"),
-                        );
-                        ui.end_row();
-                    });
-            });
+                    ui.label("Flanco por lado");
+                    ui.add(
+                        egui::DragValue::new(&mut self.options.flank)
+                            .range(1..=500)
+                            .suffix(" pb"),
+                    );
+                    ui.end_row();
+                });
+        });
+    }
+
+    fn temperature_options_ui(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.label("Temperatura");
+
+            egui::Grid::new("designer_temperature_options")
+                .num_columns(2)
+                .spacing([10.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("Tm mínima");
+                    temperature(ui, &mut self.options.min_tm);
+                    ui.end_row();
+
+                    ui.label("Tm preferida");
+                    temperature(ui, &mut self.options.preferred_tm);
+                    ui.end_row();
+
+                    ui.label("Tm máxima");
+                    temperature(ui, &mut self.options.max_tm);
+                    ui.end_row();
+
+                    ui.label("ΔTm máxima");
+                    ui.add(
+                        egui::DragValue::new(&mut self.options.max_tm_difference)
+                            .range(0.0..=30.0)
+                            .speed(0.1)
+                            .suffix(" °C"),
+                    );
+                    ui.end_row();
+                });
+        });
+    }
+
+    fn product_options_ui(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.label("GC y producto");
+
+            egui::Grid::new("designer_product_options")
+                .num_columns(2)
+                .spacing([10.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label("GC mínimo");
+                    percentage(ui, &mut self.options.min_gc);
+                    ui.end_row();
+
+                    ui.label("GC máximo");
+                    percentage(ui, &mut self.options.max_gc);
+                    ui.end_row();
+
+                    ui.label("Producto mínimo");
+                    ui.add(
+                        egui::DragValue::new(&mut self.options.min_product)
+                            .range(1..=1_000_000)
+                            .suffix(" pb"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Producto máximo");
+                    ui.add(
+                        egui::DragValue::new(&mut self.options.max_product)
+                            .range(1..=1_000_000)
+                            .suffix(" pb"),
+                    );
+                    ui.end_row();
+                });
         });
     }
 

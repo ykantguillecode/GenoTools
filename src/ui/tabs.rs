@@ -2,12 +2,12 @@ use crate::ui::layout::icon_button;
 use crate::ui::theme::spacing;
 use eframe::egui;
 
-use crate::app::{GeneRs, Tab};
+use crate::app::{GenoTools, Tab};
 use crate::home::HomeAction;
 
 /// Render the tab bar content (without Panel::top).
 /// Call this inside a root Panel::top for proper layout.
-pub fn show_contents(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
+pub fn show_contents(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     ui.add_space(spacing::SP_XS);
 
     let last_active_id = ui.make_persistent_id("tabs_last_active");
@@ -52,7 +52,7 @@ pub fn show_contents(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
 }
 
 /// Panel raíz de pestañas; debe llamarse antes del CentralPanel.
-pub fn show(ui: &mut egui::Ui, app: &GeneRs, action: &mut HomeAction) {
+pub fn show(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     egui::Panel::top("tab_bar")
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {

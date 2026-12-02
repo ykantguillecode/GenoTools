@@ -301,7 +301,7 @@ mod tests {
 
     fn temporary_directory() -> PathBuf {
         let directory =
-            std::env::temp_dir().join(format!("gene-rs-session-test-{}", std::process::id(),));
+            std::env::temp_dir().join(format!("genotools-session-test-{}", std::process::id(),));
 
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn failed_replacement_preserves_destination_and_cleans_temporary() {
         let directory =
-            std::env::temp_dir().join(format!("gene-rs-atomic-save-{}", std::process::id()));
+            std::env::temp_dir().join(format!("genotools-atomic-save-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("existing.grsx");
         std::fs::create_dir(&path).unwrap();

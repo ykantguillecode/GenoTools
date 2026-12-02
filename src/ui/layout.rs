@@ -1,9 +1,9 @@
 //! Layout helpers — reusable spatial patterns for consistent screens.
 //!
-//! These are thin wrappers around egui primitives that enforce the
-//! spacing tokens and alignment rules from egui-layout skill.
+//! These are thin wrappers around egui primitives that enforce the app's
+//! spacing tokens and alignment conventions.
 
-use crate::ui::theme::{palette, spacing};
+use crate::ui::theme::spacing;
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, RichText, Stroke, Ui, Vec2,
     text::{LayoutJob, TextFormat, TextWrapping},
@@ -419,34 +419,6 @@ pub fn divider(ui: &mut Ui, label: Option<&str>) {
         }
     });
     ui.add_space(spacing::SP_XS);
-}
-
-/// Consistent modal/dialog frame.
-/// Use for dialog contents to ensure consistent padding, background, and border.
-#[allow(dead_code)]
-pub fn modal_frame(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    let p = palette(ui);
-    egui::Frame::new()
-        .fill(p.bg)
-        .stroke(Stroke::new(1.0, p.border_strong))
-        .corner_radius(6.0)
-        .inner_margin(spacing::SP_LG)
-        .show(ui, add_contents);
-}
-
-/// Export actions row: primary buttons that open save dialogs.
-/// `actions` is a slice of (label, save_dialog_closure).
-/// The closure should return Some(path) if user confirmed, None if cancelled.
-#[allow(dead_code)]
-pub fn export_actions(ui: &mut Ui, actions: &[(&str, &dyn Fn() -> Option<std::path::PathBuf>)]) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing::SP_SM;
-        for (label, save_dialog) in actions {
-            if primary_action(ui, label) {
-                let _ = save_dialog();
-            }
-        }
-    });
 }
 
 #[cfg(test)]

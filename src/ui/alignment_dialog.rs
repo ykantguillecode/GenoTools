@@ -4,6 +4,7 @@ use crate::analysis::alignment::{AlignmentConfig, AlignmentMode, SubstitutionMat
 use crate::analysis::msa::MsaInput;
 use crate::model::SeqKind;
 use crate::ui::theme::{palette, spacing};
+use crate::ui::window_frame::WindowFrame;
 use eframe::egui::{self, FontId, Ui};
 
 /// Estado del diálogo de alineamiento.
@@ -203,56 +204,51 @@ pub fn show(
     let dialog_width = (available.x - 40.0).clamp(360.0, 540.0);
     let content_height = (available.y - 170.0).clamp(100.0, 420.0);
 
-    let modal = egui::Modal::new(egui::Id::NULL.with("alignment_dialog")).show(ctx, |ui| {
-        ui.set_width(dialog_width);
-
-        // Title bar area
-        ui.vertical_centered(|ui| {
-            ui.add_space(spacing::SP_XS);
-            ui.heading("Alinear secuencias");
-            ui.add_space(spacing::SP_XS);
-        });
-        ui.separator();
-        ui.add_space(spacing::SP_SM);
-
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut state.mode, 0, "Pareado");
-            ui.selectable_value(&mut state.mode, 1, "Múltiples secuencias");
-        });
-        ui.add_space(spacing::SP_SM);
-
-        egui::ScrollArea::vertical()
-            .max_height(content_height)
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .show(ui, |ui| match state.mode {
-                0 => show_pairwise(ui, state, seq_doc_infos),
-                _ => show_multiple(ui, state, seq_doc_infos),
+    let response = WindowFrame::show_modal(
+        ctx,
+        egui::Id::NULL.with("alignment_dialog"),
+        "Alinear secuencias",
+        dialog_width,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut state.mode, 0, "Pareado");
+                ui.selectable_value(&mut state.mode, 1, "Múltiples secuencias");
             });
-
-        ui.add_space(spacing::SP_MD);
-        ui.separator();
-        ui.add_space(spacing::SP_SM);
-
-        // Action bar - primary action first (right_to_left)
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let can_align = can_run_alignment(state, seq_doc_infos);
-            if ui
-                .add_enabled(can_align, egui::Button::new("Alinear"))
-                .clicked()
-                && let Some(res) = collect_alignment_result(state, seq_doc_infos)
-            {
-                result = Some(res);
-                state.close();
-            }
             ui.add_space(spacing::SP_SM);
-            if ui.button("Cancelar").clicked() {
-                state.close();
-            }
-        });
-    });
 
-    if modal.should_close() && state.open {
+            egui::ScrollArea::vertical()
+                .max_height(content_height)
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show(ui, |ui| match state.mode {
+                    0 => show_pairwise(ui, state, seq_doc_infos),
+                    _ => show_multiple(ui, state, seq_doc_infos),
+                });
+
+            ui.add_space(spacing::SP_MD);
+            ui.separator();
+            ui.add_space(spacing::SP_SM);
+
+            // Action bar - primary action first (right_to_left)
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_align = can_run_alignment(state, seq_doc_infos);
+                if ui
+                    .add_enabled(can_align, egui::Button::new("Alinear"))
+                    .clicked()
+                    && let Some(res) = collect_alignment_result(state, seq_doc_infos)
+                {
+                    result = Some(res);
+                    state.close();
+                }
+                ui.add_space(spacing::SP_SM);
+                if ui.button("Cancelar").clicked() {
+                    state.close();
+                }
+            });
+        },
+    );
+
+    if response.close_requested && state.open {
         state.close();
     }
 

@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{DOCUMENT_EXTENSION, DOCUMENT_PREFIX, DOCUMENTS_DIR, SESSION_FORMAT_VERSION};
+use super::{
+    DOCUMENT_EXTENSION, DOCUMENT_PREFIX, DOCUMENTS_DIR, LEGACY_SESSION_FORMAT, SESSION_FORMAT,
+    SESSION_FORMAT_VERSION,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionManifest {
@@ -31,14 +34,14 @@ pub struct DocumentRef {
 impl SessionManifest {
     pub fn new(created_at: String, modified_at: String) -> Self {
         Self {
-            format: "gene-rs-session".to_owned(),
+            format: SESSION_FORMAT.to_owned(),
 
             version: SESSION_FORMAT_VERSION,
 
             created_at,
             modified_at,
 
-            application: "gene-rs".to_owned(),
+            application: "GenoTools".to_owned(),
 
             documents: Vec::new(),
 
@@ -59,7 +62,7 @@ impl SessionManifest {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.format != "gene-rs-session" {
+        if self.format != SESSION_FORMAT && self.format != LEGACY_SESSION_FORMAT {
             return Err(format!(
                 "Formato de sesión no reconocido: «{}».",
                 self.format,
@@ -140,6 +143,15 @@ mod tests {
     #[test]
     fn valid_manifest_passes() {
         assert!(sample().validate().is_ok(),);
+    }
+
+    #[test]
+    fn legacy_session_format_is_still_accepted() {
+        let mut manifest = sample();
+
+        manifest.format = LEGACY_SESSION_FORMAT.to_owned();
+
+        assert!(manifest.validate().is_ok(),);
     }
 
     #[test]

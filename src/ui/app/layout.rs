@@ -8,7 +8,7 @@ pub(super) fn startup_window_size(monitor: egui::Vec2) -> egui::Vec2 {
     egui::vec2((monitor.x * 0.90).max(900.0), (monitor.y * 0.90).max(600.0))
 }
 
-impl GeneRs {
+impl GenoTools {
     pub(super) fn menu_state(&mut self) -> titlebar::MenuState<'_> {
         self.refresh_tab_titles();
 
@@ -282,10 +282,15 @@ impl GeneRs {
     }
 }
 
-impl eframe::App for GeneRs {
+impl eframe::App for GenoTools {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         let c = visuals.window_fill;
-        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, c.a() as f32 / 255.0]
+        [
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
+            c.a() as f32 / 255.0,
+        ]
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -312,11 +317,11 @@ impl eframe::App for GeneRs {
             .tab_titles
             .get(self.active)
             .cloned()
-            .unwrap_or_else(|| "gene-rs".to_owned());
+            .unwrap_or_else(|| "GenoTools".to_owned());
         let window_title = if active_title == "Inicio" {
-            "gene-rs".to_owned()
+            "GenoTools".to_owned()
         } else {
-            format!("{active_title} — gene-rs")
+            format!("{active_title} — GenoTools")
         };
 
         if self.window_title != window_title {
@@ -389,6 +394,7 @@ impl eframe::App for GeneRs {
         }
 
         let mut new_document: Option<Document> = None;
+        let mut open_sequence: Option<sequencing_results_page::OpenSequenceRequest> = None;
 
         // Central panel: Document content only
         egui::CentralPanel::default()
@@ -426,6 +432,8 @@ impl eframe::App for GeneRs {
                 let is_alignment_results =
                     matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
                 let is_msa_results = matches!(self.tabs.get(index), Some(Tab::MsaResults(_)));
+                let is_sequence_editor =
+                    matches!(self.tabs.get(index), Some(Tab::SequenceEditor(_)));
 
                 if is_home {
                     home::content(ui, self, &mut action);
@@ -526,6 +534,10 @@ impl eframe::App for GeneRs {
                             self.active = self.active.saturating_sub(1);
                         }
                     }
+                } else if is_sequence_editor {
+                    if let Some(Tab::SequenceEditor(state)) = self.tabs.get_mut(index) {
+                        crate::ui::sequence_editor::show(ui, state);
+                    }
                 } else {
                     // Sequencing results tab
                     let mut close_tab = false;
@@ -533,6 +545,7 @@ impl eframe::App for GeneRs {
                         sequencing_results_page::show(ui, state, &mut || {
                             close_tab = true;
                         });
+                        open_sequence = state.take_open_request();
                     }
 
                     if close_tab {
@@ -543,6 +556,10 @@ impl eframe::App for GeneRs {
                     }
                 }
             });
+
+        if let Some(request) = open_sequence {
+            self.open_sequence_in_viewer(request);
+        }
 
         // Check for pending PCR document from the PCR panel
         let mut pcr_document: Option<Document> = None;
@@ -714,7 +731,7 @@ impl eframe::App for GeneRs {
 
             HomeAction::OpenSession => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("gene-rs session", &["grsx"])
+                    .add_filter("GenoTools session", &["grsx"])
                     .pick_file()
                 {
                     self.open_session(path);
@@ -823,11 +840,17 @@ impl eframe::App for GeneRs {
         self.sequencing_dialog(&ctx);
         self.background_job_ui(&ctx);
 
-        // Check for "Open in Editor" signal from sequencing results
+        // Check for "Open in Editor" signal from sequencing results and consume it,
+        // so the editor tab is opened only once.
+        let editor_signal = egui::Id::unique("open_sequencing_editor");
         if let Some(paired) = ctx.memory(|mem| {
             mem.data
-                .get_temp::<crate::analysis::sequencing::PairedConsensus>(egui::Id::unique("open_sequencing_editor"))
+                .get_temp::<crate::analysis::sequencing::PairedConsensus>(editor_signal)
         }) {
+            ctx.memory_mut(|mem| {
+                mem.data
+                    .remove::<crate::analysis::sequencing::PairedConsensus>(editor_signal);
+            });
             self.open_sequence_editor(paired);
         }
 

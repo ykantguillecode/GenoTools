@@ -30,6 +30,7 @@ use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
 use crate::ui::sequence_viewer::Metrics as SequenceMetrics;
+use crate::ui::window_frame::WindowFrame;
 use crate::ui::{display_panel, doc_tabs, overlay, search_bar};
 
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
@@ -279,7 +280,7 @@ impl Document {
     /// Documento leído desde un formato de secuencia.
     ///
     /// Establece como referencia el contenido importado.
-    /// Esto no lo convierte en un archivo nativo de Gene.rs.
+    /// Esto no lo convierte en un archivo nativo de GenoTools.
     pub fn from_import(sequence: Sequence, source: PathBuf) -> Self {
         let mut document = Self::new(sequence);
 
@@ -600,7 +601,7 @@ impl Document {
         self.pending = Some(Instant::now());
     }
 
-    fn flush_analysis(&mut self, ctx: &egui::Context) {
+    pub(crate) fn flush_analysis(&mut self, ctx: &egui::Context) {
         let Some(started) = self.pending else {
             return;
         };
@@ -612,6 +613,14 @@ impl Document {
             self.rebuild();
         } else {
             ctx.request_repaint_after(ANALYSIS_DELAY - elapsed);
+        }
+    }
+
+    pub(crate) fn apply_edit(&mut self, command: EditCmd) {
+        match command {
+            EditCmd::Replace { start, end, text } => self.replace(start, end, &text),
+            EditCmd::Undo => self.undo(),
+            EditCmd::Redo => self.redo(),
         }
     }
 
@@ -832,7 +841,7 @@ pub struct SeqViewState {
     pub(crate) selected: Vec<usize>,
 
     /// Cached sequence viewer metrics (geometry, layout).
-    /// Invalidated when sequence, zoom, or font changes.
+    /// Invalidated when sequence, width, zoom, or font changes.
     pub(crate) cached_metrics: Option<SequenceMetrics>,
 
     /// Revision of the sequence content when metrics were computed.
@@ -844,6 +853,9 @@ pub struct SeqViewState {
 
     /// Zoom level when metrics were computed.
     pub(crate) metrics_zoom: f32,
+
+    /// Available width when metrics were computed.
+    pub(crate) metrics_width: f32,
 
     pub(crate) enzyme_query: String,
     pub(crate) show_all_enzymes: bool,
@@ -908,6 +920,7 @@ impl SeqViewState {
             metrics_content_revision: 0,
             metrics_font_size: 14.0,
             metrics_zoom: 1.0,
+            metrics_width: 0.0,
 
             enzyme_query: String::new(),
             show_all_enzymes: false,
@@ -1176,7 +1189,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
             }
 
             DocTab::Sequence => {
-                command = sequence_page::show(ui, data, view, derived, &marks);
+                command = sequence_page::show(ui, data, view, derived, &marks, None, TOP_PAD);
             }
 
             DocTab::Enzymes => {
@@ -1210,22 +1223,31 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         let width = overlay::dialog_width(&ctx, 960.0);
         let height = overlay::dialog_height(&ctx, 640.0);
 
-        egui::Window::new("PCR")
-            .open(&mut open)
-            .default_width(width)
-            .default_height(height)
-            .max_width(width)
-            .show(&ctx, |ui| {
-                if let Some(document) = pcr_page::show(
-                    ui,
-                    &document.data,
-                    &mut document.view,
-                    &mut document.derived,
-                    document.storage.source.clone(),
-                ) {
-                    new_document = Some(document);
-                }
-            });
+        WindowFrame::show_window(
+            &ctx,
+            egui::Id::unique("pcr_page"),
+            "PCR",
+            width,
+            Some(height),
+            false,
+            &mut open,
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("pcr_page_body_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(document) = pcr_page::show(
+                            ui,
+                            &document.data,
+                            &mut document.view,
+                            &mut document.derived,
+                            document.storage.source.clone(),
+                        ) {
+                            new_document = Some(document);
+                        }
+                    });
+            },
+        );
 
         document.view.pcr_page_open = open;
     }

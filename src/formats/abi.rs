@@ -1,7 +1,7 @@
 //! ABI (Sanger chromatogram) parser using openreadout-ce.
 //!
 //! Reads `.ab1` / `.abi` files and extracts base-called sequence with Phred quality scores.
-//! Also exposes raw chromatogram trace data for future visualization.
+//! Also exposes raw chromatogram trace data for visualization.
 
 use std::io;
 use std::path::Path;
@@ -10,19 +10,9 @@ use openreadout_ce::AbifReader;
 use openreadout_core::reader::{Dataset, FormatReader};
 use thiserror::Error;
 
-/// Errors that can occur while parsing ABI files.
+/// Errors that can occur while reading ABI base calls.
 #[derive(Debug, Error)]
-#[allow(dead_code)]
 pub enum AbiError {
-    #[error("I/O error: {0}")]
-    Io(#[from] io::Error),
-
-    #[error("file {path}: {source}")]
-    Open {
-        path: String,
-        source: openreadout_core::Error,
-    },
-
     #[error("file {path}: no base calls table found")]
     NoBaseCalls { path: String },
 
@@ -45,19 +35,6 @@ pub struct ChromatogramData {
     pub t: Vec<i32>,
     /// Peak positions (scan numbers) for each called base.
     pub base_positions: Vec<f32>,
-}
-
-/// A single ABI record with base-called sequence and quality scores.
-#[derive(Debug, Clone, Default)]
-#[allow(dead_code)]
-pub struct AbiRecord {
-    pub id: String,
-    pub description: String,
-    pub sequence: String,
-    /// Phred quality scores (already converted, 0..=93).
-    pub qualities: Vec<u8>,
-    /// Raw trace data for chromatogram visualization (optional).
-    pub chromatogram: Option<ChromatogramData>,
 }
 
 /// Open an ABI file (plain, not gzipped) and return a readable source.
@@ -163,30 +140,32 @@ fn extract_chromatogram(
 ) -> ChromatogramData {
     let mut chrom = ChromatogramData::default();
 
-    // Try to read trace channels (typically 4 channels: A, C, G, T)
-    // The trace indices vary by instrument, but usually 0-3 are the dye channels
-    for trace_idx in 0..4 {
-        match dataset.read_trace(trace_idx, 0, 0, u64::MAX) {
-            Ok(trace) => {
-                // Trace has channels[c][i] - we want the first (and usually only) channel per trace
-                let samples: Vec<i32> = trace
-                    .channels
-                    .first()
-                    .map(|ch| ch.iter().map(|&v| v.round() as i32).collect())
-                    .unwrap_or_default();
-                match trace_idx {
-                    0 => chrom.a = samples,
-                    1 => chrom.c = samples,
-                    2 => chrom.g = samples,
-                    3 => chrom.t = samples,
-                    _ => {}
-                }
-            }
-            Err(_) => {
-                // Channel not available, leave empty
-            }
+    // A trace holds all four dye channels. Trace 0 is the analysed trace
+    // (A, C, G, T); if it is unavailable, fall back to the raw trace.
+    let mut channels: Vec<Vec<i32>> = Vec::new();
+    for trace_idx in 0..2 {
+        let Ok(trace) = dataset.read_trace(trace_idx, 0, 0, u64::MAX) else {
+            continue;
+        };
+        let samples: Vec<Vec<i32>> = trace
+            .channels
+            .iter()
+            .map(|ch| ch.iter().map(|&v| v.round() as i32).collect())
+            .collect();
+        if samples.len() >= 4 {
+            channels = samples;
+            break;
+        }
+        if channels.is_empty() {
+            channels = samples;
         }
     }
+
+    let mut channels = channels.into_iter();
+    chrom.a = channels.next().unwrap_or_default();
+    chrom.c = channels.next().unwrap_or_default();
+    chrom.g = channels.next().unwrap_or_default();
+    chrom.t = channels.next().unwrap_or_default();
 
     // Try to get base positions (peak locations)
     // This would come from the base calls table "scan" column or similar

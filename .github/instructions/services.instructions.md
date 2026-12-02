@@ -17,7 +17,7 @@ It must not contain UI logic, session serialization, or core scientific algorith
 
 ## Architecture
 
-Services are adapters between `gene-rs` and external resources.
+Services are adapters between `GenoTools` and external resources.
 
 ```text
 src/ui or src/analysis

@@ -126,7 +126,7 @@ General
     Viewer mode when not activated allows viewing and basic editing of SnapGene files by anyone
 
 
-El planning que seguiría para Gene.rs es: **consolidar → guardar → importar y anotar → simular PCR → implementar clonación**.
+El planning que seguiría para GenoTools es: **consolidar → guardar → importar y anotar → simular PCR → implementar clonación**.
 
 La idea es que cada bloque deje una herramienta utilizable y prepare el siguiente, sin acumular funciones cuyos resultados todavía no podamos guardar o reutilizar.
 
@@ -203,4 +203,4 @@ Empezaría por esta entrega, sin mezclar todavía PCR ni clonación:
 
 > Guardar y recuperar un documento completo con secuencia, features, primers, colores, colas y condiciones de PCR; gestionar cambios pendientes y cerrar sin pérdidas.
 
-Después: sesiones, importación `.dna` y detección de features comunes. Con esa base, los simuladores podrán producir resultados que realmente formen parte del flujo de trabajo de Gene.rs.
+Después: sesiones, importación `.dna` y detección de features comunes. Con esa base, los simuladores podrán producir resultados que realmente formen parte del flujo de trabajo de GenoTools.

@@ -101,7 +101,7 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             output.push_str("- Method: PCR\n");
 
             output.push_str(&format!(
-                "- Created: {} (gene-rs {})\n",
+                "- Created: {} (GenoTools {})\n",
                 pcr.created_at, pcr.application,
             ));
 
@@ -152,7 +152,7 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             output.push_str("- Method: Overlap extension PCR\n");
 
             output.push_str(&format!(
-                "- Created: {} (gene-rs {})\n",
+                "- Created: {} (GenoTools {})\n",
                 overlap.created_at, overlap.application,
             ));
 
@@ -293,21 +293,8 @@ pub fn non_colliding_path(path: &Path) -> PathBuf {
 
 pub fn write_path(data: &DocumentData, path: &Path) -> io::Result<PathBuf> {
     let destination = non_colliding_path(path);
-    let temporary = destination.with_file_name(format!(
-        ".{}.gene-rs-report.tmp",
-        destination
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("report")
-    ));
-    let result = (|| {
-        std::fs::write(&temporary, markdown(data).as_bytes())?;
-        std::fs::rename(&temporary, &destination)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result.map(|()| destination)
+    crate::export::write_atomically(&destination, markdown(data).as_bytes())?;
+    Ok(destination)
 }
 
 #[cfg(test)]
@@ -353,7 +340,7 @@ mod tests {
     #[test]
     fn report_uses_a_non_colliding_destination() {
         let directory = std::env::temp_dir().join(format!(
-            "gene-rs-report-{}",
+            "genotools-report-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|value| value.as_nanos())

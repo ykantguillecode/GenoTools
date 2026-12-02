@@ -89,7 +89,7 @@ impl PrimerEditor {
         let mut save = false;
         let mut cancel = false;
 
-        let viewport_id = egui::ViewportId(egui::Id::unique("gene_rs_primer_editor_native"));
+        let viewport_id = egui::ViewportId(egui::Id::unique("genotools_primer_editor_native"));
 
         let builder = egui::ViewportBuilder::default()
             .with_title(title)

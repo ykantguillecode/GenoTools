@@ -3,7 +3,8 @@
 use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::theme::palette;
-use eframe::egui::{self, Align, Align2, Layout, RichText, TextEdit};
+use crate::ui::window_frame::WindowFrame;
+use eframe::egui::{self, Align, Layout, RichText, TextEdit};
 
 use crate::formats::genbank::{location_string, parse_location};
 use crate::model::{Feature, Strand};
@@ -125,17 +126,15 @@ impl FeatureEditor {
         let width = overlay::dialog_width(ctx, 600.0);
         let body_height = (overlay::window_body_height(ctx, 560.0) - 72.0).max(120.0);
 
-        egui::Window::new("Editar feature")
-            .id(egui::Id::unique("feature_editor"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(width)
-            .max_width(width)
-            .max_height(overlay::dialog_height(ctx, 560.0))
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
+        WindowFrame::show_window(
+            ctx,
+            egui::Id::unique("feature_editor"),
+            "Editar feature",
+            width,
+            Some(overlay::dialog_height(ctx, 560.0)),
+            true,
+            &mut open,
+            |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("feature_editor_scroll")
                     .max_height(body_height)
@@ -323,7 +322,8 @@ impl FeatureEditor {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
 
         if save {
             return match self.build(sequence_len) {

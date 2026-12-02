@@ -103,7 +103,11 @@ impl JobRequest {
                 format!("Alineando la feature «{}»…", job.feature.name)
             }
             Self::Sequencing(job) => {
-                let total_files: usize = job.pairs.iter().map(|p| if p.is_paired { 2 } else { 1 }).sum();
+                let total_files: usize = job
+                    .pairs
+                    .iter()
+                    .map(|p| if p.is_paired { 2 } else { 1 })
+                    .sum();
                 format!("Analizando {} archivo(s) de secuenciación…", total_files)
             }
             Self::Autosave(_) => "Autoguardando sesión…".to_owned(),
@@ -318,7 +322,11 @@ fn run_msa(job: MsaJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobRe
     }
 }
 
-fn run_common_scan(job: CommonScanJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobResult {
+fn run_common_scan(
+    job: CommonScanJob,
+    cancel: &AtomicBool,
+    progress: &Arc<AtomicU32>,
+) -> JobResult {
     if job.start >= job.end || job.sequence.len() < job.end {
         return JobResult::Failed("El rango de búsqueda está vacío.".to_owned());
     }
@@ -357,7 +365,11 @@ fn run_common_scan(job: CommonScanJob, cancel: &AtomicBool, progress: &Arc<Atomi
     }
 }
 
-fn run_feature_alignments(job: FeatureAlignmentsJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobResult {
+fn run_feature_alignments(
+    job: FeatureAlignmentsJob,
+    cancel: &AtomicBool,
+    progress: &Arc<AtomicU32>,
+) -> JobResult {
     progress.store(10, Ordering::Relaxed);
     let Some(alignments) =
         compute_feature_alignments_cancellable(&job.sequence, &job.feature, &job.docs, cancel)
@@ -375,7 +387,11 @@ fn run_feature_alignments(job: FeatureAlignmentsJob, cancel: &AtomicBool, progre
     }
 }
 
-fn run_find_similar(job: FindSimilarJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobResult {
+fn run_find_similar(
+    job: FindSimilarJob,
+    cancel: &AtomicBool,
+    progress: &Arc<AtomicU32>,
+) -> JobResult {
     progress.store(10, Ordering::Relaxed);
     let config = match job.kind {
         SeqKind::Protein => AlignmentConfig::protein_local(),
@@ -423,13 +439,21 @@ fn run_find_similar(job: FindSimilarJob, cancel: &AtomicBool, progress: &Arc<Ato
     }
 }
 
-fn run_sequencing(job: SequencingJob, cancel: &AtomicBool, _progress: &Arc<AtomicU32>) -> JobResult {
+fn run_sequencing(
+    job: SequencingJob,
+    cancel: &AtomicBool,
+    _progress: &Arc<AtomicU32>,
+) -> JobResult {
     let mut progress = |_p: crate::analysis::sequencing::SequencingProgress| {};
     let report = analyze_paired_paths(&job.pairs, &job.options, cancel, &mut progress);
     JobResult::Sequencing(Box::new(report))
 }
 
-fn run_autosave(job: AutosaveJobData, cancel: &AtomicBool, _progress: &Arc<AtomicU32>) -> JobResult {
+fn run_autosave(
+    job: AutosaveJobData,
+    cancel: &AtomicBool,
+    _progress: &Arc<AtomicU32>,
+) -> JobResult {
     if cancel.load(Ordering::Relaxed) {
         return JobResult::Cancelled;
     }

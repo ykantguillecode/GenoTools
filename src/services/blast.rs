@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 const URL: &str = "https://blast.ncbi.nlm.nih.gov/Blast.cgi";
-const TOOL: &str = "gene-rs";
+const TOOL: &str = "GenoTools";
 /// El NCBI pide un correo de contacto; ponlo aquí si quieres enviarlo.
 const EMAIL: Option<&str> = None;
 
@@ -15,14 +15,7 @@ pub enum BlastKind {
 }
 
 impl BlastKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            BlastKind::Nucleotide => "blastn",
-            BlastKind::Protein => "blastp",
-        }
-    }
-
-    fn program(self) -> &'static str {
+    pub fn program(self) -> &'static str {
         match self {
             BlastKind::Nucleotide => "blastn",
             BlastKind::Protein => "blastp",

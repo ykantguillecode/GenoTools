@@ -2,7 +2,7 @@
 
 **Estado:** plan para revisión. No se ha modificado código de la aplicación.
 
-**Objetivo:** añadir a gene-rs un analizador de datos de secuenciación estilo SnapGene/FastQC: importación de FASTQ, métricas de calidad, curvas de fidelidad y gráficos de barras, ejecutado en segundo plano y con resultados navegables.
+**Objetivo:** añadir a GenoTools un analizador de datos de secuenciación estilo SnapGene/FastQC: importación de FASTQ, métricas de calidad, curvas de fidelidad y gráficos de barras, ejecutado en segundo plano y con resultados navegables.
 
 **Archivo:** `plan_secuenciacion.md`
 

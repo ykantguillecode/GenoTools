@@ -166,7 +166,7 @@ impl FeatureLibrary {
                 .push(format!("No se pudo leer la biblioteca incluida: {error}")),
         }
 
-        if let Some(directory) = dirs::config_dir().map(|path| path.join("gene-rs/features")) {
+        if let Some(directory) = dirs::config_dir().map(|path| path.join("genotools/features")) {
             library.load_directory(&directory);
         }
 
