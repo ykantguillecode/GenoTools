@@ -12,7 +12,7 @@ use crate::analysis::layout::HIDDEN;
 use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
 use crate::ui::colors::display_color;
-use crate::ui::feature_draw::{CodonStyle, draw_codon_letters};
+use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, draw_insertion};
 
 pub(crate) const GROUP_SIZE: usize = 10;
 
@@ -249,6 +249,18 @@ impl SequenceBlock {
     pub fn x_end(&self, absolute_end: usize) -> f32 {
         range_right(self.left, absolute_end - self.start, self.cell_width)
     }
+
+    /// x of an insertion before base `at`, if this row owns it: each site is on
+    /// one row, and the end of the sequence (`len`) belongs to the last one.
+    pub fn insertion_x(&self, at: usize, len: usize) -> Option<f32> {
+        if at == self.start {
+            Some(self.x_of(at))
+        } else if at > self.start && at < self.end {
+            Some((self.x_end(at) + self.x_of(at)) / 2.0)
+        } else {
+            (at == len && self.end == len).then(|| self.x_end(at))
+        }
+    }
 }
 
 pub(crate) fn draw_strands(
@@ -298,7 +310,7 @@ pub(crate) fn draw_features(
     for (index, feature) in seq.features.iter().enumerate() {
         let lane = lanes.get(index).copied().unwrap_or(HIDDEN);
 
-        if lane == HIDDEN || feature.end() <= block.start || feature.start() >= block.end {
+        if lane == HIDDEN || feature.end() < block.start || feature.start() > block.end {
             continue;
         }
 
@@ -309,6 +321,13 @@ pub(crate) fn draw_features(
         let translated = translation_of(feature).is_some();
 
         for range in &feature.ranges {
+            if range.is_empty() {
+                if let Some(x) = block.insertion_x(range.start, seq.len()) {
+                    draw_insertion(painter, Pos2::new(x, y0), Pos2::new(x, y1), color);
+                }
+                continue;
+            }
+
             let start = range.start.max(block.start);
             let end = range.end.min(block.end);
 

@@ -11,7 +11,7 @@ use eframe::egui::{self, Align, Align2, Layout, Pos2, RichText};
 use crate::blast::{self, BlastJob, BlastKind};
 use crate::genetic_code::CODES;
 use crate::model::primer::Primer;
-use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand};
+use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, format_location};
 use crate::ui::common_features::{CommonFeaturesUi, ScanScope};
 use crate::ui::doc_tabs::DocTab;
 use crate::ui::feature_editor::{EditorOutcome, FeatureEdit, FeatureEditor};
@@ -411,12 +411,12 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
 
                     let mut item =
                         |ui: &mut egui::Ui, enabled: bool, text: &str, action: Action| {
-                            if ui
-                                .add_enabled(enabled, egui::Button::new(text).frame(false))
-                                .clicked()
-                            {
+                            let response =
+                                ui.add_enabled(enabled, egui::Button::new(text).frame(false));
+                            if response.clicked() {
                                 chosen = Some(action);
                             }
+                            response
                         };
 
                     // Copy actions - always available
@@ -444,7 +444,16 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     ui.separator();
 
                     // Navigation - always available
-                    item(ui, true, "Seleccionar región", Action::Select);
+                    item(
+                        ui,
+                        feature.selectable_span().is_some(),
+                        tr!("Select region", "Seleccionar región"),
+                        Action::Select,
+                    )
+                    .on_disabled_hover_text(tr!(
+                        "An insertion site has no bases to select.",
+                        "Un sitio de inserción no tiene bases que seleccionar."
+                    ));
                     item(ui, true, "Propiedades…", Action::Properties);
 
                     ui.separator();
@@ -568,13 +577,11 @@ fn perform(
         }
 
         Action::Select => {
-            view.anchor = Some(feature.start());
+            view.select_feature(feature);
 
-            view.head = feature.end().saturating_sub(1).max(feature.start());
-
-            view.caret = None;
-
-            view.scroll_to = Some(feature.start());
+            if let Some((start, _)) = feature.selectable_span() {
+                view.scroll_to = Some(start);
+            }
         }
 
         Action::Properties => {
@@ -851,12 +858,8 @@ fn properties(
                             .map(|range| range.end - range.start)
                             .sum();
 
-                        let location = feature
-                            .ranges
-                            .iter()
-                            .map(|range| format!("{}..{}", range.start + 1, range.end,))
-                            .collect::<Vec<_>>()
-                            .join(", ");
+                        let location =
+                            format_location(&feature.ranges, sequence.len(), sequence.topology);
 
                         egui::Grid::new("props_grid")
                             .num_columns(2)
@@ -1568,5 +1571,36 @@ mod tests {
 
         feature.ranges = crate::model::single_range(5..5);
         assert_eq!(feature_sequence(&sequence, &feature), None);
+    }
+
+    #[test]
+    fn selecting_an_insertion_then_delete_keeps_residues() {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AACCGGTTAA".to_owned();
+        let mut feature = selection_feature(0, 1);
+        feature.ranges = crate::model::single_range(5..5);
+        let data = DocumentData::new(sequence.clone());
+        let mut view = SeqViewState::new(&sequence);
+        view.caret = Some(5);
+
+        let ctx = egui::Context::default();
+        perform(Action::Select, &feature, &data, &sequence, &mut view, &ctx);
+        assert_eq!(view.selection(), None);
+
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, (view, edited): &mut (SeqViewState, bool)| {
+                *edited |= crate::ui::edit_input::read(ui, &sequence, view).is_some();
+            },
+            (view, false),
+        );
+        harness.key_press(egui::Key::Delete);
+        harness.run();
+        assert!(!harness.state().1, "Delete must not remove a neighbor base");
+
+        // Control: with a caret the same key does edit, so the check above can fail.
+        harness.state_mut().0.caret = Some(5);
+        harness.key_press(egui::Key::Delete);
+        harness.run();
+        assert!(harness.state().1);
     }
 }

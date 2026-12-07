@@ -979,6 +979,17 @@ impl SeqViewState {
         }
     }
 
+    /// Selects the bases a feature covers. An insertion site leaves neither a
+    /// selection nor a caret, so Delete cannot touch the bases around it.
+    pub fn select_feature(&mut self, feature: &Feature) {
+        let span = feature.selectable_span();
+        self.anchor = span.map(|(start, _)| start);
+        if let Some((_, end)) = span {
+            self.head = end;
+        }
+        self.caret = None;
+    }
+
     pub(crate) fn selection(&self) -> Option<(usize, usize)> {
         self.anchor
             .map(|anchor| (anchor.min(self.head), anchor.max(self.head)))

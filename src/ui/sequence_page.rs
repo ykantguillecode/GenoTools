@@ -7,12 +7,12 @@ use crate::ui::theme::palette;
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
 use crate::feature_menu;
-use crate::model::{DocumentData, SeqKind};
+use crate::model::{DocumentData, Feature, SeqKind, Sequence};
 use crate::restriction::ENZYMES;
 use crate::search::Marks;
 use crate::ui::chromatogram_viewer::ChromatogramViewer;
 use crate::ui::edit_input::{self, EditCmd};
-use crate::ui::feature_draw::feature_tip;
+use crate::ui::feature_draw::{INSERTION_REACH, feature_hit, feature_tip};
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
     Metrics, PrimerLayout, SequenceBlock, draw_features, draw_primers_with_mismatches, draw_ruler,
@@ -20,6 +20,38 @@ use crate::ui::sequence_viewer::{
 };
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
 use crate::ui::shortcuts;
+
+/// Feature on the lane under `position`, shared by click, hover and menu.
+fn feature_under<'a>(
+    metrics: &Metrics,
+    origin: Pos2,
+    position: Pos2,
+    seq: &'a Sequence,
+    derived: &DocumentDerived,
+) -> Option<&'a Feature> {
+    let (base, lane) = metrics.hit(origin, position);
+    let lane = lane?;
+    let start = base / metrics.bpl * metrics.bpl;
+    let row = SequenceBlock {
+        start,
+        end: (start + metrics.bpl).min(metrics.len),
+        left: origin.x + metrics.gutter,
+        top: origin.y,
+        cell_width: metrics.cw,
+        row_height: metrics.row_h,
+    };
+
+    feature_hit(
+        &seq.features,
+        |index| derived.lanes.get(index).copied() == Some(lane),
+        base,
+        |at| {
+            row.insertion_x(at, seq.len())
+                .is_some_and(|x| (position.x - x).abs() <= INSERTION_REACH)
+        },
+    )
+    .map(|(_, feature)| feature)
+}
 
 // ---------- Página ----------
 
@@ -292,8 +324,10 @@ pub(crate) fn show(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
 
+            let under = |position: Pos2| feature_under(&metrics, rect.min, position, seq, derived);
+
             if let Some(position) = response.interact_pointer_pos() {
-                let (base, lane) = metrics.hit(rect.min, position);
+                let (base, _) = metrics.hit(rect.min, position);
 
                 if response.drag_started() {
                     view.anchor = Some(base);
@@ -303,25 +337,8 @@ pub(crate) fn show(
                 } else if response.dragged() {
                     view.head = base;
                 } else if response.clicked() {
-                    let feature = lane.and_then(|lane| {
-                        seq.features
-                            .iter()
-                            .enumerate()
-                            .find(|(index, feature)| {
-                                derived.lanes.get(*index).copied() == Some(lane)
-                                    && feature.ranges.iter().any(|range| range.contains(&base))
-                            })
-                            .map(|(_, feature)| feature)
-                    });
-
-                    match feature {
-                        Some(feature) => {
-                            view.anchor = Some(feature.start());
-
-                            view.head = feature.end().saturating_sub(1).max(feature.start());
-
-                            view.caret = None;
-                        }
+                    match under(position) {
+                        Some(feature) => view.select_feature(feature),
 
                         None => {
                             view.anchor = None;
@@ -335,17 +352,8 @@ pub(crate) fn show(
             let text_left = rect.min.x + metrics.gutter;
 
             if let Some(position) = response.hover_pos() {
-                let (base, lane) = metrics.hit(rect.min, position);
-
-                if let Some(lane) = lane {
-                    let hovered = seq.features.iter().enumerate().find(|(index, feature)| {
-                        derived.lanes.get(*index).copied() == Some(lane)
-                            && feature.ranges.iter().any(|range| range.contains(&base))
-                    });
-
-                    if let Some((_, feature)) = hovered {
-                        let _ = response.clone().on_hover_text(feature_tip(feature));
-                    }
+                if let Some(feature) = under(position) {
+                    let _ = response.clone().on_hover_text(feature_tip(feature, seq));
                 }
 
                 if metrics.chromatogram_h > 0.0 {
@@ -393,20 +401,9 @@ pub(crate) fn show(
             if response.secondary_clicked()
                 && let Some(position) = response.interact_pointer_pos().or(response.hover_pos())
             {
-                let (base, lane) = metrics.hit(rect.min, position);
+                let (base, _) = metrics.hit(rect.min, position);
 
-                let on_feature = lane.and_then(|lane| {
-                    seq.features
-                        .iter()
-                        .enumerate()
-                        .find(|(index, feature)| {
-                            derived.lanes.get(*index).copied() == Some(lane)
-                                && feature.ranges.iter().any(|range| range.contains(&base))
-                        })
-                        .map(|(_, feature)| feature)
-                });
-
-                if let Some(feature) = on_feature {
+                if let Some(feature) = under(position) {
                     view.feature_ui.open_menu(feature, position);
                 } else if let Some((lo, hi)) = view.selection()
                     && (lo..=hi).contains(&base)
@@ -702,4 +699,53 @@ pub(crate) fn show(
         });
 
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insertion_sites_are_hit_on_their_row() {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGTACGTAC".repeat(4);
+        // 20 is a row start; 40 is the end of the sequence.
+        for at in [5, 20, 40] {
+            seq.features.push(Feature {
+                ranges: crate::model::single_range(at..at),
+                ..feature_menu::selection_feature(0, 0)
+            });
+        }
+        let mut derived = DocumentDerived::new(&seq);
+        derived.lanes = vec![0, 0, 0];
+        let metrics = Metrics {
+            cw: 10.0,
+            row_h: 18.0,
+            lane_h: 16.0,
+            block_h: 100.0,
+            gutter: 0.0,
+            ruler_h: 0.0,
+            enz_h: 0.0,
+            bpl: 20,
+            n_rows: 2,
+            n_lanes: 1,
+            len: 40,
+            forward_h: 0.0,
+            reverse_h: 0.0,
+            chromatogram_h: 0.0,
+        };
+        let under = |x: f32, row: f32| {
+            let y = row * metrics.block_h + metrics.lanes_top() + 8.0;
+            feature_under(&metrics, Pos2::ZERO, Pos2::new(x, y), &seq, &derived)
+                .map(|feature| feature.ranges[0].start)
+        };
+
+        assert_eq!(under(48.0, 0.0), Some(5));
+        assert_eq!(under(53.0, 0.0), Some(5));
+        assert_eq!(under(60.0, 0.0), None);
+        assert_eq!(under(2.0, 1.0), Some(20));
+        // Rows hold two groups of ten plus one gap: 21 cells.
+        assert_eq!(under(209.0, 1.0), Some(40));
+        assert_eq!(under(209.0, 0.0), None);
+    }
 }

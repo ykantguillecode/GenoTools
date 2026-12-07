@@ -72,7 +72,8 @@ fn compute_lanes_internal(
         sequence.features[index]
             .ranges
             .iter()
-            .map(|range| (range.start, range.end))
+            // An insertion still needs room for its marker.
+            .map(|range| (range.start, range.end.max(range.start + 1)))
             .collect::<Vec<_>>()
     };
 

@@ -16,6 +16,7 @@ use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::restriction::ENZYMES;
 use crate::search::Marks;
 use crate::ui::common_features;
+use crate::ui::feature_draw::{INSERTION_REACH, draw_insertion, feature_hit};
 use crate::ui::map_panels::{show_gel_panel, show_pcr_panel};
 use crate::ui::seqview::{
     CodonStyle, DocumentDerived, HIDDEN, SeqViewState, display_color, draw_codon_letters,
@@ -494,7 +495,11 @@ fn show_linear(
         let color = display_color(feature);
 
         for range in &feature.ranges {
-            if range.start >= range.end {
+            if range.is_empty() {
+                for &shift in shifts {
+                    let x = x_of(range.start as f32 + shift);
+                    draw_insertion(&painter, Pos2::new(x, y0 - 3.0), Pos2::new(x, y1), color);
+                }
                 continue;
             }
 
@@ -863,6 +868,18 @@ fn show_linear(
         }
     }
 
+    let linear_hit = |position: Pos2, base: usize| {
+        let in_lane = |index| {
+            let lane = feature_lane(derived, index);
+            lane != HIDDEN && position.y >= lane_y(lane) && position.y <= lane_y(lane) + BAND_W
+        };
+        feature_hit(&seq.features, in_lane, base, |at| {
+            shifts
+                .iter()
+                .any(|&shift| (position.x - x_of(at as f32 + shift)).abs() <= INSERTION_REACH)
+        })
+    };
+
     if let Some(position) = response.interact_pointer_pos() {
         let base = base_at(position.x).min(n - 1);
 
@@ -908,14 +925,7 @@ fn show_linear(
                     (site.start, (site.start + site.len - 1).min(n - 1))
                 });
 
-            let from_feature = seq.features.iter().enumerate().find(|(index, feature)| {
-                let lane = feature_lane(derived, *index);
-
-                lane != HIDDEN
-                    && position.y >= lane_y(lane)
-                    && position.y <= lane_y(lane) + BAND_W
-                    && feature.ranges.iter().any(|range| range.contains(&base))
-            });
+            let from_feature = linear_hit(position, base);
 
             let from_sequence = (show_bases
                 && position.y >= sequence_top
@@ -927,9 +937,7 @@ fn show_linear(
                 view.head = end;
                 view.caret = None;
             } else if let Some((index, feature)) = from_feature {
-                view.anchor = Some(feature.start());
-                view.head = feature.end().saturating_sub(1).max(feature.start());
-                view.caret = None;
+                view.select_feature(feature);
                 view.feature_ui.open_properties_at(Some(index), feature);
             } else if let Some((start, end)) = from_sequence {
                 view.anchor = Some(start);
@@ -948,17 +956,10 @@ fn show_linear(
     if let Some(position) = response.hover_pos() {
         let base = base_at(position.x).min(n - 1);
 
-        let hovered = seq.features.iter().enumerate().find(|(index, feature)| {
-            let lane = feature_lane(derived, *index);
-
-            lane != HIDDEN
-                && position.y >= lane_y(lane)
-                && position.y <= lane_y(lane) + BAND_W
-                && feature.ranges.iter().any(|range| range.contains(&base))
-        });
+        let hovered = linear_hit(position, base);
 
         if let Some((index, feature)) = hovered {
-            let _ = response.clone().on_hover_text(feature_tip(feature));
+            let _ = response.clone().on_hover_text(feature_tip(feature, seq));
 
             if response.double_clicked() {
                 view.feature_ui.open_properties_at(Some(index), feature);
@@ -1016,6 +1017,13 @@ fn pos_of(center: Pos2, position: Pos2, len: usize) -> usize {
     let angle = (delta.y.atan2(delta.x) + FRAC_PI_2).rem_euclid(TAU);
 
     ((angle / TAU * len as f32) as usize).min(len - 1)
+}
+
+/// Whether `position` is within reach of the boundary `at`, measured along the
+/// circle through the pointer (pixels, so it works at any sequence length).
+fn near_angle(center: Pos2, position: Pos2, at: usize, len: usize) -> bool {
+    let radius = (position - center).length();
+    pt(center, radius, ang(at, len)).distance(position) <= INSERTION_REACH
 }
 
 fn tangent(theta: f32) -> f32 {
@@ -1193,7 +1201,14 @@ fn show_circular(
         let color = display_color(feature);
 
         for range in &feature.ranges {
-            if range.start >= range.end {
+            if range.is_empty() {
+                let theta = ang(range.start, n);
+                draw_insertion(
+                    &painter,
+                    pt(center, middle_radius + BAND_W / 2.0 + 3.0, theta),
+                    pt(center, middle_radius - BAND_W / 2.0, theta),
+                    color,
+                );
                 continue;
             }
 
@@ -1445,6 +1460,17 @@ fn show_circular(
         }
     }
 
+    let circular_hit = |position: Pos2, base: usize| {
+        let distance = (position - center).length();
+        let in_lane = |index| {
+            let lane = feature_lane(derived, index);
+            lane != HIDDEN && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
+        };
+        feature_hit(&seq.features, in_lane, base, |at| {
+            near_angle(center, position, at, n)
+        })
+    };
+
     if let Some(position) = response.interact_pointer_pos() {
         let base = pos_of(center, position, n);
 
@@ -1490,24 +1516,14 @@ fn show_circular(
                     (site.start, (site.start + site.len - 1).min(n - 1))
                 });
 
-            let distance = (position - center).length();
-
-            let from_feature = seq.features.iter().enumerate().find(|(index, feature)| {
-                let lane = feature_lane(derived, *index);
-
-                lane != HIDDEN
-                    && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
-                    && feature.ranges.iter().any(|range| range.contains(&base))
-            });
+            let from_feature = circular_hit(position, base);
 
             if let Some((start, end)) = from_label {
                 view.anchor = Some(start);
                 view.head = end;
                 view.caret = None;
             } else if let Some((index, feature)) = from_feature {
-                view.anchor = Some(feature.start());
-                view.head = feature.end().saturating_sub(1).max(feature.start());
-                view.caret = None;
+                view.select_feature(feature);
                 view.feature_ui.open_properties_at(Some(index), feature);
             } else {
                 view.anchor = None;
@@ -1522,18 +1538,10 @@ fn show_circular(
     if let Some(position) = response.hover_pos() {
         let base = pos_of(center, position, n);
 
-        let distance = (position - center).length();
-
-        let hovered = seq.features.iter().enumerate().find(|(index, feature)| {
-            let lane = feature_lane(derived, *index);
-
-            lane != HIDDEN
-                && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
-                && feature.ranges.iter().any(|range| range.contains(&base))
-        });
+        let hovered = circular_hit(position, base);
 
         if let Some((index, feature)) = hovered {
-            let _ = response.clone().on_hover_text(feature_tip(feature));
+            let _ = response.clone().on_hover_text(feature_tip(feature, seq));
 
             if response.double_clicked() {
                 view.feature_ui.open_properties_at(Some(index), feature);
@@ -1549,5 +1557,19 @@ fn show_circular(
             view.feature_ui
                 .open_menu(&selection_feature(lo, hi), position);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circular_insertions_are_hit_by_pixel_distance() {
+        let center = Pos2::new(100.0, 100.0);
+        // At 100 kb a base spans far less than a pixel.
+        let site = pt(center, 80.0, ang(25_000, 100_000));
+        let near = |dy: f32| near_angle(center, site + vec2(0.0, dy), 25_000, 100_000);
+        assert!(near(0.0) && near(3.5) && !near(6.0));
     }
 }

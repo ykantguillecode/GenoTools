@@ -7,7 +7,7 @@ mod sequence;
 pub use document::DocumentData;
 pub use provenance::Provenance;
 pub use sequence::{Feature, Sequence, Strand, Topology};
-pub(crate) use sequence::{keeps_feature, single_range};
+pub(crate) use sequence::{format_location, keeps_feature, single_range};
 
 use serde::{Deserialize, Serialize};
 

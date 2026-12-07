@@ -1,9 +1,40 @@
 //! Utilidades de dibujo y texto de features: tooltip y letras de aminoácidos.
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, vec2};
 
 use crate::analysis::codons::{codon_marks, codon_skip, protein_kda, translation_of};
-use crate::model::Feature;
+use crate::model::{Feature, Sequence, format_location};
+
+/// Half-width of an insertion site's hit area, in points.
+pub(crate) const INSERTION_REACH: f32 = 4.0;
+
+/// Feature under the pointer among those `in_lane`. Insertion sites go first:
+/// they are thin and may sit on the edge of a neighbor. `near(p)` says whether
+/// the pointer is within reach of the boundary before base `p`.
+pub(crate) fn feature_hit(
+    features: &[Feature],
+    in_lane: impl Fn(usize) -> bool,
+    base: usize,
+    near: impl Fn(usize) -> bool,
+) -> Option<(usize, &Feature)> {
+    let lane = || features.iter().enumerate().filter(|(i, _)| in_lane(*i));
+
+    lane()
+        .find(|(_, f)| f.ranges.iter().any(|r| r.is_empty() && near(r.start)))
+        .or_else(|| lane().find(|(_, f)| f.ranges.iter().any(|r| r.contains(&base))))
+}
+
+/// 2 pt line from `cap` to `foot` with a small triangle at `cap`.
+pub(crate) fn draw_insertion(painter: &egui::Painter, cap: Pos2, foot: Pos2, color: Color32) {
+    let along = (foot - cap).normalized() * 5.0;
+    let across = along.rot90() * 0.8;
+    painter.line_segment([cap, foot], Stroke::new(2.0, color));
+    painter.add(Shape::convex_polygon(
+        vec![cap - across, cap + across, cap + along],
+        color,
+        Stroke::NONE,
+    ));
+}
 
 /// Letras de aminoácidos (y cuadro rojo de parada) de un feature con traducción.
 /// `cx_of` da la x del centro de la base `pos`; [lo, hi) es el tramo visible.
@@ -67,14 +98,9 @@ pub fn draw_codon_letters(
     }
 }
 
-pub fn feature_tip(f: &Feature) -> String {
+pub fn feature_tip(f: &Feature, sequence: &Sequence) -> String {
     let bp: usize = f.ranges.iter().map(|r| r.end - r.start).sum();
-    let ranges = f
-        .ranges
-        .iter()
-        .map(|r| format!("{}..{}", r.start + 1, r.end))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let ranges = format_location(&f.ranges, sequence.len(), sequence.topology);
     let mut s = format!("{} ({})\n{} = {} bp", f.name, f.strand.symbol(), ranges, bp);
     if let Some(fr) = f.qualifier("frame") {
         s.push_str(&format!(" · marco {fr}"));
@@ -95,6 +121,31 @@ pub fn feature_tip(f: &Feature) -> String {
             s.push_str(&format!("\n{label}: {v}"));
         }
     }
-    s.push_str("\nHaz clic para seleccionar toda la feature");
+    if f.selectable_span().is_some() {
+        s.push_str(tr!(
+            "\nClick to select the whole feature",
+            "\nHaz clic para seleccionar toda la feature"
+        ));
+    }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insertion_wins_over_its_neighbor_only_within_reach() {
+        let feature = |range| Feature {
+            ranges: crate::model::single_range(range),
+            ..crate::feature_menu::selection_feature(0, 0)
+        };
+        let features = [feature(5..10), feature(5..5)];
+        let hit = |lane: bool, near: bool| {
+            feature_hit(&features, |i| lane || i == 0, 6, |at| near && at == 5).map(|(i, _)| i)
+        };
+        assert_eq!(hit(true, true), Some(1));
+        assert_eq!(hit(true, false), Some(0));
+        assert_eq!(hit(false, true), Some(0), "other lanes are ignored");
+    }
 }
