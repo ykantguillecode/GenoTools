@@ -18,16 +18,10 @@ use crate::model::{Feature, SeqKind, Sequence};
 use crate::session::{StoredDocument, save_session_snapshots};
 use crate::ui::feature_menu::{FeatureAlignments, compute_feature_alignments_cancellable};
 
-/// Límite de celdas de la matriz de programación dinámica.
-///
-/// Con tres matrices `i32` y la traza, 8 millones de celdas ocupan del
-/// orden de 100 MB. Por encima de eso se informa del límite en vez de
-/// intentar reservar una matriz inabordable.
-pub(crate) const MAX_DP_CELLS: usize = 8_000_000;
+pub(crate) use crate::analysis::alignment::MAX_DP_CELLS;
 
 /// Límites del MSA progresivo.
 pub(crate) const MAX_MSA_SEQUENCES: usize = 32;
-pub(crate) const MAX_MSA_TOTAL_RESIDUES: usize = 200_000;
 
 pub(crate) struct PairwiseJob {
     pub query: String,
@@ -295,14 +289,6 @@ fn run_msa(job: MsaJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobRe
         ));
     }
 
-    let total: usize = job.inputs.iter().map(|input| input.sequence.len()).sum();
-    if total > MAX_MSA_TOTAL_RESIDUES {
-        return JobResult::Failed(format!(
-            "El MSA suma {} residuos; el límite es {}.",
-            total, MAX_MSA_TOTAL_RESIDUES
-        ));
-    }
-
     progress.store(5, Ordering::Relaxed);
     match msa::progressive_cancellable(&job.inputs, job.config, cancel) {
         Some(Ok(result)) => {
@@ -492,8 +478,8 @@ mod tests {
     #[test]
     fn pairwise_job_reports_the_dp_limit_instead_of_allocating() {
         let job = BackgroundJob::start(JobRequest::Pairwise(PairwiseJob {
-            query: "A".repeat(3_000),
-            target: "A".repeat(3_000),
+            query: "A".repeat(7_000),
+            target: "A".repeat(7_000),
             config: AlignmentConfig::default(),
             query_doc_name: "large".to_owned(),
             query_doc_tab: None,
@@ -508,7 +494,7 @@ mod tests {
 
     #[test]
     fn msa_job_reports_the_dp_cell_limit() {
-        let large = "A".repeat(3_000);
+        let large = "A".repeat(7_000);
         let inputs = vec![
             MsaInput {
                 name: "a".to_owned(),

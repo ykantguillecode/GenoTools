@@ -18,7 +18,7 @@ use crate::analysis::anneal::{self, AnnealMatch, BindingSite, MatchOptions, Mism
 use crate::analysis::iupac::revcomp;
 use crate::analysis::tm::{self, TmParams};
 use crate::model::primer::Primer;
-use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
+use crate::model::{Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
 
 /// Número máximo de parejas de sitios que se evalúan en una simulación.
 const MAX_PAIR_COMPARISONS: usize = 20_000;
@@ -512,6 +512,13 @@ fn build_product(
 
     product.features = map_features(&template.features, n, forward_site.start, span, circular);
 
+    // The product starts with the forward tail, before the template window.
+    let shift = forward.tail().len();
+
+    for range in product.features.iter_mut().flat_map(|f| &mut f.ranges) {
+        *range = range.start + shift..range.end + shift;
+    }
+
     product.sequence = Some(sequence);
 
     apply_acceptance(&mut product, forward, reverse, options);
@@ -666,7 +673,7 @@ fn map_features(
         let mut ranges: Vec<Range<usize>> = Vec::new();
 
         for range in &feature.ranges {
-            if range.end <= range.start {
+            if range.end < range.start {
                 continue;
             }
 
@@ -676,8 +683,13 @@ fn map_features(
                 let lo = range.start.saturating_add(offset).max(start);
                 let hi = range.end.saturating_add(offset).min(window_end);
 
-                if lo < hi {
+                if lo < hi || (range.is_empty() && lo == hi) {
                     ranges.push(lo - start..hi - start);
+
+                    // A full turn reaches an insertion at its start twice.
+                    if range.is_empty() {
+                        break;
+                    }
                 }
             }
         }
@@ -689,6 +701,7 @@ fn map_features(
         for range in ranges {
             if let Some(last) = merged.last_mut()
                 && range.start <= last.end
+                && last.start != last.end
             {
                 last.end = last.end.max(range.end);
 
@@ -698,7 +711,7 @@ fn map_features(
             merged.push(range);
         }
 
-        if !merged.is_empty() {
+        if keeps_feature(&feature.ranges, &merged) {
             mapped.push(Feature {
                 ranges: merged,
                 ..feature.clone()
@@ -1412,5 +1425,71 @@ mod tests {
             ranges,
             qualifiers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn products_keep_insertion_features() {
+        let mut insertion = Feature {
+            name: "ins".to_owned(),
+            kind: "variation".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(5..5),
+            qualifiers: Vec::new(),
+        };
+        insertion.ranges.push(6..8);
+
+        let mapped = map_features(&[insertion], 20, 2, 10, false);
+
+        assert_eq!(mapped[0].ranges, vec![3..3, 4..6]);
+    }
+
+    #[test]
+    fn full_turn_products_list_an_insertion_once() {
+        let insertion = feature("ins", crate::model::single_range(3..3), Strand::Forward);
+
+        let mapped = map_features(&[insertion], 10, 3, 10, true);
+
+        assert_eq!(mapped[0].ranges, crate::model::single_range(0..0));
+    }
+
+    #[test]
+    fn products_drop_features_left_with_only_insertions() {
+        let lost = feature("lost", vec![3..3, 12..15], Strand::Forward);
+
+        assert_eq!(map_features(&[lost], 20, 2, 8, false), Vec::new());
+    }
+
+    #[test]
+    fn insertions_do_not_stop_parts_from_merging() {
+        for (middle, last) in [(3..3, 4..8), (5..5, 5..8)] {
+            let parts = feature("f", vec![0..5, middle, last], Strand::Forward);
+
+            let mapped = map_features(&[parts], 20, 0, 10, false);
+
+            assert_eq!(mapped[0].ranges, crate::model::single_range(0..8));
+        }
+    }
+
+    #[test]
+    fn product_features_are_shifted_by_the_forward_tail() {
+        let mut template = sequence("AAAACCCCGGGG", Topology::Linear);
+        template.features = vec![feature(
+            "g",
+            crate::model::single_range(8..12),
+            Strand::Forward,
+        )];
+
+        let products = simulate(
+            &template,
+            &primer("F", "TTTCCCC", 3),
+            &primer("R", "CCCC", 0),
+            &default_reaction(),
+            &permissive(),
+        )
+        .unwrap();
+        let product = products.iter().find(|product| product.accepted()).unwrap();
+
+        let range = product.features[0].ranges[0].clone();
+        assert_eq!(&product.sequence.as_deref().unwrap()[range], "GGGG");
     }
 }

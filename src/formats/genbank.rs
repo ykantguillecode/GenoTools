@@ -295,7 +295,7 @@ pub(crate) fn location_string(ranges: &[Range<usize>], strand: Strand) -> String
         .iter()
         .map(|range| {
             if range.start == range.end {
-                format!("{}^{}", range.start + 1, range.start + 2)
+                format!("{}^{}", range.start, range.start + 1)
             } else {
                 format!("{}..{}", range.start + 1, range.end)
             }
@@ -459,5 +459,13 @@ ORIGIN
         assert!(parse("LOCUS x 4 bp DNA linear\nORIGIN\n//\n").is_err());
         assert!(parse("hola\n").is_err());
         assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn insertion_location_round_trips() {
+        for location in ["5^6", "0^1"] {
+            let (ranges, strand) = parse_location(location).unwrap();
+            assert_eq!(location_string(&ranges, strand), location);
+        }
     }
 }

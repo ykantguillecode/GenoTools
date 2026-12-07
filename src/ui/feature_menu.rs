@@ -730,7 +730,7 @@ pub fn feature_sequence(sequence: &Sequence, feature: &Feature) -> Option<String
 
     let mut residues = String::new();
     for range in &feature.ranges {
-        if range.start >= range.end || range.end > sequence.len() {
+        if range.start > range.end || range.end > sequence.len() {
             return None;
         }
         residues.push_str(sequence.residues.get(range.clone())?);
@@ -1555,5 +1555,18 @@ mod tests {
         feature.ranges = crate::model::single_range(20..20);
 
         assert!(design_target(&sequence, &feature,).is_none());
+    }
+
+    #[test]
+    fn feature_sequence_skips_insertion_parts() {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AACCGGTT".to_owned();
+        let mut feature = selection_feature(0, 1);
+
+        feature.ranges = vec![0..2, 5..5];
+        assert_eq!(feature_sequence(&sequence, &feature).as_deref(), Some("AA"));
+
+        feature.ranges = crate::model::single_range(5..5);
+        assert_eq!(feature_sequence(&sequence, &feature), None);
     }
 }

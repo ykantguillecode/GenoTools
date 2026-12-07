@@ -895,9 +895,8 @@ fn show_multiple(
     show_parameters(ui, state, false, seq_doc_infos);
     ui.add_space(spacing::SP_XS);
     ui.weak(format!(
-        "Límites: {} secuencias, {} residuos y {} celdas por matriz.",
+        "Límites: {} secuencias y {} celdas por matriz.",
         crate::ui::job::MAX_MSA_SEQUENCES,
-        crate::ui::job::MAX_MSA_TOTAL_RESIDUES,
         crate::ui::job::MAX_DP_CELLS
     ));
     ui.add_space(spacing::SP_XS);

@@ -8,7 +8,8 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::analysis::alignment::{
-    AlignmentConfig, AlignmentMode, SubstitutionMatrix, align_pairwise, align_pairwise_cancellable,
+    AlignmentConfig, AlignmentMode, MAX_DP_CELLS, SubstitutionMatrix, align_pairwise,
+    align_pairwise_cancellable,
 };
 use crate::model::SeqKind;
 
@@ -123,13 +124,6 @@ impl MsaResult {
     }
 }
 
-/// Límite de celdas de una matriz de programación dinámica del MSA.
-///
-/// El árbol guía y cada merge de perfiles reservan varias matrices. Con
-/// 8 millones de celdas el pico ronda los 100 MB; por encima se devuelve un
-/// error en vez de intentar una reserva que puede agotar la memoria.
-const MAX_MSA_DP_CELLS: usize = 8_000_000;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MsaError {
     TooFewSequences,
@@ -242,7 +236,10 @@ fn progressive_impl(
 
     check_cancel(cancel)?;
 
-    let profile = merge_tree(&tree, &leaves, &config, cancel)?;
+    let profile = match merge_tree(&tree, &leaves, &config, cancel)? {
+        Ok(profile) => profile,
+        Err(error) => return Some(Err(error)),
+    };
 
     let (consensus, conservation) = consensus_and_conservation(&profile);
 
@@ -275,27 +272,21 @@ fn progressive_impl(
     }))
 }
 
-/// Comprueba el presupuesto de memoria antes de reservar matrices.
-///
-/// El árbol guía alinea cada par de secuencias y cada merge alinea dos
-/// perfiles. Las columnas de un perfil no superan la suma de residuos de
-/// sus miembros, así que `total / 2 * total / 2` es una cota superior del
-/// merge más grande posible (los grupos son disjuntos).
+/// Comprueba el presupuesto de memoria del árbol guía, que alinea cada par de
+/// secuencias. Los merges se comprueban en `merge_profiles`, cuando ya se
+/// conoce el ancho real de cada perfil.
 fn check_msa_cell_budget(sequences: &[String]) -> Result<(), MsaError> {
-    let max_len = sequences.iter().map(String::len).max().unwrap_or(0);
-    let pairwise_cells = max_len.saturating_mul(max_len);
+    let mut lengths: Vec<usize> = sequences.iter().map(String::len).collect();
+    lengths.sort_unstable_by(|a, b| b.cmp(a));
+    let cells = lengths
+        .iter()
+        .take(2)
+        .fold(1usize, |cells, &length| cells.saturating_mul(length));
 
-    let total = sequences.iter().fold(0usize, |total, sequence| {
-        total.saturating_add(sequence.len())
-    });
-    let merge_cells = total.div_ceil(2).saturating_mul(total / 2);
-
-    let cells = pairwise_cells.max(merge_cells);
-
-    if cells > MAX_MSA_DP_CELLS {
+    if cells > MAX_DP_CELLS {
         Err(MsaError::TooLarge {
             cells,
-            limit: MAX_MSA_DP_CELLS,
+            limit: MAX_DP_CELLS,
         })
     } else {
         Ok(())
@@ -445,17 +436,22 @@ fn merge_tree(
     leaves: &[Profile],
     config: &AlignmentConfig,
     cancel: Option<&AtomicBool>,
-) -> Option<Profile> {
+) -> Option<Result<Profile, MsaError>> {
     check_cancel(cancel)?;
 
     match tree {
-        MsaTree::Leaf(index) => Some(leaves[*index].clone()),
-        MsaTree::Internal { left, right, .. } => merge_profiles(
-            &merge_tree(left, leaves, config, cancel)?,
-            &merge_tree(right, leaves, config, cancel)?,
-            config,
-            cancel,
-        ),
+        MsaTree::Leaf(index) => Some(Ok(leaves[*index].clone())),
+        MsaTree::Internal { left, right, .. } => {
+            let left = match merge_tree(left, leaves, config, cancel)? {
+                Ok(profile) => profile,
+                Err(error) => return Some(Err(error)),
+            };
+            let right = match merge_tree(right, leaves, config, cancel)? {
+                Ok(profile) => profile,
+                Err(error) => return Some(Err(error)),
+            };
+            merge_profiles(&left, &right, config, cancel)
+        }
     }
 }
 
@@ -472,15 +468,23 @@ fn merge_profiles(
     b: &Profile,
     config: &AlignmentConfig,
     cancel: Option<&AtomicBool>,
-) -> Option<Profile> {
+) -> Option<Result<Profile, MsaError>> {
     let n = a.columns();
     let m = b.columns();
 
     if n == 0 {
-        return Some(b.clone());
+        return Some(Ok(b.clone()));
     }
     if m == 0 {
-        return Some(a.clone());
+        return Some(Ok(a.clone()));
+    }
+
+    let cells = n.saturating_mul(m);
+    if cells > MAX_DP_CELLS {
+        return Some(Err(MsaError::TooLarge {
+            cells,
+            limit: MAX_DP_CELLS,
+        }));
     }
 
     let gap_open = -config.gap_open;
@@ -597,11 +601,11 @@ fn merge_profiles(
     let mut indices = a.indices.clone();
     indices.extend(b.indices.clone());
 
-    Some(Profile {
+    Some(Ok(Profile {
         names,
         indices,
         rows,
-    })
+    }))
 }
 
 fn column_score(
@@ -776,7 +780,7 @@ mod tests {
 
     #[test]
     fn rejects_msa_that_would_exceed_the_dp_cell_budget() {
-        let large = "A".repeat(3_000);
+        let large = "A".repeat(7_000);
 
         assert!(matches!(
             progressive(
@@ -785,6 +789,46 @@ mod tests {
             ),
             Err(MsaError::TooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn aligns_three_related_5kb_plasmids() {
+        let mut seed: u32 = 7;
+        let base: Vec<u8> = (0..5_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                b"ACGT"[(seed >> 16) as usize % 4]
+            })
+            .collect();
+        let variant = |edit: usize| {
+            let mut sequence = base.clone();
+            sequence[edit] = if sequence[edit] == b'A' { b'C' } else { b'A' };
+            String::from_utf8(sequence).expect("ASCII")
+        };
+
+        let result = progressive(
+            &[
+                input("a", &variant(10)),
+                input("b", &variant(2_500)),
+                input("c", &variant(4_990)),
+            ],
+            AlignmentConfig::dna_global(),
+        );
+
+        assert_eq!(result.expect("within the limit").rows.len(), 3);
+    }
+
+    #[test]
+    fn merge_rejects_profiles_above_the_dp_cell_budget() {
+        let wide = "A".repeat(7_000);
+        let merged = merge_profiles(
+            &Profile::leaf(0, "a".to_owned(), &wide),
+            &Profile::leaf(1, "b".to_owned(), &wide),
+            &AlignmentConfig::dna_global(),
+            None,
+        );
+
+        assert!(matches!(merged, Some(Err(MsaError::TooLarge { .. }))));
     }
 
     #[test]
