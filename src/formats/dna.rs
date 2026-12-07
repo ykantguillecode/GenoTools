@@ -10,14 +10,15 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
     if bytes.is_empty() {
         return Err(ParseError::Format {
             line: 1,
-            msg: "archivo .dna vacío".into(),
+            msg: tr!("empty .dna file", "archivo .dna vacío").into(),
         });
     }
 
     let mut offset = 0;
     let mut sequence: Option<String> = None;
     let mut topology = Topology::Linear;
-    let mut name = "Untitled".to_owned();
+    let untitled = tr!("Untitled", "Sin título");
+    let mut name = untitled.to_owned();
     let mut description = String::new();
     let mut features = Vec::new();
     let mut primers = Vec::new();
@@ -29,7 +30,7 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
 
     while offset < bytes.len() {
         if bytes.len() - offset < 5 {
-            return Err(format_error("paquete truncado"));
+            return Err(format_error(tr!("truncated packet", "paquete truncado")));
         }
 
         let packet_type = bytes[offset];
@@ -42,7 +43,10 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
         offset += 5;
 
         if length > MAX_PACKET_SIZE || length > bytes.len().saturating_sub(offset) {
-            return Err(format_error("longitud de paquete inválida o truncada"));
+            return Err(format_error(tr!(
+                "invalid or truncated packet length",
+                "longitud de paquete inválida o truncada"
+            )));
         }
 
         let payload = &bytes[offset..offset + length];
@@ -52,10 +56,16 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
             0x09 => validate_cookie(payload)?,
             0x00 => {
                 if sequence.is_some() {
-                    return Err(format_error("paquete de secuencia duplicado"));
+                    return Err(format_error(tr!(
+                        "duplicate sequence packet",
+                        "paquete de secuencia duplicado"
+                    )));
                 }
                 if payload.is_empty() {
-                    return Err(format_error("paquete de secuencia vacío"));
+                    return Err(format_error(tr!(
+                        "empty sequence packet",
+                        "paquete de secuencia vacío"
+                    )));
                 }
 
                 topology = if payload[0] & 1 != 0 {
@@ -65,15 +75,26 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
                 };
 
                 let residues = std::str::from_utf8(&payload[1..])
-                    .map_err(|_| format_error("la secuencia no es UTF-8 válida"))?
+                    .map_err(|_| {
+                        format_error(tr!(
+                            "the sequence is not valid UTF-8",
+                            "la secuencia no es UTF-8 válida"
+                        ))
+                    })?
                     .to_owned();
 
                 if !residues.is_ascii() {
-                    return Err(format_error("la secuencia contiene caracteres no ASCII"));
+                    return Err(format_error(tr!(
+                        "the sequence contains non-ASCII characters",
+                        "la secuencia contiene caracteres no ASCII"
+                    )));
                 }
 
                 if residues.is_empty() {
-                    return Err(format_error("la secuencia está vacía"));
+                    return Err(format_error(tr!(
+                        "the sequence is empty",
+                        "la secuencia está vacía"
+                    )));
                 }
 
                 sequence = Some(residues);
@@ -96,14 +117,19 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
                 let xml = xml_text(payload)?;
                 raw_primers.push(xml.to_owned());
             }
-            _ => warnings.push(format!(
+            _ => warnings.push(trf!(
+                "Unrecognized SnapGene packet 0x{packet_type:02x}; skipped.",
                 "Paquete SnapGene 0x{packet_type:02x} no reconocido; se omitió."
             )),
         }
     }
 
-    let residues =
-        sequence.ok_or_else(|| format_error("no se encontró el paquete de secuencia"))?;
+    let residues = sequence.ok_or_else(|| {
+        format_error(tr!(
+            "sequence packet not found",
+            "no se encontró el paquete de secuencia"
+        ))
+    })?;
     let sequence_length = residues.len();
 
     // Las features y los primers se validan después de conocer la secuencia,
@@ -121,15 +147,21 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
         primers.extend(parse_primers(xml, Some(&residues), &mut warnings)?);
     }
 
-    if name == "Untitled" {
-        warnings.push("El archivo no contiene un nombre de documento; se usó «Untitled».".into());
+    if name == untitled {
+        warnings.push(trf!(
+            "The file has no document name; “{untitled}” was used.",
+            "El archivo no contiene un nombre de documento; se usó «{untitled}»."
+        ));
     }
 
     if features
         .iter()
         .any(|feature: &Feature| feature.ranges.is_empty())
     {
-        return Err(format_error("se encontró una anotación sin coordenadas"));
+        return Err(format_error(tr!(
+            "found an annotation without coordinates",
+            "se encontró una anotación sin coordenadas"
+        )));
     }
 
     Ok(ImportedSequence {
@@ -150,13 +182,21 @@ fn validate_cookie(payload: &[u8]) -> Result<(), ParseError> {
     // No imponemos una longitud exacta: las versiones de SnapGene pueden
     // incluir metadatos adicionales tras el prefijo.
     if payload.len() < 14 || &payload[..8] != b"SnapGene" {
-        return Err(format_error("cabecera SnapGene inválida"));
+        return Err(format_error(tr!(
+            "invalid SnapGene header",
+            "cabecera SnapGene inválida"
+        )));
     }
     Ok(())
 }
 
 fn xml_text(payload: &[u8]) -> Result<&str, ParseError> {
-    std::str::from_utf8(payload).map_err(|_| format_error("sección XML no válida en UTF-8"))
+    std::str::from_utf8(payload).map_err(|_| {
+        format_error(tr!(
+            "XML section is not valid UTF-8",
+            "sección XML no válida en UTF-8"
+        ))
+    })
 }
 
 fn parse_features(
@@ -169,14 +209,16 @@ fn parse_features(
 
     for block in blocks(xml, "Feature") {
         let header = opening_tag(block).unwrap_or(block);
-        let name = attribute(header, "name").unwrap_or_else(|| "Unnamed feature".into());
+        let name = attribute(header, "name")
+            .unwrap_or_else(|| tr!("Unnamed feature", "Feature sin nombre").into());
         let kind = attribute(header, "type").unwrap_or_else(|| "misc_feature".into());
 
         let strand = match attribute(header, "directionality").as_deref() {
             None | Some("1") => Strand::Forward,
             Some("2") => Strand::Reverse,
             Some(value) => {
-                warnings.push(format!(
+                warnings.push(trf!(
+                    "Feature “{name}” has unrecognized orientation “{value}”; skipped.",
                     "Feature «{name}» tiene orientación «{value}» no reconocida; se omitió."
                 ));
                 continue;
@@ -189,14 +231,16 @@ fn parse_features(
             let segment_header = opening_tag(segment).unwrap_or(segment);
 
             if attribute(segment_header, "type").as_deref() == Some("gap") {
-                warnings.push(format!(
+                warnings.push(trf!(
+                    "Feature “{name}” contains a gap segment; that segment was skipped.",
                     "Feature «{name}» contiene un segmento gap; se omitió ese segmento."
                 ));
                 continue;
             }
 
             let Some(raw_range) = attribute(segment_header, "range") else {
-                warnings.push(format!(
+                warnings.push(trf!(
+                    "Feature “{name}” has a segment without a range; skipped.",
                     "Feature «{name}» tiene un segmento sin rango; se omitió."
                 ));
                 continue;
@@ -208,16 +252,15 @@ fn parse_features(
         }
 
         if ranges.is_empty() {
-            warnings.push(format!(
+            warnings.push(trf!(
+                "Feature “{name}” has no importable segments; skipped.",
                 "Feature «{name}» no tiene segmentos importables; se omitió."
             ));
             continue;
         }
 
         if block.contains("color=") {
-            warnings.push(format!(
-                "Feature «{name}» tiene color, pero el modelo interno no conserva colores de anotaciones."
-            ));
+            warnings.push(trf!("Feature “{name}” has a color, but annotation colors are not kept.", "Feature «{name}» tiene color, pero el modelo interno no conserva colores de anotaciones."));
         }
 
         let mut qualifiers = Vec::new();
@@ -262,7 +305,8 @@ fn parse_primers(
 
     for block in blocks(xml, "Primer") {
         let header = opening_tag(block).unwrap_or(block);
-        let name = attribute(header, "name").unwrap_or_else(|| "Unnamed primer".into());
+        let name = attribute(header, "name")
+            .unwrap_or_else(|| tr!("Unnamed primer", "Primer sin nombre").into());
 
         let explicit_sequence = attribute(header, "sequence")
             .or_else(|| attribute(header, "seq"))
@@ -274,27 +318,28 @@ fn parse_primers(
         let sequence = explicit_sequence.or_else(|| binding_site_bases(sites.first()?, residues?));
 
         let Some(sequence) = sequence else {
-            warnings.push(format!(
+            warnings.push(trf!(
+                "Primer “{name}” does not contain a complete sequence; skipped.",
                 "Primer «{name}» no contiene una secuencia completa; se omitió."
             ));
             continue;
         };
 
         if !has_explicit_sequence {
-            warnings.push(format!(
-                "Primer «{name}» se importó desde su sitio de unión; no se pudo determinar una cola 5′."
-            ));
+            warnings.push(trf!("Primer “{name}” was imported from its binding site; no 5′ tail could be determined.", "Primer «{name}» se importó desde su sitio de unión; no se pudo determinar una cola 5′."));
         }
 
         if sequence.is_empty() {
-            warnings.push(format!(
+            warnings.push(trf!(
+                "Primer “{name}” has an empty sequence; skipped.",
                 "Primer «{name}» tiene una secuencia vacía; se omitió."
             ));
             continue;
         }
 
         if !sequence.is_ascii() {
-            warnings.push(format!(
+            warnings.push(trf!(
+                "Primer “{name}” contains non-ASCII characters; skipped.",
                 "Primer «{name}» contiene caracteres no ASCII; se omitió."
             ));
             continue;
@@ -312,9 +357,7 @@ fn parse_primers(
             });
             match tail {
                 Some(tail) => tail_len = tail,
-                None => warnings.push(format!(
-                    "Primer «{name}» no coincide con su sitio de unión; no se pudo determinar una cola 5′."
-                )),
+                None => warnings.push(trf!("Primer “{name}” does not match its binding site; no 5′ tail could be determined.", "Primer «{name}» no coincide con su sitio de unión; no se pudo determinar una cola 5′.")),
             }
         }
 
@@ -323,7 +366,8 @@ fn parse_primers(
             Some(value) => match parse_color(&value) {
                 Some(color) => Some(color),
                 None => {
-                    warnings.push(format!(
+                    warnings.push(trf!(
+                        "Primer “{name}” has an unrecognized color; skipped.",
                         "Primer «{name}» tiene un color no reconocido; se omitió."
                     ));
                     None
@@ -364,29 +408,38 @@ fn parse_range(
     topology: Topology,
     name: &str,
 ) -> Result<Vec<Range<usize>>, ParseError> {
-    let (start, end) = value
-        .split_once('-')
-        .ok_or_else(|| format_error(&format!("Feature «{name}» tiene rango inválido")))?;
+    let (start, end) = value.split_once('-').ok_or_else(|| {
+        format_error(&trf!(
+            "Feature “{name}” has an invalid range",
+            "Feature «{name}» tiene rango inválido"
+        ))
+    })?;
 
-    let start = start
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| format_error(&format!("Feature «{name}» tiene coordenada inválida")))?;
+    let start = start.trim().parse::<usize>().map_err(|_| {
+        format_error(&trf!(
+            "Feature “{name}” has an invalid coordinate",
+            "Feature «{name}» tiene coordenada inválida"
+        ))
+    })?;
 
-    let end = end
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| format_error(&format!("Feature «{name}» tiene coordenada inválida")))?;
+    let end = end.trim().parse::<usize>().map_err(|_| {
+        format_error(&trf!(
+            "Feature “{name}” has an invalid coordinate",
+            "Feature «{name}» tiene coordenada inválida"
+        ))
+    })?;
 
     if start == 0 || end == 0 || start > length || end > length {
-        return Err(format_error(&format!(
+        return Err(format_error(&trf!(
+            "Feature “{name}” is outside the sequence bounds",
             "Feature «{name}» está fuera de los límites de la secuencia"
         )));
     }
 
     if start > end {
         if topology != Topology::Circular {
-            return Err(format_error(&format!(
+            return Err(format_error(&trf!(
+                "Feature “{name}” has a reversed range",
                 "Feature «{name}» tiene un rango invertido"
             )));
         }
@@ -395,7 +448,8 @@ fn parse_range(
     }
 
     if start == end {
-        return Err(format_error(&format!(
+        return Err(format_error(&trf!(
+            "Feature “{name}” has an empty range",
             "Feature «{name}» tiene un rango vacío"
         )));
     }
@@ -404,22 +458,32 @@ fn parse_range(
 }
 
 fn parse_primer_range(value: &str, length: usize) -> Result<Range<usize>, ParseError> {
-    let (start, end) = value
-        .split_once('-')
-        .ok_or_else(|| format_error("sitio de unión de primer inválido"))?;
+    let (start, end) = value.split_once('-').ok_or_else(|| {
+        format_error(tr!(
+            "invalid primer binding site",
+            "sitio de unión de primer inválido"
+        ))
+    })?;
 
-    let start = start
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| format_error("sitio de unión de primer inválido"))?;
+    let start = start.trim().parse::<usize>().map_err(|_| {
+        format_error(tr!(
+            "invalid primer binding site",
+            "sitio de unión de primer inválido"
+        ))
+    })?;
 
-    let end = end
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| format_error("sitio de unión de primer inválido"))?;
+    let end = end.trim().parse::<usize>().map_err(|_| {
+        format_error(tr!(
+            "invalid primer binding site",
+            "sitio de unión de primer inválido"
+        ))
+    })?;
 
     if start == 0 || start > end || end > length {
-        return Err(format_error("sitio de unión de primer fuera de límites"));
+        return Err(format_error(tr!(
+            "primer binding site out of bounds",
+            "sitio de unión de primer fuera de límites"
+        )));
     }
 
     Ok(start - 1..end)
@@ -595,9 +659,15 @@ mod tests {
     }
 
     #[test]
+    fn import_errors_switch_to_spanish() {
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(format_error("x").to_string(), "línea 1: x",);
+    }
+
+    #[test]
     fn rejects_truncated_packets() {
         let error = parse(&packet(0x09, b"SnapGene")).expect_err("truncated cookie");
-        assert!(error.to_string().contains("cabecera"));
+        assert!(error.to_string().contains("header"));
     }
 
     #[test]
@@ -630,7 +700,7 @@ mod tests {
                 .sequence
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("cola"))
+                .any(|warning| warning.contains("tail"))
         );
     }
 
@@ -648,7 +718,7 @@ mod tests {
     fn explicit_primer_sequence_keeps_its_5_prime_tail() {
         let forward = import_primer("ACGT", "GAATTCacgt", 0);
         assert_eq!(forward.primers[0].tail_len, 6);
-        assert!(!forward.sequence.warnings.iter().any(|w| w.contains("cola")));
+        assert!(!forward.sequence.warnings.iter().any(|w| w.contains("tail")));
 
         let reverse = import_primer("AACC", "GAATTCGGTT", 1);
         assert_eq!(reverse.primers[0].tail_len, 6);
@@ -663,7 +733,7 @@ mod tests {
                 .sequence
                 .warnings
                 .iter()
-                .any(|w| w.contains("cola"))
+                .any(|w| w.contains("tail"))
         );
 
         // Shorter than its binding site: no match, no panic.

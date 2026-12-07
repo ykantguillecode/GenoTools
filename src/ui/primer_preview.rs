@@ -79,12 +79,13 @@ impl<'a> PrimerPreview<'a> {
                     if let Some(hit) = selected_hit {
                         self.sequence_context(ui, seq, &hit);
                     } else {
-                        ui.weak("Vista previa");
+                        ui.weak(tr!("Preview", "Vista previa"));
                         ui.add_space(8.0);
-                        ui.weak(
+                        ui.weak(tr!(
+                            "Context appears once a binding site is found.",
                             "El contexto aparecerá al encontrar \
-                             un sitio de unión.",
-                        );
+                             un sitio de unión."
+                        ));
                     }
                 },
             );
@@ -113,18 +114,18 @@ impl<'a> PrimerPreview<'a> {
             None
         };
 
-        ui.label("Información del primer");
+        ui.label(tr!("Primer information", "Información del primer"));
 
         egui::Grid::new("primer_preview_metrics")
             .num_columns(2)
             .spacing([10.0, 4.0])
             .show(ui, |ui| {
-                ui.weak("Unión");
+                ui.weak(tr!("Binding", "Unión"));
                 ui.label(format!("{binding_len} nt"));
                 ui.end_row();
 
                 if tail_len > 0 {
-                    ui.weak("Cola 5′");
+                    ui.weak(tr!("5′ tail", "Cola 5′"));
                     ui.label(format!("{tail_len} nt"));
                     ui.end_row();
                 }
@@ -133,14 +134,15 @@ impl<'a> PrimerPreview<'a> {
                 ui.label(gc.map_or_else(|| "—".to_owned(), |value| format!("{value:.1}%")));
                 ui.end_row();
 
-                ui.weak("Tm ideal");
+                ui.weak(tr!("Ideal Tm", "Tm ideal"));
                 ui.label(
                     temperature.map_or_else(|| "—".to_owned(), |value| format!("{value:.1} °C")),
                 )
-                .on_hover_text(
+                .on_hover_text(tr!(
+                    "Tm of the perfect duplex, not corrected for mismatches at the site.",
                     "Tm del dúplex perfecto, sin corrección \
-                     por los mismatches del sitio.",
-                );
+                     por los mismatches del sitio."
+                ));
                 ui.end_row();
             });
     }
@@ -153,16 +155,17 @@ impl<'a> PrimerPreview<'a> {
             .data_mut(|data| data.get_temp::<usize>(options_id).unwrap_or(1));
 
         ui.horizontal(|ui| {
-            ui.weak("Diferencias");
+            ui.weak(tr!("Mismatches", "Diferencias"));
             ui.add(
                 egui::DragValue::new(&mut max_mismatches)
                     .range(0..=3)
                     .speed(0.1),
             )
-            .on_hover_text(
+            .on_hover_text(tr!(
+                "Maximum substitutions. Zero searches exact only. Gaps are not allowed.",
                 "Máximo de sustituciones. Cero busca solo exactos. \
-                 No se permiten huecos.",
-            );
+                 No se permiten huecos."
+            ));
         });
 
         ui.ctx().data_mut(|data| {
@@ -170,29 +173,41 @@ impl<'a> PrimerPreview<'a> {
         });
 
         if seq.kind != SeqKind::Dna {
-            ui.weak("El apareamiento está disponible para ADN.");
+            ui.weak(tr!(
+                "Annealing is available for DNA.",
+                "El apareamiento está disponible para ADN."
+            ));
             return None;
         }
 
         if seq.is_empty() {
-            ui.weak("La referencia está vacía.");
+            ui.weak(tr!("The reference is empty.", "La referencia está vacía."));
             return None;
         }
 
         if self.binding.len() < 2 || !valid_dna(self.binding) {
-            ui.weak("Introduce al menos 2 bases A, C, G o T.");
+            ui.weak(tr!(
+                "Enter at least 2 bases: A, C, G or T.",
+                "Introduce al menos 2 bases A, C, G o T."
+            ));
             return None;
         }
 
         if self.binding.len() > seq.len() {
-            ui.weak("La región de unión es más larga que la plantilla.");
+            ui.weak(tr!(
+                "The binding region is longer than the template.",
+                "La región de unión es más larga que la plantilla."
+            ));
             return None;
         }
 
         let hits = self.cached_matches(ui, seq, max_mismatches);
 
         if hits.is_empty() {
-            ui.weak("Sin sitios dentro del límite.");
+            ui.weak(tr!(
+                "No sites within the limit.",
+                "Sin sitios dentro del límite."
+            ));
             return None;
         }
 
@@ -206,18 +221,22 @@ impl<'a> PrimerPreview<'a> {
         selected = selected.min(hits.len() - 1);
 
         ui.horizontal(|ui| {
-            ui.weak("Sitio");
+            ui.weak(tr!("Site", "Sitio"));
 
             if hits.len() > 1 {
                 egui::ComboBox::from_id_salt("primer_preview_site_selector")
                     .width(95.0)
-                    .selected_text(format!("{} de {}", selected + 1, hits.len(),))
+                    .selected_text(trf!("{} of {}", "{} de {}", selected + 1, hits.len(),))
                     .show_ui(ui, |ui| {
                         for (index, hit) in hits.iter().enumerate() {
                             ui.selectable_value(
                                 &mut selected,
                                 index,
-                                format!(
+                                trn!(
+                                    hit.mismatch_count(),
+                                    "{} · {} · {} mismatch",
+                                    "{} · {} · {} mismatches",
+                                    "{} · {} · {} diferencia",
                                     "{} · {} · {} diferencias",
                                     index + 1,
                                     site_label(&hit.site, seq.len()),
@@ -227,7 +246,7 @@ impl<'a> PrimerPreview<'a> {
                         }
                     });
             } else {
-                ui.label("1 de 1");
+                ui.label(tr!("1 of 1", "1 de 1"));
             }
         });
 
@@ -240,21 +259,33 @@ impl<'a> PrimerPreview<'a> {
         ui.label(site_label(&hit.site, seq.len()));
 
         if hit.is_exact() {
-            ui.weak("Coincidencia exacta");
+            ui.weak(tr!("Exact match", "Coincidencia exacta"));
         } else {
-            ui.label(format!("Diferencias: {}", hit.mismatch_count(),));
+            ui.label(trf!(
+                "Mismatches: {}",
+                "Diferencias: {}",
+                hit.mismatch_count(),
+            ));
 
             if hit.three_prime_mismatches > 0 {
-                ui.weak(format!("En zona 3′: {}", hit.three_prime_mismatches,))
-                    .on_hover_text(
-                        "Últimas cinco bases de unión, \
-                     o toda la región si es más corta.",
-                    );
+                ui.weak(trf!(
+                    "In 3′ end: {}",
+                    "En zona 3′: {}",
+                    hit.three_prime_mismatches,
+                ))
+                .on_hover_text(tr!(
+                    "Last five binding bases, or the whole region if shorter.",
+                    "Últimas cinco bases de unión, \
+                     o toda la región si es más corta."
+                ));
             }
         }
 
         if hit.site.wraps_origin(seq.len()) {
-            ui.weak("Cruza el origen circular");
+            ui.weak(tr!(
+                "Crosses the circular origin",
+                "Cruza el origen circular"
+            ));
         }
 
         Some(hit.clone())
@@ -338,9 +369,9 @@ impl<'a> PrimerPreview<'a> {
 
         if ranges.len() > 1 {
             ui.horizontal(|ui| {
-                ui.weak("Contexto circular");
-                ui.selectable_value(&mut segment, 0, "Antes del origen");
-                ui.selectable_value(&mut segment, 1, "Después del origen");
+                ui.weak(tr!("Circular context", "Contexto circular"));
+                ui.selectable_value(&mut segment, 0, tr!("Before origin", "Antes del origen"));
+                ui.selectable_value(&mut segment, 1, tr!("After origin", "Después del origen"));
             });
         }
 
@@ -353,7 +384,8 @@ impl<'a> PrimerPreview<'a> {
         let (lanes, feature_lane_count, omitted_lanes) = preview_feature_lanes(seq, &range);
 
         ui.horizontal_wrapped(|ui| {
-            ui.weak(format!(
+            ui.weak(trf!(
+                "View: {}–{} / {} bp",
                 "Vista: {}–{} / {} pb",
                 range.start + 1,
                 range.end,
@@ -361,7 +393,13 @@ impl<'a> PrimerPreview<'a> {
             ));
 
             if omitted_lanes > 0 {
-                ui.weak(format!("· +{omitted_lanes} carriles en Sequence",));
+                ui.weak(trn!(
+                    omitted_lanes,
+                    "· +{omitted_lanes} lane in Sequence",
+                    "· +{omitted_lanes} lanes in Sequence",
+                    "· +{omitted_lanes} carril en Sequence",
+                    "· +{omitted_lanes} carriles en Sequence"
+                ));
             }
         });
 
@@ -514,10 +552,11 @@ impl<'a> PrimerPreview<'a> {
                     let mut tooltip = primer_tooltip(&marks[fragment.mark_index], seq.len());
 
                     if !hit.is_exact() {
-                        tooltip.push_str("\n\nDiferencias:");
+                        tooltip.push_str(tr!("\n\nMismatches:", "\n\nDiferencias:"));
 
                         for mismatch in &hit.mismatches {
-                            tooltip.push_str(&format!(
+                            tooltip.push_str(&trf!(
+                                "\nPrimer {}: {} vs. {} in template · reference {} bp",
                                 "\nPrimer {}: {} frente a {} del molde \
                                  · referencia {} pb",
                                 mismatch.primer_index + 1,
@@ -639,7 +678,8 @@ fn site_label(site: &BindingSite, template_len: usize) -> String {
         Strand::Reverse => "←",
     };
 
-    format!(
+    trf!(
+        "{}–{} bp {}",
         "{}–{} pb {}",
         site.start + 1,
         site.last_base(template_len) + 1,
@@ -745,5 +785,17 @@ mod tests {
         assert_eq!(omitted, 1);
 
         assert_eq!(lanes.iter().filter(|&&lane| lane != HIDDEN).count(), 3,);
+    }
+
+    #[test]
+    fn primer_preview_switches_to_spanish() {
+        let site = BindingSite {
+            start: 0,
+            len: 4,
+            direction: Strand::Forward,
+        };
+        assert_eq!(site_label(&site, 10), "1–4 bp →");
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(site_label(&site, 10), "1–4 pb →");
     }
 }

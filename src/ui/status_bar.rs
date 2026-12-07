@@ -28,7 +28,8 @@ pub fn show_contents(
         Some((lo, hi, selected)) => {
             let length = hi - lo + 1;
 
-            let mut text = format!(
+            let mut text = trf!(
+                "Selection: {}..{} ({} {})",
                 "Selección: {}..{} ({} {})",
                 lo + 1,
                 hi + 1,
@@ -51,7 +52,7 @@ pub fn show_contents(
                 {
                     text.push_str(&format!(" · Tm {:.1} °C", thermo.tm));
                     if thermo.self_complementary {
-                        text.push_str(" · autocomplementaria");
+                        text.push_str(tr!(" · self-complementary", " · autocomplementaria"));
                     }
                 }
             }
@@ -60,11 +61,7 @@ pub fn show_contents(
         }
 
         None => {
-            ui.weak(format!(
-                "Clic o arrastra para seleccionar · {} todo · {} copiar · Esc quitar",
-                ui.ctx().format_shortcut(&shortcuts::SELECT_ALL),
-                ui.ctx().format_shortcut(&shortcuts::COPY),
-            ));
+            ui.weak(selection_hint(ui.ctx()));
         }
     }
 
@@ -78,6 +75,15 @@ pub fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &SeqViewState, reactio
         .show(ui, |ui| {
             show_contents(ui, sequence, view, reaction);
         });
+}
+
+fn selection_hint(ctx: &egui::Context) -> String {
+    trf!(
+        "Click or drag to select · {} all · {} copy · Esc clear",
+        "Clic o arrastra para seleccionar · {} todo · {} copiar · Esc quitar",
+        ctx.format_shortcut(&shortcuts::SELECT_ALL),
+        ctx.format_shortcut(&shortcuts::COPY),
+    )
 }
 
 #[cfg(test)]
@@ -106,10 +112,18 @@ mod tests {
         };
 
         let nix = hint(OperatingSystem::Nix);
-        nix.get_by_label_contains("Ctrl+A todo · Ctrl+C copiar");
+        nix.get_by_label_contains("Ctrl+A all · Ctrl+C copy");
 
         let mac = hint(OperatingSystem::Mac);
-        mac.get_by_label_contains("⌘A todo · ⌘C copiar");
+        mac.get_by_label_contains("⌘A all · ⌘C copy");
         assert!(mac.query_by_label_contains("Ctrl").is_none());
+    }
+
+    #[test]
+    fn status_bar_switches_to_spanish() {
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let ctx = egui::Context::default();
+        assert!(selection_hint(&ctx).starts_with("Clic o arrastra"));
+        assert_eq!(crate::ui::display_panel::display_label(), "Visualización");
     }
 }

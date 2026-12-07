@@ -93,9 +93,10 @@ impl StoredDocument {
 
         // Primer code slices by byte offset and would panic mid-character.
         if let Some(primer) = data.primers.iter().find(|p| !p.sequence.is_ascii()) {
-            return Err(format!(
+            return Err(trf!(
+                "The primer “{}” contains non-ASCII characters.",
                 "El primer «{}» contiene caracteres no ASCII.",
-                primer.name,
+                primer.name
             ));
         }
 
@@ -109,9 +110,10 @@ impl StoredDocument {
 
 fn validate_sequence(sequence: &Sequence) -> Result<(), String> {
     if !sequence.residues.is_ascii() {
-        return Err(format!(
+        return Err(trf!(
+            "The sequence “{}” contains non-ASCII characters.",
             "La secuencia «{}» contiene caracteres no ASCII.",
-            sequence.name,
+            sequence.name
         ));
     }
 
@@ -131,10 +133,11 @@ fn validate_feature(
     topology: Topology,
 ) -> Result<(), String> {
     if feature.ranges.is_empty() {
-        return Err(format!(
+        return Err(trf!(
+            "Annotation {} (“{}”) has no intervals.",
             "La anotación {} («{}») no tiene intervalos.",
             index + 1,
-            feature.name,
+            feature.name
         ));
     }
 
@@ -152,32 +155,35 @@ fn validate_range(
     topology: Topology,
 ) -> Result<(), String> {
     if range.start > range.end {
-        return Err(format!(
+        return Err(trf!(
+            "Annotation {} has a reversed interval: {}..{}.",
             "La anotación {} tiene un intervalo invertido: \
              {}..{}.",
             feature_index + 1,
             range.start,
-            range.end,
+            range.end
         ));
     }
 
     if range.end > length {
-        return Err(format!(
+        return Err(trf!(
+            "Annotation {} ends at {}, but the sequence has {} bases.",
             "La anotación {} termina en {}, \
              pero la secuencia tiene {} bases.",
             feature_index + 1,
             range.end,
-            length,
+            length
         ));
     }
 
     if topology == Topology::Linear && !range.is_empty() && range.start >= length {
-        return Err(format!(
+        return Err(trf!(
+            "Annotation {} starts at {}, outside a linear sequence of {} bases.",
             "La anotación {} empieza en {}, \
              fuera de una secuencia lineal de {} bases.",
             feature_index + 1,
             range.start,
-            length,
+            length
         ));
     }
 

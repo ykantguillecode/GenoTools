@@ -455,7 +455,13 @@ impl eframe::App for GenoTools {
                         let p = palette(ui);
                         ui.colored_label(p.danger, error);
 
-                        if crate::ui::layout::icon_button(ui, "×", "Descartar error").clicked() {
+                        if crate::ui::layout::icon_button(
+                            ui,
+                            "×",
+                            tr!("Dismiss error", "Descartar error"),
+                        )
+                        .clicked()
+                        {
                             dismiss_error = true;
                         }
                     });
@@ -465,7 +471,13 @@ impl eframe::App for GenoTools {
                     ui.horizontal_wrapped(|ui| {
                         ui.weak(notice);
 
-                        if crate::ui::layout::icon_button(ui, "×", "Descartar aviso").clicked() {
+                        if crate::ui::layout::icon_button(
+                            ui,
+                            "×",
+                            tr!("Dismiss notice", "Descartar aviso"),
+                        )
+                        .clicked()
+                        {
                             dismiss_notice = true;
                         }
                     });
@@ -546,7 +558,7 @@ impl eframe::App for GenoTools {
                     if let Some(Tab::SequenceEditor(state)) = self.tabs.get_mut(index) {
                         open_as_document = crate::ui::layout::action_button(
                             ui,
-                            "Abrir como documento",
+                            tr!("Open as document", "Abrir como documento"),
                             crate::ui::layout::ActionKind::Secondary,
                             true,
                         )
@@ -614,7 +626,13 @@ impl eframe::App for GenoTools {
             self.active = self.tabs.len() - 1;
 
             self.error = None;
-            self.notice = Some("Producto de PCR abierto en una pestaña nueva.".to_owned());
+            self.notice = Some(
+                tr!(
+                    "PCR product opened in a new tab.",
+                    "Producto de PCR abierto en una pestaña nueva."
+                )
+                .to_owned(),
+            );
         }
 
         if dismiss_error {
@@ -762,7 +780,7 @@ impl eframe::App for GenoTools {
 
             HomeAction::OpenSession => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("GenoTools session", &["grsx"])
+                    .add_filter(tr!("GenoTools session", "Sesión de GenoTools"), &["grsx"])
                     .pick_file()
                 {
                     self.open_session(path);

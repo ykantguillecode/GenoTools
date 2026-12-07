@@ -599,7 +599,10 @@ fn home_toolbar_and_new_sequence_cards_activate_with_keyboard() {
     harness.run();
 
     harness
-        .get_by_role_and_label(egui::accesskit::Role::Button, "Nueva")
+        .get_by_role_and_label(
+            egui::accesskit::Role::Button,
+            crate::ui::home::new_button_label(),
+        )
         .focus();
     harness.run();
     harness.key_press(egui::Key::Enter);
@@ -611,7 +614,10 @@ fn home_toolbar_and_new_sequence_cards_activate_with_keyboard() {
     );
 
     harness
-        .get_by_role_and_label(egui::accesskit::Role::Button, "+ archivo de ADN")
+        .get_by_role_and_label(
+            egui::accesskit::Role::Button,
+            crate::ui::newseq::dna_card_label(),
+        )
         .focus();
     harness.run();
     harness.key_press(egui::Key::Enter);
@@ -709,7 +715,11 @@ fn modal_keeps_the_keyboard_away_from_the_document_behind() {
     // Escape cierra el modal sin llegar al editor (que borraría el cursor).
     harness.key_press(egui::Key::Escape);
     harness.run();
-    assert!(harness.query_by_label("Región de unión 5′→3′").is_none());
+    assert!(
+        harness
+            .query_by_label(crate::ui::primer_editor::binding_label_text())
+            .is_none()
+    );
     assert_eq!(state(&harness), before);
 
     harness.key_press(egui::Key::Backspace);
@@ -801,13 +811,31 @@ fn project_panel_is_visible_without_folder() {
 
     assert!(harness.state().project_panel_open);
     assert!(
-        harness.query_by_label("Sin carpeta abierta").is_some(),
+        harness
+            .query_by_label(crate::ui::home::no_folder_label())
+            .is_some(),
         "el panel lateral debe seguir visible aunque no haya carpeta"
     );
     assert_eq!(
-        harness.get_all_by_label_contains("Abrir carpeta…").count(),
+        harness
+            .get_all_by_label_contains(crate::ui::home::open_folder_label())
+            .count(),
         1,
         "solo Home debe ofrecer Abrir carpeta mientras el panel está vacío"
+    );
+}
+
+#[test]
+fn home_follows_language() {
+    crate::i18n::set_lang(crate::i18n::Lang::Es);
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
+    harness.run();
+
+    assert_eq!(crate::ui::home::no_folder_label(), "Sin carpeta abierta");
+    assert!(
+        harness
+            .query_by_label(crate::ui::home::no_folder_label())
+            .is_some()
     );
 }
 
@@ -867,9 +895,15 @@ fn project_home_is_a_dashboard_without_duplicate_open_folder_action() {
     let mut harness = snapshot_harness(app, egui::Theme::Light);
     harness.run();
 
-    assert!(harness.query_by_label("Proyecto").is_some());
     assert!(
-        harness.query_by_label("Abrir carpeta…").is_none(),
+        harness
+            .query_by_label(crate::ui::home::project_label())
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label(crate::ui::home::open_folder_label())
+            .is_none(),
         "Home no debe repetir Abrir carpeta cuando el proyecto ya está abierto"
     );
 }
@@ -1183,7 +1217,7 @@ fn background_job_card_snapshot_light() {
     harness.snapshot("background_job_card_light_600x400");
 
     assert!(
-        harness.query_by_label("Cancelar").is_some(),
+        harness.query_by_label("Cancel").is_some(),
         "la tarjeta no modal debe ofrecer Cancelar"
     );
 }
@@ -1415,7 +1449,7 @@ fn primer_designer_cancel_closes_the_dialog() {
     harness.run();
 
     harness
-        .get_all_by_label("Cancelar")
+        .get_all_by_label(crate::ui::primer_designer::cancel_label())
         .last()
         .expect("el diálogo debe exponer Cancelar")
         .click();
@@ -1484,9 +1518,13 @@ fn quit_export_writes_the_document_it_was_asked_for() {
 
     let mut harness = snapshot_harness(app, egui::Theme::Light);
     harness.run();
-    harness.get_by_label("Exportar secuencias…").click();
+    harness
+        .get_by_label(super::documents::export_sequences_label())
+        .click();
     harness.run();
-    harness.get_by_label("Continuar").click();
+    harness
+        .get_by_label(super::documents::continue_label())
+        .click();
     harness.run();
 
     let text = std::fs::read_to_string(&target).expect("exported file");

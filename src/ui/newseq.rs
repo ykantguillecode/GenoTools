@@ -8,6 +8,10 @@ use crate::ui::layout::activated;
 const CARD: f32 = 150.0;
 const GAP: f32 = 10.0;
 
+pub(crate) fn dna_card_label() -> &'static str {
+    tr!("+ DNA file", "+ archivo de ADN")
+}
+
 pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
     let total_w = CARD * 3.0 + GAP * 2.0;
     let pad = ((ui.available_width() - total_w) / 2.0).max(0.0);
@@ -21,7 +25,7 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
         if activated(&card(
             ui,
             icons::dna(),
-            "+ archivo de ADN",
+            dna_card_label(),
             Color32::from_rgb(220, 70, 60),
         )) {
             *action = HomeAction::CreateSequence(SeqKind::Dna);
@@ -29,7 +33,7 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
         if activated(&card(
             ui,
             icons::rna(),
-            "+ archivo de ARN",
+            tr!("+ RNA file", "+ archivo de ARN"),
             Color32::from_rgb(60, 180, 90),
         )) {
             *action = HomeAction::CreateSequence(SeqKind::Rna);
@@ -37,7 +41,7 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
         if activated(&card(
             ui,
             icons::protein(),
-            "+ archivo de proteína",
+            tr!("+ protein file", "+ archivo de proteína"),
             Color32::from_rgb(70, 170, 210),
         )) {
             *action = HomeAction::CreateSequence(SeqKind::Protein);
@@ -47,8 +51,11 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
     ui.add_space(14.0);
     ui.horizontal(|ui| {
         ui.add_space(pad);
-        ui.weak("¿Prefieres abrir un archivo?");
-        if ui.link("Abrir").clicked() {
+        ui.weak(tr!(
+            "Would you rather open a file?",
+            "¿Prefieres abrir un archivo?"
+        ));
+        if ui.link(tr!("Open", "Abrir")).clicked() {
             *action = HomeAction::OpenFile;
         }
     });

@@ -82,11 +82,19 @@ fn put(kind: BlastKind, fasta: &str) -> Result<Submitted, String> {
     let body = agent
         .post(URL)
         .send_form(&form)
-        .map_err(|e| format!("no se pudo contactar con el NCBI: {e}"))?
+        .map_err(|e| {
+            trf!(
+                "could not contact NCBI: {e}",
+                "no se pudo contactar con el NCBI: {e}"
+            )
+        })?
         .into_string()
-        .map_err(|e| format!("respuesta ilegible: {e}"))?;
+        .map_err(|e| trf!("unreadable response: {e}", "respuesta ilegible: {e}"))?;
 
-    let rid = field(&body, "RID").ok_or("el NCBI no devolvió un RID")?;
+    let rid = field(&body, "RID").ok_or(tr!(
+        "NCBI did not return a RID",
+        "el NCBI no devolvió un RID"
+    ))?;
     let rtoe = field(&body, "RTOE")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);

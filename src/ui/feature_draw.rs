@@ -103,19 +103,20 @@ pub fn feature_tip(f: &Feature, sequence: &Sequence) -> String {
     let ranges = format_location(&f.ranges, sequence.len(), sequence.topology);
     let mut s = format!("{} ({})\n{} = {} bp", f.name, f.strand.symbol(), ranges, bp);
     if let Some(fr) = f.qualifier("frame") {
-        s.push_str(&format!(" · marco {fr}"));
+        s.push_str(&trf!(" · frame {fr}", " · marco {fr}"));
     }
     if let Some(p) = translation_of(f) {
-        s.push_str(&format!(
+        s.push_str(&trf!(
+            "\n{} amino acids = {:.1} kDa",
             "\n{} aminoácidos = {:.1} kDa",
             p.len(),
             protein_kda(p)
         ));
     }
     for (key, label) in [
-        ("start_signal", "Inicio"),
-        ("chance_e", "E esperado"),
-        ("orf_verdict", "Veredicto"),
+        ("start_signal", tr!("Start", "Inicio")),
+        ("chance_e", tr!("Expected E", "E esperado")),
+        ("orf_verdict", tr!("Verdict", "Veredicto")),
     ] {
         if let Some(v) = f.qualifier(key) {
             s.push_str(&format!("\n{label}: {v}"));

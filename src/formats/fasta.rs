@@ -38,7 +38,11 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
         } else {
             let rec = current.as_mut().ok_or_else(|| ParseError::Format {
                 line: n,
-                msg: "secuencia antes de la primera cabecera '>'".into(),
+                msg: tr!(
+                    "sequence before the first '>' header",
+                    "secuencia antes de la primera cabecera '>'"
+                )
+                .into(),
             })?;
             for c in line.chars() {
                 if c.is_whitespace() {
@@ -49,7 +53,7 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
                 } else {
                     return Err(ParseError::Format {
                         line: n,
-                        msg: format!("carácter no válido '{c}'"),
+                        msg: trf!("invalid character '{c}'", "carácter no válido '{c}'"),
                     });
                 }
             }
@@ -62,7 +66,11 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
     if out.is_empty() {
         return Err(ParseError::Format {
             line: 1,
-            msg: "no se encontró ningún registro FASTA".into(),
+            msg: tr!(
+                "no FASTA record found",
+                "no se encontró ningún registro FASTA"
+            )
+            .into(),
         });
     }
     Ok(out)
@@ -73,7 +81,11 @@ fn finish(rec: Record) -> Result<Sequence, ParseError> {
     if residues.is_empty() {
         return Err(ParseError::Format {
             line: rec.header_line,
-            msg: format!("el registro '{}' no tiene secuencia", rec.name),
+            msg: trf!(
+                "record '{}' has no sequence",
+                "el registro '{}' no tiene secuencia",
+                rec.name
+            ),
         });
     }
 
@@ -85,7 +97,7 @@ fn finish(rec: Record) -> Result<Sequence, ParseError> {
 
     Ok(Sequence {
         name: if rec.name.is_empty() {
-            "Untitled".into()
+            tr!("Untitled", "Sin título").into()
         } else {
             rec.name
         },

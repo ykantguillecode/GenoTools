@@ -102,7 +102,7 @@ impl Orf {
 
         Feature {
             name: if partial {
-                format!("ORF {} aa (partial)", self.aa)
+                trf!("ORF {} aa (partial)", "ORF {} aa (parcial)", self.aa)
             } else {
                 format!("ORF {} aa", self.aa)
             },

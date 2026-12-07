@@ -32,12 +32,19 @@ pub struct ImportedSequence {
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ParseError::Io(e) => write!(f, "error de lectura: {e}"),
-            ParseError::Format { line, msg } => write!(f, "línea {line}: {msg}"),
-            ParseError::Unsupported(ext) => write!(f, "formato no soportado todavía ({ext})"),
-            ParseError::Path { path, source } => {
-                write!(f, "archivo «{}»: {source}", path.display())
+            ParseError::Io(e) => f.write_str(&trf!("read error: {e}", "error de lectura: {e}")),
+            ParseError::Format { line, msg } => {
+                f.write_str(&trf!("line {line}: {msg}", "línea {line}: {msg}"))
             }
+            ParseError::Unsupported(ext) => f.write_str(&trf!(
+                "format not supported yet ({ext})",
+                "formato no soportado todavía ({ext})"
+            )),
+            ParseError::Path { path, source } => f.write_str(&trf!(
+                "file “{}”: {source}",
+                "archivo «{}»: {source}",
+                path.display()
+            )),
         }
     }
 }

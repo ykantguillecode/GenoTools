@@ -212,8 +212,13 @@ impl FeatureUi {
         if self.alignments_computing {
             self.alignments_computing = false;
             self.alignments_request = None;
-            self.alignments_message =
-                Some("Cálculo cancelado. Pulsa Actualizar para reintentar.".to_owned());
+            self.alignments_message = Some(
+                tr!(
+                    "Calculation cancelled. Press Refresh to retry.",
+                    "Cálculo cancelado. Pulsa Actualizar para reintentar."
+                )
+                .to_owned(),
+            );
         }
     }
 
@@ -358,19 +363,11 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
 
     let has_amino_acids = amino_acids(sequence, &feature).is_some();
 
-    let is_selection = feature.kind == "selection";
-
     let is_dna = sequence.kind == SeqKind::Dna;
 
     let can_design = design_target(&data.sequence, &feature).is_some();
 
     let can_use_feature = feature_sequence(sequence, &feature).is_some();
-
-    let _amino_acid_label = if is_selection {
-        "Copiar traducción (marco +1)"
-    } else {
-        "Copiar aminoácidos"
-    };
 
     let mut chosen = None;
     let mut open = true;
@@ -383,7 +380,7 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
         .layout(Layout::top_down_justified(Align::Min))
         .width(width)
         .open_bool(&mut open)
-        .accessible_name(format!("Acciones para {}", feature.name))
+        .accessible_name(trf!("Actions for {}", "Acciones para {}", feature.name))
         .show(|ui| {
             ui.set_min_width(260.0);
             ui.set_max_width(width);
@@ -420,26 +417,39 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                         };
 
                     // Copy actions - always available
-                    item(ui, true, "Copiar ADN (5'→3')", Action::CopyDna);
                     item(
                         ui,
                         true,
-                        "Copiar complemento (3'→5')",
+                        tr!("Copy DNA (5'→3')", "Copiar ADN (5'→3')"),
+                        Action::CopyDna,
+                    );
+                    item(
+                        ui,
+                        true,
+                        tr!("Copy complement (3'→5')", "Copiar complemento (3'→5')"),
                         Action::CopyComplement,
                     );
                     item(
                         ui,
                         true,
-                        "Copiar complemento inverso (5'→3')",
+                        tr!(
+                            "Copy reverse complement (5'→3')",
+                            "Copiar complemento inverso (5'→3')"
+                        ),
                         Action::CopyReverseComplement,
                     );
                     item(
                         ui,
                         has_amino_acids,
-                        "Copiar aminoácidos",
+                        tr!("Copy amino acids", "Copiar aminoácidos"),
                         Action::CopyAminoAcids,
                     );
-                    item(ui, true, "Copiar como anotación", Action::CopyAnnotation);
+                    item(
+                        ui,
+                        true,
+                        tr!("Copy as annotation", "Copiar como anotación"),
+                        Action::CopyAnnotation,
+                    );
 
                     ui.separator();
 
@@ -454,37 +464,53 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                         "An insertion site has no bases to select.",
                         "Un sitio de inserción no tiene bases que seleccionar."
                     ));
-                    item(ui, true, "Propiedades…", Action::Properties);
+                    item(
+                        ui,
+                        true,
+                        tr!("Properties…", "Propiedades…"),
+                        Action::Properties,
+                    );
 
                     ui.separator();
 
                     item(
                         ui,
                         can_use_feature,
-                        "Alinear con otra secuencia…",
+                        tr!(
+                            "Align with another sequence…",
+                            "Alinear con otra secuencia…"
+                        ),
                         Action::AlignFeature,
                     );
                     item(
                         ui,
                         can_use_feature,
-                        "Buscar similares en el documento",
+                        tr!(
+                            "Find similar in the document",
+                            "Buscar similares en el documento"
+                        ),
                         Action::FindSimilar,
                     );
                     item(
                         ui,
                         can_use_feature,
-                        "Extraer como documento nuevo",
+                        tr!("Extract as new document", "Extraer como documento nuevo"),
                         Action::ExtractFeature,
                     );
 
                     ui.separator();
 
                     // BLAST - always available
-                    item(ui, true, "BLAST de secuencia (blastn)", Action::BlastDna);
+                    item(
+                        ui,
+                        true,
+                        tr!("Sequence BLAST (blastn)", "BLAST de secuencia (blastn)"),
+                        Action::BlastDna,
+                    );
                     item(
                         ui,
                         has_amino_acids,
-                        "BLAST de proteína (blastp)",
+                        tr!("Protein BLAST (blastp)", "BLAST de proteína (blastp)"),
                         Action::BlastProtein,
                     );
 
@@ -493,28 +519,46 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     item(
                         ui,
                         is_dna,
-                        "Buscar features comunes aquí",
+                        tr!("Find common features here", "Buscar features comunes aquí"),
                         Action::ScanCommonFeature,
                     );
                     item(
                         ui,
                         is_dna,
-                        "Escanear el documento en busca de features comunes",
+                        tr!(
+                            "Scan the document for common features",
+                            "Escanear el documento en busca de features comunes"
+                        ),
                         Action::ScanCommonDocument,
                     );
                     item(
                         ui,
                         true,
-                        "Biblioteca de features…",
+                        tr!("Feature library…", "Biblioteca de features…"),
                         Action::OpenFeatureLibrary,
                     );
 
                     // Primer design - for DNA sequences (both features and selections)
                     if is_dna {
                         ui.separator();
-                        item(ui, true, "Añadir primer forward", Action::AddPrimerForward);
-                        item(ui, true, "Añadir primer reverse", Action::AddPrimerReverse);
-                        item(ui, can_design, "Diseñar pareja…", Action::DesignPrimerPair);
+                        item(
+                            ui,
+                            true,
+                            tr!("Add forward primer", "Añadir primer forward"),
+                            Action::AddPrimerForward,
+                        );
+                        item(
+                            ui,
+                            true,
+                            tr!("Add reverse primer", "Añadir primer reverse"),
+                            Action::AddPrimerReverse,
+                        );
+                        item(
+                            ui,
+                            can_design,
+                            tr!("Design pair…", "Diseñar pareja…"),
+                            Action::DesignPrimerPair,
+                        );
                     }
                 });
         });
@@ -828,7 +872,7 @@ fn properties(
     let width = overlay::dialog_width(ctx, 400.0);
     let body_height = overlay::window_body_height(ctx, 560.0).min(480.0);
 
-    let title = format!("Propiedades · {}", feature.name);
+    let title = trf!("Properties · {}", "Propiedades · {}", feature.name);
     WindowFrame::show_window(
         ctx,
         egui::Id::unique("feature_props"),
@@ -846,8 +890,16 @@ fn properties(
                     let mut tab = view.feature_ui.props_tab;
 
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut tab, PropsTab::Details, "Detalles");
-                        ui.selectable_value(&mut tab, PropsTab::Alignments, "Alineamientos");
+                        ui.selectable_value(
+                            &mut tab,
+                            PropsTab::Details,
+                            tr!("Details", "Detalles"),
+                        );
+                        ui.selectable_value(
+                            &mut tab,
+                            PropsTab::Alignments,
+                            tr!("Alignments", "Alineamientos"),
+                        );
                     });
                     ui.separator();
 
@@ -873,15 +925,23 @@ fn properties(
                                     ui.end_row();
                                 };
 
-                                row(ui, "Nombre", feature.name.clone());
+                                row(ui, tr!("Name", "Nombre"), feature.name.clone());
 
-                                row(ui, "Tipo", feature.kind.clone());
+                                row(ui, tr!("Type", "Tipo"), feature.kind.clone());
 
-                                row(ui, "Hebra", feature.strand.symbol().to_owned());
+                                row(
+                                    ui,
+                                    tr!("Strand", "Hebra"),
+                                    feature.strand.symbol().to_owned(),
+                                );
 
-                                row(ui, "Localización", location);
+                                row(ui, tr!("Location", "Localización"), location);
 
-                                row(ui, "Longitud", format!("{length} pb"));
+                                row(
+                                    ui,
+                                    tr!("Length", "Longitud"),
+                                    trf!("{length} bp", "{length} pb"),
+                                );
 
                                 let top = top_strand(sequence, &feature);
 
@@ -899,16 +959,24 @@ fn properties(
                                 }
 
                                 if let Some(protein) = translation_of(&feature) {
-                                    row(ui, "Aminoácidos", format!("{} aa", protein.len(),));
+                                    row(
+                                        ui,
+                                        tr!("Amino acids", "Aminoácidos"),
+                                        format!("{} aa", protein.len(),),
+                                    );
 
-                                    row(ui, "Masa", format!("{:.1} kDa", protein_kda(protein),));
+                                    row(
+                                        ui,
+                                        tr!("Mass", "Masa"),
+                                        format!("{:.1} kDa", protein_kda(protein),),
+                                    );
                                 }
 
                                 for (key, label) in [
-                                    ("frame", "Marco"),
-                                    ("start_signal", "Señal de inicio"),
-                                    ("chance_e", "E esperado"),
-                                    ("orf_verdict", "Veredicto"),
+                                    ("frame", tr!("Frame", "Marco")),
+                                    ("start_signal", tr!("Start signal", "Señal de inicio")),
+                                    ("chance_e", tr!("Expected E", "E esperado")),
+                                    ("orf_verdict", tr!("Verdict", "Veredicto")),
                                 ] {
                                     if let Some(value) = feature.qualifier(key) {
                                         row(ui, label, value.to_owned());
@@ -944,7 +1012,7 @@ fn properties(
                         if let Some(index) = index {
                             ui.separator();
 
-                            if ui.button("Editar feature…").clicked()
+                            if ui.button(tr!("Edit feature…", "Editar feature…")).clicked()
                                 && let Some(current) = originals.features.get(index)
                             {
                                 view.feature_ui.start_editor(index, current);
@@ -956,11 +1024,11 @@ fn properties(
 
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Traducción")
+                                    egui::RichText::new(tr!("Translation", "Traducción"))
                                         .family(crate::ui::fonts::bold()),
                                 );
 
-                                if ui.small_button("Copiar").clicked() {
+                                if ui.small_button(tr!("Copy", "Copiar")).clicked() {
                                     ui.ctx().copy_text(protein.to_owned());
                                 }
                             });
@@ -989,7 +1057,7 @@ fn properties(
 }
 
 fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Feature) {
-    if ui.small_button("Actualizar").clicked() {
+    if ui.small_button(tr!("Refresh", "Actualizar")).clicked() {
         state.alignments = None;
         state.alignments_computing = false;
         state.alignments_message = None;
@@ -1007,7 +1075,10 @@ fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Fea
     if state.alignments_computing {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.weak("Calculando alineamientos en segundo plano…");
+            ui.weak(tr!(
+                "Computing alignments in the background…",
+                "Calculando alineamientos en segundo plano…"
+            ));
         });
     }
 
@@ -1020,9 +1091,13 @@ fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Fea
     };
 
     ui.label(
-        egui::RichText::new(format!(
-            "Autoalineamientos ({} coincidencia(s) repetida(s))",
+        egui::RichText::new(trn!(
             alignments.self_hits.len(),
+            "Self-alignments ({} repeated match)",
+            "Self-alignments ({} repeated matches)",
+            "Autoalineamientos ({} coincidencia repetida)",
+            "Autoalineamientos ({} coincidencias repetidas)",
+            alignments.self_hits.len()
         ))
         .family(crate::ui::fonts::bold()),
     );
@@ -1030,7 +1105,10 @@ fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Fea
         ui,
         "feature_self_alignments",
         &alignments.self_hits,
-        "No se encontraron otras apariciones de esta feature en el documento.",
+        tr!(
+            "No other occurrences of this feature were found in the document.",
+            "No se encontraron otras apariciones de esta feature en el documento."
+        ),
     );
 
     ui.add_space(8.0);
@@ -1038,9 +1116,13 @@ fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Fea
     ui.add_space(4.0);
 
     ui.label(
-        egui::RichText::new(format!(
-            "Alineamientos entre documentos ({} coincidencia(s))",
+        egui::RichText::new(trn!(
             alignments.cross_hits.len(),
+            "Cross-document alignments ({} match)",
+            "Cross-document alignments ({} matches)",
+            "Alineamientos entre documentos ({} coincidencia)",
+            "Alineamientos entre documentos ({} coincidencias)",
+            alignments.cross_hits.len()
         ))
         .family(crate::ui::fonts::bold()),
     );
@@ -1048,34 +1130,47 @@ fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Fea
         ui,
         "feature_cross_alignments",
         &alignments.cross_hits,
-        "No hay coincidencias significativas en los demás documentos abiertos.",
+        tr!(
+            "No significant matches in the other open documents.",
+            "No hay coincidencias significativas en los demás documentos abiertos."
+        ),
     );
 
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(4.0);
 
-    ui.label(egui::RichText::new("Envíos a BLAST").family(crate::ui::fonts::bold()));
+    ui.label(
+        egui::RichText::new(tr!("BLAST submissions", "Envíos a BLAST"))
+            .family(crate::ui::fonts::bold()),
+    );
     if state.blast_history.is_empty() {
-        ui.weak("No hay envíos a BLAST en esta sesión. Los resultados se abren en el navegador.");
+        ui.weak(tr!(
+            "No BLAST submissions in this session. Results open in the browser.",
+            "No hay envíos a BLAST en esta sesión. Los resultados se abren en el navegador."
+        ));
     } else {
         for summary in &state.blast_history {
             ui.horizontal(|ui| {
                 ui.label(&summary.name);
                 ui.weak(summary.program);
                 ui.monospace(format!("RID {}", summary.rid));
-                ui.weak(format!(
+                ui.weak(trf!(
+                    "{} residues · {} s ago",
                     "{} residuos · hace {} s",
                     summary.query_len,
                     summary.submitted.elapsed().as_secs()
                 ));
-                if ui.small_button("Abrir").clicked() {
+                if ui.small_button(tr!("Open", "Abrir")).clicked() {
                     let _ = open::that(blast::results_url(&summary.rid));
                 }
             });
         }
         ui.add_space(2.0);
-        ui.weak("Los resultados de NCBI BLAST se muestran en la página externa.");
+        ui.weak(tr!(
+            "NCBI BLAST results are shown on the external page.",
+            "Los resultados de NCBI BLAST se muestran en la página externa."
+        ));
     }
 }
 
@@ -1090,10 +1185,10 @@ fn show_hit_list(ui: &mut egui::Ui, id: &str, hits: &[FeatureAlignmentHit], empt
         .striped(true)
         .spacing([10.0, 3.0])
         .show(ui, |ui| {
-            ui.weak("Documento");
-            ui.weak("Rango");
-            ui.weak("Identidad");
-            ui.weak("Cobertura");
+            ui.weak(tr!("Document", "Documento"));
+            ui.weak(tr!("Range", "Rango"));
+            ui.weak(tr!("Identity", "Identidad"));
+            ui.weak(tr!("Coverage", "Cobertura"));
             ui.end_row();
 
             for hit in hits {
@@ -1155,7 +1250,9 @@ fn compute_feature_alignments_impl(
     let self_hits = self_matches
         .into_iter()
         .filter(|alignment| !overlaps_feature(alignment, feature))
-        .filter_map(|alignment| alignment_hit(alignment, "Este documento", query_len))
+        .filter_map(|alignment| {
+            alignment_hit(alignment, tr!("This document", "Este documento"), query_len)
+        })
         .take(20)
         .collect();
 
@@ -1243,7 +1340,13 @@ fn start_blast(action: Action, feature: &Feature, sequence: &Sequence, view: &mu
     let state = &mut view.feature_ui;
 
     if state.blast.is_some() {
-        state.blast_msg = Some("Ya hay un envío en curso".to_owned());
+        state.blast_msg = Some(
+            tr!(
+                "A submission is already in progress",
+                "Ya hay un envío en curso"
+            )
+            .to_owned(),
+        );
 
         return;
     }
@@ -1253,9 +1356,11 @@ fn start_blast(action: Action, feature: &Feature, sequence: &Sequence, view: &mu
         .is_some_and(|time| time.elapsed() < Duration::from_secs(10))
     {
         state.blast_msg = Some(
-            "El NCBI pide esperar 10 s entre envíos; \
-             inténtalo de nuevo en unos segundos"
-                .to_owned(),
+            tr!(
+                "NCBI asks to wait 10 s between submissions; try again in a few seconds",
+                "El NCBI pide esperar 10 s entre envíos; inténtalo de nuevo en unos segundos"
+            )
+            .to_owned(),
         );
 
         return;
@@ -1278,7 +1383,7 @@ fn start_blast(action: Action, feature: &Feature, sequence: &Sequence, view: &mu
 
     state.blast = Some(blast::submit(kind, &feature.name, &query));
 
-    state.blast_msg = Some("Enviando a NCBI BLAST…".to_owned());
+    state.blast_msg = Some(tr!("Submitting to NCBI BLAST…", "Enviando a NCBI BLAST…").to_owned());
 }
 
 fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
@@ -1300,18 +1405,18 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
                     state.blast_history.remove(0);
                 }
 
-                state.blast_msg = Some(format!(
-                    "BLAST enviado (RID {}). \
-                         Resultados en el navegador; \
-                         estimado: ~{} s.",
-                    submission.rid, submission.rtoe,
+                state.blast_msg = Some(trf!(
+                    "BLAST submitted (RID {}). Results in the browser; estimated: ~{} s.",
+                    "BLAST enviado (RID {}). Resultados en el navegador; estimado: ~{} s.",
+                    submission.rid,
+                    submission.rtoe,
                 ));
 
                 state.blast = None;
             }
 
             Ok(Err(error)) => {
-                state.blast_msg = Some(format!("BLAST falló: {error}",));
+                state.blast_msg = Some(trf!("BLAST failed: {error}", "BLAST falló: {error}"));
 
                 state.blast = None;
             }
@@ -1321,7 +1426,13 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
             }
 
             Err(TryRecvError::Disconnected) => {
-                state.blast_msg = Some("BLAST: el envío se interrumpió".to_owned());
+                state.blast_msg = Some(
+                    tr!(
+                        "BLAST: the submission was interrupted",
+                        "BLAST: el envío se interrumpió"
+                    )
+                    .to_owned(),
+                );
 
                 state.blast = None;
             }
@@ -1341,8 +1452,12 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
                     ui.horizontal(|ui| {
                         ui.label(message);
 
-                        if crate::ui::layout::icon_button(ui, "×", "Cerrar aviso de BLAST")
-                            .clicked()
+                        if crate::ui::layout::icon_button(
+                            ui,
+                            "×",
+                            tr!("Close BLAST notice", "Cerrar aviso de BLAST"),
+                        )
+                        .clicked()
                         {
                             close = true;
                         }
@@ -1361,7 +1476,7 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
 /// lo y hi son inclusivos.
 pub fn selection_feature(lo: usize, hi: usize) -> Feature {
     Feature {
-        name: format!("Selection {}..{}", lo + 1, hi + 1,),
+        name: trf!("Selection {}..{}", "Selección {}..{}", lo + 1, hi + 1),
 
         kind: "selection".to_owned(),
 

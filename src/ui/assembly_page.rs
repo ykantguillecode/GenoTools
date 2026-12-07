@@ -24,7 +24,24 @@ use crate::model::provenance::{
 };
 use crate::model::{DocumentData, Sequence};
 
-const DEFAULT_NAME: &str = "Ensamblaje por solapamiento";
+fn default_name() -> &'static str {
+    tr!("Overlap assembly", "Ensamblaje por solapamiento")
+}
+
+fn create_label() -> &'static str {
+    tr!("Create document", "Crear documento")
+}
+
+fn designed_label() -> &'static str {
+    tr!("Designed", "Diseñada")
+}
+
+fn add_fragments_label() -> &'static str {
+    tr!(
+        "Add at least two fragments.",
+        "Añade al menos dos fragmentos."
+    )
+}
 
 const DEFAULT_DESIGNED_OVERLAP: usize = 20;
 
@@ -107,7 +124,7 @@ impl Default for AssemblyState {
 
             designed_overlap: DEFAULT_DESIGNED_OVERLAP,
 
-            name: DEFAULT_NAME.to_owned(),
+            name: default_name().to_owned(),
 
             forward_external: None,
 
@@ -128,7 +145,7 @@ impl AssemblyState {
         self.create_error = None;
 
         if self.name.trim().is_empty() {
-            self.name = DEFAULT_NAME.to_owned();
+            self.name = default_name().to_owned();
         }
     }
 
@@ -331,16 +348,28 @@ fn resolve_external_pair<'a>(
     match (state.forward_external, state.reverse_external) {
         (None, None) => Ok(None),
 
-        (Some(_), None) | (None, Some(_)) => {
-            Err("Selecciona primer forward y reverse, o ninguno.".to_owned())
-        }
+        (Some(_), None) | (None, Some(_)) => Err(tr!(
+            "Select both a forward and a reverse primer, or neither.",
+            "Selecciona primer forward y reverse, o ninguno."
+        )
+        .to_owned()),
 
         (Some(forward), Some(reverse)) => {
-            let forward = resolve_primer(candidates, forward)
-                .ok_or_else(|| "El primer forward ya no existe.".to_owned())?;
+            let forward = resolve_primer(candidates, forward).ok_or_else(|| {
+                tr!(
+                    "The forward primer no longer exists.",
+                    "El primer forward ya no existe."
+                )
+                .to_owned()
+            })?;
 
-            let reverse = resolve_primer(candidates, reverse)
-                .ok_or_else(|| "El primer reverse ya no existe.".to_owned())?;
+            let reverse = resolve_primer(candidates, reverse).ok_or_else(|| {
+                tr!(
+                    "The reverse primer no longer exists.",
+                    "El primer reverse ya no existe."
+                )
+                .to_owned()
+            })?;
 
             let sites = assembly_primers::validate_external_primers(
                 product,
@@ -387,13 +416,16 @@ fn external_primer_selector(
         let selected = choice
             .as_ref()
             .and_then(|choice| primer_choice_label(candidates, *choice))
-            .unwrap_or_else(|| "Sin primer externo".to_owned());
+            .unwrap_or_else(|| tr!("No external primer", "Sin primer externo").to_owned());
 
         egui::ComboBox::from_id_salt(id)
             .selected_text(selected)
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(choice.is_none(), "Sin primer externo")
+                    .selectable_label(
+                        choice.is_none(),
+                        tr!("No external primer", "Sin primer externo"),
+                    )
                     .clicked()
                 {
                     *choice = None;
@@ -453,7 +485,7 @@ fn create_blocker<A, B>(
     external_pair: &Result<B, String>,
 ) -> Option<String> {
     if parts.len() < 2 {
-        return Some("Añade al menos dos fragmentos.".to_owned());
+        return Some(add_fragments_label().to_owned());
     }
 
     match (result, external_pair) {
@@ -479,13 +511,8 @@ pub(crate) fn show(
     let max_height = overlay::body_max_height(ctx);
     let width = overlay::dialog_width(ctx, 680.0);
 
-    let response = WindowFrame::show_modal(
-        ctx,
-        modal_id(),
-        "Ensamblaje por solapamiento",
-        width,
-        |ui| {
-            egui::ScrollArea::both()
+    let response = WindowFrame::show_modal(ctx, modal_id(), default_name(), width, |ui| {
+        egui::ScrollArea::both()
             .id_salt("assembly_modal_scroll")
             .max_height(max_height)
             .auto_shrink([false, true])
@@ -502,20 +529,19 @@ pub(crate) fn show(
                     .show(ui, |ui| {
                     ui.add_space(spacing::SP_SM);
 
-                    section_header(ui, "PCR por extensión de solapamiento");
+                    section_header(ui, tr!("Overlap extension PCR", "PCR por extensión de solapamiento"));
                     ui.add_space(spacing::SP_XS);
 
                     ui.label(RichText::new(
-                        "Selecciona documentos completos, en el orden en que se solaparán. \
-                     Cada fragmento puede invertirse."
+                        tr!("Select whole documents, in the order in which they will overlap. Each fragment can be reversed.", "Selecciona documentos completos, en el orden en que se solaparán. Cada fragmento puede invertirse.")
                     ).size(13.0).color(palette(ui).fg_muted));
 
                     divider(ui, None);
 
-                    section_header(ui, "Fragmentos disponibles");
+                    section_header(ui, tr!("Available fragments", "Fragmentos disponibles"));
 
                     if candidates.is_empty() {
-                        ui.label(RichText::new("No hay documentos de secuencia abiertos.")
+                        ui.label(RichText::new(tr!("No sequence documents are open.", "No hay documentos de secuencia abiertos."))
                             .size(13.0).color(palette(ui).fg_muted));
                     } else {
                         for candidate in candidates {
@@ -524,8 +550,8 @@ pub(crate) fn show(
                             if ui
                                 .checkbox(
                                     &mut selected,
-                                    format!(
-                                        "{} ({} pb)",
+                                    trf!(
+                                        "{} ({} bp)", "{} ({} pb)",
                                         candidate.sequence.name,
                                         candidate.sequence.len(),
                                     ),
@@ -544,11 +570,11 @@ pub(crate) fn show(
                     divider(ui, None);
 
                     ui.horizontal(|ui| {
-                        section_header(ui, "Orden y orientación");
+                        section_header(ui, tr!("Order and orientation", "Orden y orientación"));
 
                         if !state.parts.is_empty() {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if theme::text_button(ui, "Limpiar selección").clicked() {
+                                if theme::text_button(ui, tr!("Clear selection", "Limpiar selección")).clicked() {
                                     state.clear();
                                 }
                             });
@@ -565,7 +591,7 @@ pub(crate) fn show(
                     let mut part_action = None;
 
                     if state.parts.is_empty() {
-                        ui.label(RichText::new("Añade al menos dos fragmentos.")
+                        ui.label(RichText::new(add_fragments_label())
                             .size(13.0).color(palette(ui).fg_muted));
                     } else {
                         for (index, part) in state.parts.iter().enumerate() {
@@ -580,8 +606,8 @@ pub(crate) fn show(
                                 ui.add_space(spacing::SP_SM);
                                 ui.label(RichText::new(format!("{}.", index + 1)).size(13.0).color(palette(ui).fg_muted));
 
-                                ui.label(RichText::new(format!(
-                                    "{} ({} pb)",
+                                ui.label(RichText::new(trf!(
+                                    "{} ({} bp)", "{} ({} pb)",
                                     candidate.sequence.name,
                                     candidate.sequence.len(),
                                 )).size(13.0).color(palette(ui).fg));
@@ -589,12 +615,12 @@ pub(crate) fn show(
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = spacing::SP_XS;
 
-                                    let remove = theme::text_button(ui, "×").on_hover_text("Quitar");
+                                    let remove = theme::text_button(ui, "×").on_hover_text(tr!("Remove", "Quitar"));
                                     remove.widget_info(|| {
                                         egui::WidgetInfo::labeled(
                                             egui::Role::Button,
                                             true,
-                                            "Quitar fragmento",
+                                            tr!("Remove fragment", "Quitar fragmento"),
                                         )
                                     });
                                     if remove.clicked() {
@@ -603,7 +629,7 @@ pub(crate) fn show(
 
                                     if ui
                                         .add_enabled(index + 1 < state.parts.len(), egui::Button::new("↓"))
-                                        .on_hover_text("Bajar")
+                                        .on_hover_text(tr!("Move down", "Bajar"))
                                         .clicked()
                                     {
                                         part_action = Some(PartAction::Down(index));
@@ -611,13 +637,13 @@ pub(crate) fn show(
 
                                     if ui
                                         .add_enabled(index > 0, egui::Button::new("↑"))
-                                        .on_hover_text("Subir")
+                                        .on_hover_text(tr!("Move up", "Subir"))
                                         .clicked()
                                     {
                                         part_action = Some(PartAction::Up(index));
                                     }
 
-                                    if theme::text_button(ui, part.orientation.label()).on_hover_text("Cambiar orientación").clicked() {
+                                    if theme::text_button(ui, part.orientation.label()).on_hover_text(tr!("Change orientation", "Cambiar orientación")).clicked() {
                                         part_action = Some(PartAction::Toggle(index));
                                     }
                                 });
@@ -635,13 +661,13 @@ pub(crate) fn show(
 
                     divider(ui, None);
 
-                    section_header(ui, "Método de unión");
+                    section_header(ui, tr!("Junction method", "Método de unión"));
 
                     let mode_before = state.mode;
 
                     ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut state.mode, AssemblyMode::Automatic, "Automática");
-                        ui.selectable_value(&mut state.mode, AssemblyMode::Designed, "Diseñada");
+                        ui.selectable_value(&mut state.mode, AssemblyMode::Automatic, tr!("Automatic", "Automática"));
+                        ui.selectable_value(&mut state.mode, AssemblyMode::Designed, designed_label());
                     });
 
                     if state.mode != mode_before {
@@ -653,7 +679,7 @@ pub(crate) fn show(
                             let mut overlap_changed = false;
 
                             form_grid(ui, |ui| {
-                                ui.label(RichText::new("Solapamiento mínimo:").size(13.0).color(palette(ui).fg_muted));
+                                ui.label(RichText::new(tr!("Minimum overlap:", "Solapamiento mínimo:")).size(13.0).color(palette(ui).fg_muted));
                                 overlap_changed |= ui
                                     .add(
                                         egui::DragValue::new(&mut state.options.min_overlap)
@@ -663,7 +689,7 @@ pub(crate) fn show(
                                     .changed();
                                 ui.end_row();
 
-                                ui.label(RichText::new("máximo:").size(13.0).color(palette(ui).fg_muted));
+                                ui.label(RichText::new(tr!("maximum:", "máximo:")).size(13.0).color(palette(ui).fg_muted));
                                 overlap_changed |= ui
                                     .add(
                                         egui::DragValue::new(&mut state.options.max_overlap)
@@ -674,7 +700,7 @@ pub(crate) fn show(
                                 ui.end_row();
                             });
 
-                            ui.label(RichText::new("pb").size(13.0).color(palette(ui).fg_subtle));
+                            ui.label(RichText::new(tr!("bp", "pb")).size(13.0).color(palette(ui).fg_subtle));
 
                             if state.options.max_overlap < state.options.min_overlap {
                                 state.options.max_overlap = state.options.min_overlap;
@@ -690,7 +716,7 @@ pub(crate) fn show(
                             let mut overlap_changed = false;
 
                             form_grid(ui, |ui| {
-                                ui.label(RichText::new("Homología desde el extremo izquierdo:").size(13.0).color(palette(ui).fg_muted));
+                                ui.label(RichText::new(tr!("Homology from the left end:", "Homología desde el extremo izquierdo:")).size(13.0).color(palette(ui).fg_muted));
                                 overlap_changed |= ui
                                     .add(
                                         egui::DragValue::new(&mut state.designed_overlap)
@@ -701,11 +727,10 @@ pub(crate) fn show(
                                 ui.end_row();
                             });
 
-                            ui.label(RichText::new("pb").size(13.0).color(palette(ui).fg_subtle));
+                            ui.label(RichText::new(tr!("bp", "pb")).size(13.0).color(palette(ui).fg_subtle));
 
                             ui.label(RichText::new(
-                                "El extremo 3′ de cada fragmento izquierdo se añade como \
-                                 cola al forward del derecho. El derecho no necesita solapar."
+                                tr!("The 3′ end of each left fragment is added as a tail to the right fragment's forward primer. The right fragment does not need to overlap.", "El extremo 3′ de cada fragmento izquierdo se añade como cola al forward del derecho. El derecho no necesita solapar.")
                             ).size(12.0).color(palette(ui).fg_muted));
 
                             if overlap_changed {
@@ -718,15 +743,11 @@ pub(crate) fn show(
 
                     divider(ui, None);
 
-                    section_header(ui, "Resultado del ensamblaje");
+                    section_header(ui, tr!("Assembly result", "Resultado del ensamblaje"));
 
                     match &result {
                         Ok(assembly) => {
-                            ui.label(RichText::new(format!(
-                                "Producto: {} pb · {} anotación(es)",
-                                assembly.len(),
-                                assembly.features.len(),
-                            )).size(13.0).color(palette(ui).fg));
+                            ui.label(RichText::new(trn!(assembly.features.len(), "Product: {} bp · {} annotation", "Product: {} bp · {} annotations", "Producto: {} pb · {} anotación", "Producto: {} pb · {} anotaciones", assembly.len(), assembly.features.len())).size(13.0).color(palette(ui).fg));
 
                             ui.add_space(spacing::SP_SM);
 
@@ -734,7 +755,7 @@ pub(crate) fn show(
                                 .striped(true)
                                 .spacing([spacing::SP_MD, spacing::SP_SM])
                                 .show(ui, |ui| {
-                                    for title in ["Unión", "Tipo", "Solapamiento", "En el producto"] {
+                                    for title in [tr!("Junction", "Unión"), tr!("Type", "Tipo"), tr!("Overlap", "Solapamiento"), tr!("In the product", "En el producto")] {
                                         ui.label(
                                             RichText::new(title)
                                                 .family(crate::ui::fonts::bold())
@@ -776,8 +797,8 @@ pub(crate) fn show(
                                             .get(junction.product_start..junction.product_end)
                                             .unwrap_or("");
 
-                                        ui.monospace(format!(
-                                            "{} pb · {}",
+                                        ui.monospace(trf!(
+                                            "{} bp · {}", "{} pb · {}",
                                             junction.overlap_len, overlap
                                         ));
 
@@ -793,7 +814,7 @@ pub(crate) fn show(
                         }
 
                         Err(AssemblyError::TooFewFragments) => {
-                            ui.label(RichText::new("Selecciona al menos dos fragmentos para calcular las uniones.")
+                            ui.label(RichText::new(tr!("Select at least two fragments to calculate the junctions.", "Selecciona al menos dos fragmentos para calcular las uniones."))
                                 .size(13.0).color(palette(ui).fg_muted));
                         }
 
@@ -805,18 +826,17 @@ pub(crate) fn show(
 
                     divider(ui, None);
 
-                    section_header(ui, "Primers externos (opcional)");
+                    section_header(ui, tr!("External primers (optional)", "Primers externos (opcional)"));
 
                     ui.label(RichText::new(
-                        "Elige primers guardados que flanqueen el producto. \
-                         Se validan contra sus extremos al crear el documento."
+                        tr!("Choose saved primers that flank the product. They are checked against its ends when the document is created.", "Elige primers guardados que flanqueen el producto. Se validan contra sus extremos al crear el documento.")
                     ).size(12.0).color(palette(ui).fg_muted));
 
                     if candidates
                         .iter()
                         .all(|candidate| candidate.primers.is_empty())
                     {
-                        ui.label(RichText::new("Los documentos de entrada no tienen primers guardados.")
+                        ui.label(RichText::new(tr!("The input documents have no saved primers.", "Los documentos de entrada no tienen primers guardados."))
                             .size(13.0).color(palette(ui).fg_muted));
                     } else {
                         let mut forward_choice = state.forward_external;
@@ -825,7 +845,7 @@ pub(crate) fn show(
                         external_primer_selector(
                             ui,
                             "assembly_external_forward",
-                            "Directo:",
+                            tr!("Forward:", "Directo:"),
                             candidates,
                             &mut forward_choice,
                         );
@@ -833,7 +853,7 @@ pub(crate) fn show(
                         external_primer_selector(
                             ui,
                             "assembly_external_reverse",
-                            "Inverso:",
+                            tr!("Reverse:", "Inverso:"),
                             candidates,
                             &mut reverse_choice,
                         );
@@ -842,7 +862,7 @@ pub(crate) fn show(
                         state.reverse_external = reverse_choice;
 
                         for (label, choice) in
-                            [("Directo", forward_choice), ("Inverso", reverse_choice)]
+                            [(tr!("Forward", "Directo"), forward_choice), (tr!("Reverse", "Inverso"), reverse_choice)]
                         {
                             let Some(primer) =
                                 choice.and_then(|choice| resolve_primer(candidates, choice))
@@ -855,10 +875,10 @@ pub(crate) fn show(
                             ui.monospace(&primer.primer.sequence);
 
                             if primer.primer.tail_len > 0 {
-                                ui.label(RichText::new(format!("cola {} nt", primer.primer.tail_len)).size(12.0).color(palette(ui).fg_muted));
+                                ui.label(RichText::new(trf!("tail {} nt", "cola {} nt", primer.primer.tail_len)).size(12.0).color(palette(ui).fg_muted));
                             }
 
-                            ui.label(RichText::new(format!("documento «{}»", primer.document)).size(12.0).color(palette(ui).fg_subtle));
+                            ui.label(RichText::new(trf!("document “{}”", "documento «{}»", primer.document)).size(12.0).color(palette(ui).fg_subtle));
                         });
                     }
                 }
@@ -876,17 +896,15 @@ pub(crate) fn show(
 
                 divider(ui, None);
 
-                section_header(ui, "Primers internos");
+                section_header(ui, tr!("Internal primers", "Primers internos"));
 
                 ui.label(RichText::new(match state.mode {
                     AssemblyMode::Automatic => {
-                        "El forward del fragmento derecho lleva el solapamiento como cola 5′; \
-                         el reverse del izquierdo lleva su reverso complementario."
+                        tr!("The right fragment's forward primer carries the overlap as a 5′ tail; the left fragment's reverse primer carries its reverse complement.", "El forward del fragmento derecho lleva el solapamiento como cola 5′; el reverse del izquierdo lleva su reverso complementario.")
                     }
 
                     AssemblyMode::Designed => {
-                        "Solo se diseña el forward del fragmento derecho: el izquierdo ya \
-                         termina en la homología y no necesita una cola."
+                        tr!("Only the right fragment's forward primer is designed: the left fragment already ends in the homology and needs no tail.", "Solo se diseña el forward del fragmento derecho: el izquierdo ya termina en la homología y no necesita una cola.")
                     }
                 }).size(12.0).color(palette(ui).fg_muted));
 
@@ -897,7 +915,7 @@ pub(crate) fn show(
 
                 if state.internal_primers.is_empty() {
                     ui.add_space(spacing::SP_SM);
-                    if layout::primary_action(ui, "Diseñar primers internos")
+                    if layout::primary_action(ui, tr!("Design internal primers", "Diseñar primers internos"))
                         && let Ok(assembly) = &result {
                             let fragments = state.fragments(candidates);
                             let reaction = state.reaction(candidates);
@@ -925,7 +943,7 @@ pub(crate) fn show(
                         .striped(true)
                         .spacing([spacing::SP_MD, spacing::SP_SM])
                         .show(ui, |ui| {
-                            for title in ["Unión", "Primer", "Secuencia", "Tm / GC", ""] {
+                            for title in [tr!("Junction", "Unión"), "Primer", tr!("Sequence", "Secuencia"), "Tm / GC", ""] {
                                 ui.label(
                                             RichText::new(title)
                                                 .family(crate::ui::fonts::bold())
@@ -959,7 +977,8 @@ pub(crate) fn show(
 
                                 ui.horizontal(|ui| {
                                     ui.monospace(&internal.primer.sequence);
-                                    ui.label(RichText::new(format!(
+                                    ui.label(RichText::new(trf!(
+                                        "tail {} nt · binding region {} nt · overlap {}",
                                         "cola {} nt · región de unión {} nt · solapamiento {}",
                                         internal.primer.tail_len,
                                         internal.binding_len,
@@ -972,7 +991,7 @@ pub(crate) fn show(
                                     internal.tm, internal.gc
                                 ));
 
-                                if layout::primary_action(ui, "Añadir a documento")
+                                if layout::primary_action(ui, tr!("Add to document", "Añadir a documento"))
                                     && let Some(part) = state.parts.get(internal.fragment_index) {
                                         assembly_action = Some(AssemblyAction::AddPrimer(
                                             AssemblyPrimerAddition {
@@ -987,7 +1006,7 @@ pub(crate) fn show(
                         });
 
                         ui.add_space(spacing::SP_SM);
-                        if layout::text_action(ui, "Volver a diseñar") {
+                        if layout::text_action(ui, tr!("Design again", "Volver a diseñar")) {
                             state.invalidate_internal_primers();
                         }
                     }
@@ -997,11 +1016,11 @@ pub(crate) fn show(
                 // Product name + actions
                 ui.add_space(spacing::SP_SM);
                 form_grid(ui, |ui| {
-                    ui.label(RichText::new("Nombre del producto:").size(13.0).color(palette(ui).fg_muted));
+                    ui.label(RichText::new(tr!("Product name:", "Nombre del producto:")).size(13.0).color(palette(ui).fg_muted));
                     ui.add(
                         egui::TextEdit::singleline(&mut state.name)
                             .desired_width(260.0)
-                            .hint_text(DEFAULT_NAME)
+                            .hint_text(default_name())
                             .margin(egui::Vec2::new(spacing::SP_SM, spacing::SP_XS)),
                     );
                     ui.end_row();
@@ -1016,7 +1035,7 @@ pub(crate) fn show(
                 }
 
                 let (create_clicked, secondary_clicked) =
-                    action_bar(ui, "Crear documento", blocker.as_deref(), &["Cancelar"]);
+                    action_bar(ui, create_label(), blocker.as_deref(), &[tr!("Cancel", "Cancelar")]);
                 let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
 
                 if create_clicked {
@@ -1079,7 +1098,7 @@ pub(crate) fn show(
                                 provenance.external_primers = external_provenance;
 
                                 let name = if state.name.trim().is_empty() {
-                                    DEFAULT_NAME.to_owned()
+                                    default_name().to_owned()
                                 } else {
                                     state.name.trim().to_owned()
                                 };
@@ -1107,8 +1126,7 @@ pub(crate) fn show(
                 }
                 }); // end Frame.show (card)
             }); // end scroll area
-        },
-    ); // end modal
+    }); // end modal
 
     if matches!(assembly_action, Some(AssemblyAction::Create(_))) || response.close_requested {
         state.open = false;
@@ -1601,7 +1619,7 @@ mod tests {
 
         assert_eq!(
             create_blocker(&two[..1], &failed, &bad_pair).as_deref(),
-            Some("Añade al menos dos fragmentos."),
+            Some(add_fragments_label()),
         );
         assert_eq!(
             create_blocker(&two, &failed, &bad_pair),
@@ -1645,10 +1663,32 @@ mod tests {
 
         assert!(
             harness
-                .get_by_label("Crear documento")
+                .get_by_label(create_label())
                 .accesskit_node()
                 .is_disabled()
         );
+    }
+
+    #[test]
+    fn assembly_switches_to_spanish() {
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+        let mut state = AssemblyState::default();
+        state.open();
+
+        let mut harness = harness(&candidates, state);
+        harness.run();
+
+        harness.get_by_label("Crear documento");
+        assert!(
+            AssemblyError::TooFewFragments
+                .to_string()
+                .starts_with("se necesitan")
+        );
+        let data = crate::model::DocumentData::new(left.clone());
+        assert!(crate::report::markdown(&data).contains("## Secuencia"));
     }
 
     #[test]
@@ -1677,7 +1717,7 @@ mod tests {
         state.open();
         let mut harness = harness(&candidates, state);
 
-        for control in ["Left (12 pb)", "Diseñada"] {
+        for control in ["Left (12 bp)", designed_label()] {
             harness.state_mut().create_error = Some("fallo de prueba".to_owned());
             harness.run();
             assert!(harness.state().create_error.is_some());

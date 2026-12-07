@@ -36,7 +36,7 @@ impl Ladder {
             Ladder::LambdaHindIII => "Lambda/HindIII",
             Ladder::GeneRuler1kb => "GeneRuler 1 kb",
             Ladder::GeneRuler100Plus => "GeneRuler 100 bp Plus",
-            Ladder::OneKbPlus => "1 Kb Plus (20 bands)",
+            Ladder::OneKbPlus => tr!("1 Kb Plus (20 bands)", "1 Kb Plus (20 bandas)"),
         }
     }
 

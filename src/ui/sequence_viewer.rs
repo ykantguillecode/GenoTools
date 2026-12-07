@@ -921,12 +921,19 @@ pub(crate) fn primer_tooltip(mark: &PrimerMark, template_len: usize) -> String {
     };
 
     let wrap = if mark.site.wraps_origin(template_len) {
-        "\nCruza el origen circular"
+        tr!(
+            "\nCrosses the circular origin",
+            "\nCruza el origen circular"
+        )
     } else {
         ""
     };
 
-    format!(
+    trf!(
+        "{} {}\n\
+         5′ tail: {}\n\
+         Binding region: 5′-{}-3′\n\
+         Site: {}..{} ({} nt){}",
         "{} {}\n\
          Cola 5′: {}\n\
          Región de unión: 5′-{}-3′\n\

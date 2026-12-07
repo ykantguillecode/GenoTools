@@ -29,9 +29,20 @@ fn gel_save_message<E: std::fmt::Display>(
     written: Option<Result<(), E>>,
 ) -> Result<String, String> {
     match written {
-        Some(Ok(())) => Ok(format!("Gel guardado en {}", path.display())),
-        Some(Err(error)) => Err(format!("No se pudo guardar el gel: {error}")),
-        None => Err("El gel queda fuera de la ventana; no se guardó.".to_owned()),
+        Some(Ok(())) => Ok(trf!(
+            "Gel saved to {}",
+            "Gel guardado en {}",
+            path.display()
+        )),
+        Some(Err(error)) => Err(trf!(
+            "Could not save the gel: {error}",
+            "No se pudo guardar el gel: {error}"
+        )),
+        None => Err(tr!(
+            "The gel is outside the window; it was not saved.",
+            "El gel queda fuera de la ventana; no se guardó."
+        )
+        .to_owned()),
     }
 }
 
@@ -57,7 +68,10 @@ pub(crate) fn enzymes_page(
     ui.add_space(TOP_PAD);
 
     if !analysis_available(sequence, derived) {
-        ui.weak("No hay análisis de restricción para esta secuencia.");
+        ui.weak(tr!(
+            "There is no restriction analysis for this sequence.",
+            "No hay análisis de restricción para esta secuencia."
+        ));
         return;
     }
 
@@ -71,17 +85,25 @@ pub(crate) fn enzymes_page(
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut view.enzyme_query)
-                .hint_text("Buscar enzima o sitio…")
+                .hint_text(tr!("Search enzyme or site…", "Buscar enzima o sitio…"))
                 .desired_width(220.0),
         );
 
         if !view.enzyme_query.is_empty()
-            && crate::ui::layout::icon_button(ui, "×", "Limpiar búsqueda de enzimas").clicked()
+            && crate::ui::layout::icon_button(
+                ui,
+                "×",
+                tr!("Clear enzyme search", "Limpiar búsqueda de enzimas"),
+            )
+            .clicked()
         {
             view.enzyme_query.clear();
         }
 
-        ui.checkbox(&mut view.show_all_enzymes, "Incluir enzimas sin corte");
+        ui.checkbox(
+            &mut view.show_all_enzymes,
+            tr!("Include non-cutting enzymes", "Incluir enzimas sin corte"),
+        );
     });
 
     let query = view.enzyme_query.trim().to_uppercase();
@@ -102,9 +124,16 @@ pub(crate) fn enzymes_page(
     });
 
     if rows.is_empty() {
-        ui.weak("Ningún enzima coincide.");
+        ui.weak(tr!("No enzyme matches.", "Ningún enzima coincide."));
     } else {
-        ui.weak(format!("{} enzimas", rows.len(),));
+        ui.weak(trn!(
+            rows.len(),
+            "{} enzyme",
+            "{} enzymes",
+            "{} enzima",
+            "{} enzimas",
+            rows.len()
+        ));
 
         egui::ScrollArea::vertical()
             .id_salt("enzyme_list_scroll")
@@ -113,12 +142,12 @@ pub(crate) fn enzymes_page(
             .show(ui, |ui| {
                 egui::Grid::new("enz_grid").striped(true).show(ui, |ui| {
                     for title in [
-                        "Digesto",
-                        "Enzima",
-                        "Sitio",
-                        "Extremos",
-                        "Cortes",
-                        "Posiciones",
+                        tr!("Digest", "Digesto"),
+                        tr!("Enzyme", "Enzima"),
+                        tr!("Site", "Sitio"),
+                        tr!("Ends", "Extremos"),
+                        tr!("Cuts", "Cortes"),
+                        tr!("Positions", "Posiciones"),
                     ] {
                         ui.label(egui::RichText::new(title).family(crate::ui::fonts::bold()));
                     }
@@ -206,14 +235,25 @@ pub(crate) fn digest_page(
     let has_pcr_lanes = !derived.pcr_state.lanes().is_empty();
 
     if !analysis_available(sequence, derived) && !has_pcr_lanes {
-        ui.weak("No hay análisis de restricción para esta secuencia.");
+        ui.weak(tr!(
+            "There is no restriction analysis for this sequence.",
+            "No hay análisis de restricción para esta secuencia."
+        ));
         return;
     }
 
     if view.selected.is_empty() && !has_pcr_lanes {
-        ui.weak("Aún no hay enzimas elegidos para la digestión.");
+        ui.weak(tr!(
+            "No enzymes chosen for the digest yet.",
+            "Aún no hay enzimas elegidos para la digestión."
+        ));
 
-        if ui.link("Elegirlos en la pestaña Enzymes").clicked() {
+        let choose = trf!(
+            "Choose them in the {} tab",
+            "Elegirlos en la pestaña {}",
+            DocTab::Enzymes.label()
+        );
+        if ui.link(choose).clicked() {
             view.tab = DocTab::Enzymes;
         }
 
@@ -240,7 +280,7 @@ pub(crate) fn digest_page(
             }
         }
 
-        if ui.small_button("Limpiar").clicked() {
+        if ui.small_button(tr!("Clear", "Limpiar")).clicked() {
             clear = true;
         }
     });
@@ -258,7 +298,7 @@ pub(crate) fn digest_page(
     }
 
     ui.horizontal_wrapped(|ui| {
-        ui.label("Marcador:");
+        ui.label(tr!("Ladder:", "Marcador:"));
 
         egui::ComboBox::from_id_salt("ladder_combo")
             .selected_text(view.ladder.label())
@@ -268,7 +308,7 @@ pub(crate) fn digest_page(
                 }
             });
 
-        ui.label("Agarosa:");
+        ui.label(tr!("Agarose:", "Agarosa:"));
 
         egui::ComboBox::from_id_salt("agarose_combo")
             .selected_text(view.agarose.label())
@@ -278,9 +318,9 @@ pub(crate) fn digest_page(
                 }
             });
 
-        ui.checkbox(&mut view.show_uncut, "Sin digerir");
+        ui.checkbox(&mut view.show_uncut, tr!("Uncut", "Sin digerir"));
 
-        if ui.button("Guardar PNG…").clicked() {
+        if ui.button(tr!("Save PNG…", "Guardar PNG…")).clicked() {
             let rect: Option<Rect> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
 
             if let Some(rect) = rect
@@ -346,7 +386,12 @@ pub(crate) fn digest_page(
     let mut lanes = build_lanes(sequence, &selected, &derived.digest.sites);
 
     if view.show_uncut {
-        let mut lane = make_lane("Sin digerir".to_owned(), n, circular, Vec::new());
+        let mut lane = make_lane(
+            tr!("Uncut", "Sin digerir").to_owned(),
+            n,
+            circular,
+            Vec::new(),
+        );
         lane.kind = LaneKind::Uncut;
         lanes.insert(0, lane);
     }
@@ -369,7 +414,10 @@ pub(crate) fn digest_page(
 
     ui.add_space(spacing::SP_XS);
 
-    ui.label("Tamaños de fragmentos (pb), de mayor a menor · clic para seleccionar");
+    ui.label(tr!(
+        "Fragment sizes (bp), largest first · click to select",
+        "Tamaños de fragmentos (pb), de mayor a menor · clic para seleccionar"
+    ));
 
     egui::ScrollArea::vertical()
         .id_salt("digest_page_scroll")
@@ -398,9 +446,18 @@ pub(crate) fn digest_page(
 
                             for lane in &lanes {
                                 let note = match lane.kind {
-                                    LaneKind::Uncut => "sin digerir".to_owned(),
+                                    LaneKind::Uncut => tr!("uncut", "sin digerir").to_owned(),
                                     LaneKind::Pcr => "PCR".to_owned(),
-                                    LaneKind::Digest => format!("{} cortes", lane.cuts,),
+                                    LaneKind::Digest => {
+                                        trn!(
+                                            lane.cuts,
+                                            "{} cut",
+                                            "{} cuts",
+                                            "{} corte",
+                                            "{} cortes",
+                                            lane.cuts
+                                        )
+                                    }
                                 };
 
                                 ui.weak(note);
@@ -490,7 +547,11 @@ fn gel(
 
     // Accessibility: clickable gel for band selection
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::ListItem, true, "Gel de electroforesis")
+        egui::WidgetInfo::labeled(
+            egui::Role::ListItem,
+            true,
+            tr!("Electrophoresis gel", "Gel de electroforesis"),
+        )
     });
 
     let painter = ui.painter_at(rect);
@@ -567,7 +628,7 @@ fn gel(
     painter.text(
         Pos2::new(lane_x(0) + lane_width / 2.0, rect.bottom() - 10.0),
         Align2::CENTER_CENTER,
-        "Marcador",
+        tr!("Ladder", "Marcador"),
         small.clone(),
         GEL_LABEL,
     );
@@ -672,20 +733,26 @@ mod tests {
     use crate::ui::seqview::Document;
 
     #[test]
-    fn gel_save_messages_are_in_spanish() {
+    fn gel_save_messages_follow_the_language() {
         let path = std::path::Path::new("/tmp/g.png");
 
         assert_eq!(
             gel_save_message::<&str>(path, Some(Ok(()))),
-            Ok("Gel guardado en /tmp/g.png".to_owned()),
+            Ok("Gel saved to /tmp/g.png".to_owned()),
         );
         assert_eq!(
             gel_save_message::<&str>(path, None),
-            Err("El gel queda fuera de la ventana; no se guardó.".to_owned()),
+            Err("The gel is outside the window; it was not saved.".to_owned()),
         );
         assert_eq!(
             gel_save_message(path, Some(Err("disco lleno"))),
-            Err("No se pudo guardar el gel: disco lleno".to_owned()),
+            Err("Could not save the gel: disco lleno".to_owned()),
+        );
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(
+            gel_save_message::<&str>(path, Some(Ok(()))),
+            Ok("Gel guardado en /tmp/g.png".to_owned()),
         );
     }
 
@@ -775,12 +842,12 @@ mod tests {
         );
 
         assert!(
-            text.contains("Tamaños de fragmentos"),
+            text.contains("Fragment sizes"),
             "the digest table and gel did not render; text: {text:?}",
         );
 
         assert!(
-            !text.contains("Aún no hay enzimas elegidos"),
+            !text.contains("No enzymes chosen"),
             "the page stopped at the enzyme prompt; text: {text:?}",
         );
     }

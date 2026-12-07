@@ -63,42 +63,53 @@ impl SessionManifest {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.format != SESSION_FORMAT && self.format != LEGACY_SESSION_FORMAT {
-            return Err(format!(
+            return Err(trf!(
+                "Unrecognized session format: “{}”.",
                 "Formato de sesión no reconocido: «{}».",
-                self.format,
+                self.format
             ));
         }
 
         if self.version > SESSION_FORMAT_VERSION {
-            return Err(format!(
+            return Err(trf!(
+                "The session uses format version {}, but this application supports up to version {}.",
                 "La sesión usa la versión {} del formato, \
                  pero esta aplicación admite como máximo la {}.",
-                self.version, SESSION_FORMAT_VERSION,
+                self.version,
+                SESSION_FORMAT_VERSION
             ));
         }
 
         if self.documents.is_empty() {
-            return Err("La sesión no contiene documentos.".to_owned());
+            return Err(tr!(
+                "The session contains no documents.",
+                "La sesión no contiene documentos."
+            )
+            .to_owned());
         }
 
         for (index, document) in self.documents.iter().enumerate() {
             let expected_id = Self::document_id(index);
 
             if document.id != expected_id {
-                return Err(format!(
+                return Err(trf!(
+                    "Unexpected document identifier at position {}: “{}”.",
                     "Identificador de documento inesperado \
                      en la posición {}: «{}».",
-                    index, document.id,
+                    index,
+                    document.id
                 ));
             }
 
             let expected_entry = Self::document_entry(index);
 
             if document.entry != expected_entry {
-                return Err(format!(
+                return Err(trf!(
+                    "Unexpected document path at position {}: “{}”.",
                     "Ruta de documento inesperada \
                      en la posición {}: «{}».",
-                    index, document.entry,
+                    index,
+                    document.entry
                 ));
             }
         }
@@ -106,7 +117,11 @@ impl SessionManifest {
         if let Some(active) = self.active_document
             && active >= self.documents.len()
         {
-            return Err(format!("El documento activo {} no existe.", active,));
+            return Err(trf!(
+                "The active document {} does not exist.",
+                "El documento activo {} no existe.",
+                active
+            ));
         }
 
         Ok(())

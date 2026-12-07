@@ -182,8 +182,8 @@ impl PrimersState {
 
 pub(crate) fn search_controls(ui: &mut egui::Ui, state: &mut PrimersState, items: &[Primer]) {
     ui.horizontal_wrapped(|ui| {
-        ui.label("Sitios de primers");
-        ui.label("Máx. mismatches");
+        ui.label(tr!("Primer binding sites", "Sitios de primers"));
+        ui.label(tr!("Max. mismatches", "Máx. mismatches"));
 
         ui.add(
             egui::DragValue::new(&mut state.max_mismatches)
@@ -191,20 +191,20 @@ pub(crate) fn search_controls(ui: &mut egui::Ui, state: &mut PrimersState, items
                 .speed(0.1),
         )
         .on_hover_text(
-            "Cero busca solo sitios exactos. \
+            tr!("Zero searches exact sites only. Substitutions are allowed, gaps are not. Options shared between Sequence and Primers.", "Cero busca solo sitios exactos. \
              Se permiten sustituciones, no huecos. \
-             Opciones compartidas entre Sequence y Primers.",
+             Opciones compartidas entre Sequence y Primers."),
         );
 
-        ui.checkbox(&mut state.protect_three_prime, "Proteger zona 3′")
+        ui.checkbox(&mut state.protect_three_prime, tr!("Protect 3′ end", "Proteger zona 3′"))
             .on_hover_text(
-                "Excluye diferencias en las últimas cinco \
+                tr!("Excludes mismatches in the last five binding bases. A shorter region is protected entirely.", "Excluye diferencias en las últimas cinco \
              bases de unión. Si la región es más corta, \
-             la protege entera.",
+             la protege entera."),
             );
 
         if state.max_mismatches == 0 {
-            ui.weak("Solo exactos");
+            ui.weak(tr!("Exact only", "Solo exactos"));
         }
     });
 
@@ -213,10 +213,11 @@ pub(crate) fn search_controls(ui: &mut egui::Ui, state: &mut PrimersState, items
             .iter()
             .any(|primer| primer.binding_region().len() <= state.max_mismatches + 2)
     {
-        ui.weak(
+        ui.weak(tr!(
+            "Very short primers can produce many approximate sites.",
             "Los primers muy cortos pueden producir \
-             muchos sitios aproximados.",
-        );
+             muchos sitios aproximados."
+        ));
     }
 }
 
@@ -323,7 +324,7 @@ pub(crate) fn matched_primer_tooltip(
     let mut text = primer_tooltip(mark, template_len);
 
     if mismatches.is_empty() {
-        text.push_str("\nCoincidencia exacta");
+        text.push_str(tr!("\nExact match", "\nCoincidencia exacta"));
 
         return text;
     }
@@ -335,14 +336,16 @@ pub(crate) fn matched_primer_tooltip(
         .filter(|mismatch| mismatch.primer_index >= zone_start)
         .count();
 
-    text.push_str(&format!(
+    text.push_str(&trf!(
+        "\nMismatches: {} · in 3′ end: {}",
         "\nDiferencias: {} · en zona 3′: {}",
         mismatches.len(),
         terminal,
     ));
 
     for mismatch in mismatches {
-        text.push_str(&format!(
+        text.push_str(&trf!(
+            "\nPrimer {} (5′→3′): {} vs. {} in template · reference {} bp{}",
             "\nPrimer {} (5′→3′): {} frente a {} del molde \
              · referencia {} pb{}",
             mismatch.primer_index + 1,
@@ -350,7 +353,7 @@ pub(crate) fn matched_primer_tooltip(
             mismatch.template_base,
             mismatch.reference_pos + 1,
             if mismatch.primer_index >= zone_start {
-                " · zona 3′"
+                tr!(" · 3′ end", " · zona 3′")
             } else {
                 ""
             },
@@ -426,10 +429,11 @@ pub(crate) fn show(
     ui.add_space(TOP_PAD);
 
     if data.sequence.kind != SeqKind::Dna {
-        ui.weak(
+        ui.weak(tr!(
+            "Primer tools are currently available for DNA only.",
             "Las herramientas de primers disponibles \
-             por ahora son para ADN.",
-        );
+             por ahora son para ADN."
+        ));
 
         return;
     }
@@ -448,7 +452,7 @@ pub(crate) fn show(
         .map(|(lo, hi)| lo..hi + 1);
 
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Añadir primer…").clicked() {
+        if ui.button(tr!("Add primer…", "Añadir primer…")).clicked() {
             let primer = Primer {
                 name: view.primers.next_name(&data.primers, ""),
                 sequence: String::new(),
@@ -459,7 +463,10 @@ pub(crate) fn show(
             view.primers.begin_new(primer, view.code_idx);
         }
 
-        let response = ui.add_enabled(target.is_some(), egui::Button::new("Diseñar pareja…"));
+        let response = ui.add_enabled(
+            target.is_some(),
+            egui::Button::new(tr!("Design primer pair…", "Diseñar pareja…")),
+        );
 
         if response.clicked()
             && let Some(target) = target.clone()
@@ -467,18 +474,25 @@ pub(crate) fn show(
             view.primers.begin_design(target, &data.primers);
         }
 
-        response.on_hover_text(
+        response.on_hover_text(tr!(
+            "First select in Sequence the region that must lie between the primers.",
             "Selecciona primero en Sequence la región \
-             que debe quedar entre los primers.",
-        );
+             que debe quedar entre los primers."
+        ));
 
         if let Some(target) = &target {
-            ui.weak(format!("Objetivo: {}–{} pb", target.start + 1, target.end,));
+            ui.weak(trf!(
+                "Target: {}–{} bp",
+                "Objetivo: {}–{} pb",
+                target.start + 1,
+                target.end,
+            ));
         } else {
-            ui.weak(
+            ui.weak(tr!(
+                "Select a region in Sequence to design a primer pair.",
                 "Selecciona una región en Sequence \
-                 para diseñar una pareja.",
-            );
+                 para diseñar una pareja."
+            ));
         }
     });
 
@@ -492,7 +506,7 @@ pub(crate) fn show(
 fn reaction_conditions(ui: &mut egui::Ui, reaction: &mut TmParams) {
     ui.group(|ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Condiciones de PCR");
+            ui.label(tr!("PCR conditions", "Condiciones de PCR"));
 
             ui.separator();
 
@@ -531,9 +545,9 @@ fn reaction_conditions(ui: &mut egui::Ui, reaction: &mut TmParams) {
                     .range(0.0..=10.0)
                     .suffix(" mM"),
             )
-            .on_hover_text("Suma de los cuatro dNTP.");
+            .on_hover_text(tr!("Total of all four dNTPs.", "Suma de los cuatro dNTP."));
 
-            if ui.small_button("Restablecer").clicked() {
+            if ui.small_button(tr!("Reset", "Restablecer")).clicked() {
                 *reaction = TmParams::default();
             }
         });
@@ -542,8 +556,11 @@ fn reaction_conditions(ui: &mut egui::Ui, reaction: &mut TmParams) {
             let p = palette(ui);
             ui.colored_label(
                 p.warning,
-                "No se puede calcular la Tm: \
-                 la sal equivalente es cero.",
+                tr!(
+                    "Tm cannot be calculated: the salt equivalent is zero.",
+                    "No se puede calcular la Tm: \
+                 la sal equivalente es cero."
+                ),
             );
         }
     });
@@ -560,18 +577,19 @@ fn primer_list(
     ui.label(format!("Primers ({})", data.primers.len(),));
 
     if data.primers.is_empty() {
-        ui.weak(
+        ui.weak(tr!(
+            "Click “Add primer…” or select a region and use “Design primer pair…”.",
             "Pulsa «Añadir primer…» o selecciona \
-             una región y usa «Diseñar pareja…».",
-        );
+             una región y usa «Diseñar pareja…»."
+        ));
 
         return;
     }
 
     ui.weak(
-        "Tm y GC de la región de unión. \
+        tr!("Tm and GC of the binding region. Tm assumes a perfect duplex. Click the site count to go to Sequence.", "Tm y GC de la región de unión. \
          La Tm supone un dúplex perfecto. \
-         Pulsa el número de sitios para ir a Sequence.",
+         Pulsa el número de sitios para ir a Sequence."),
     );
 
     let results = derived.search_results(&data.sequence, &data.primers, &view.primers);
@@ -590,17 +608,17 @@ fn primer_list(
                 .spacing([14.0, 8.0])
                 .show(ui, |ui| {
                     for title in [
-                        "Nombre",
-                        "Cola 5′",
-                        "Región de unión",
-                        "Unión",
+                        tr!("Name", "Nombre"),
+                        tr!("5′ tail", "Cola 5′"),
+                        tr!("Binding region", "Región de unión"),
+                        tr!("Binding", "Unión"),
                         "GC",
-                        "Tm ideal",
-                        "Exactos",
-                        "Aprox.",
-                        "Sitios",
+                        tr!("Ideal Tm", "Tm ideal"),
+                        tr!("Exact", "Exactos"),
+                        tr!("Approx.", "Aprox."),
+                        tr!("Sites", "Sitios"),
                         "Total",
-                        "Acciones",
+                        tr!("Actions", "Acciones"),
                     ] {
                         ui.label(title);
                     }
@@ -628,8 +646,8 @@ fn primer_list(
                                 );
 
                                 response.on_hover_text(
-                                    "Color personalizado \
-                                 del primer",
+                                    tr!("Custom primer color", "Color personalizado \
+                                 del primer"),
                                 );
                             }
 
@@ -680,14 +698,14 @@ fn primer_list(
                             )
                             .on_hover_ui(|ui| {
                                 ui.label(
-                                    "Clic para ir al mejor sitio: \
+                                    tr!("Click to go to the best site: exact first, then fewest mismatches.", "Clic para ir al mejor sitio: \
                                  exactos primero, después \
-                                 menos diferencias.",
+                                 menos diferencias."),
                                 );
 
                                 ui.weak(
-                                    "Cada dirección cuenta \
-                                 como sitio independiente.",
+                                    tr!("Each direction counts as a separate site.", "Cada dirección cuenta \
+                                 como sitio independiente."),
                                 );
 
                                 for hit in sites.iter().take(TOOLTIP_SITE_LIMIT) {
@@ -697,28 +715,35 @@ fn primer_list(
                                     };
 
                                     let wrap = if hit.site.wraps_origin(data.sequence.len()) {
-                                        " · cruza el origen"
+                                        tr!(" · crosses the origin", " · cruza el origen")
                                     } else {
                                         ""
                                     };
 
-                                    ui.label(format!(
-                                        "{}..{} {} · {} diferencias \
-                                     · {} en zona 3′{}",
-                                        hit.site.start + 1,
-                                        hit.site.last_base(data.sequence.len(),) + 1,
-                                        arrow,
-                                        hit.mismatch_count(),
-                                        hit.three_prime_mismatches,
-                                        wrap,
-                                    ));
+                                    ui.label(trn!(
+    hit.mismatch_count(),
+    "{}..{} {} · {} mismatch · {} in 3′ end{}",
+    "{}..{} {} · {} mismatches · {} in 3′ end{}",
+    "{}..{} {} · {} diferencia · {} en zona 3′{}",
+    "{}..{} {} · {} diferencias · {} en zona 3′{}",
+    hit.site.start + 1,
+    hit.site.last_base(data.sequence.len()) + 1,
+    arrow,
+    hit.mismatch_count(),
+    hit.three_prime_mismatches,
+    wrap
+));
                                 }
 
                                 if sites.len() > TOOLTIP_SITE_LIMIT {
-                                    ui.weak(format!(
-                                        "… y {} sitios más",
-                                        sites.len() - TOOLTIP_SITE_LIMIT,
-                                    ));
+                                    ui.weak(trn!(
+    sites.len() - TOOLTIP_SITE_LIMIT,
+    "… and {} more site",
+    "… and {} more sites",
+    "… y {} sitio más",
+    "… y {} sitios más",
+    sites.len() - TOOLTIP_SITE_LIMIT
+));
                                 }
                             });
 
@@ -731,15 +756,15 @@ fn primer_list(
                         ui.label(format!("{} nt", primer.sequence.len(),));
 
                         ui.horizontal(|ui| {
-                            if ui.small_button("Copiar").clicked() {
+                            if ui.small_button(tr!("Copy", "Copiar")).clicked() {
                                 ui.ctx().copy_text(primer.sequence.clone());
                             }
 
-                            if ui.small_button("Editar").clicked() {
+                            if ui.small_button(tr!("Edit", "Editar")).clicked() {
                                 edit = Some(index);
                             }
 
-                            if ui.small_button("Eliminar").clicked() {
+                            if ui.small_button(tr!("Remove", "Eliminar")).clicked() {
                                 remove = Some(index);
                             }
                         });

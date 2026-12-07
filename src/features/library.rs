@@ -161,9 +161,10 @@ impl FeatureLibrary {
 
         match serde_json::from_str::<Vec<FeatureLibraryEntry>>(BUNDLED_LIBRARY) {
             Ok(entries) => library.entries.extend(entries),
-            Err(error) => library
-                .warnings
-                .push(format!("No se pudo leer la biblioteca incluida: {error}")),
+            Err(error) => library.warnings.push(trf!(
+                "Could not read the bundled library: {error}",
+                "No se pudo leer la biblioteca incluida: {error}"
+            )),
         }
 
         if let Some(directory) = dirs::config_dir().map(|path| path.join("genotools/features")) {
@@ -219,9 +220,11 @@ impl FeatureLibrary {
                         .map_err(|error| error.to_string())
                 }) {
                 Ok(entries) => self.entries.extend(entries),
-                Err(error) => self
-                    .warnings
-                    .push(format!("No se pudo leer {}: {error}", path.display())),
+                Err(error) => self.warnings.push(trf!(
+                    "Could not read {}: {error}",
+                    "No se pudo leer {}: {error}",
+                    path.display()
+                )),
             }
         }
     }

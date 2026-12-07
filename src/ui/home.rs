@@ -11,6 +11,22 @@ use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
 
+pub(crate) fn new_button_label() -> &'static str {
+    tr!("New", "Nueva")
+}
+
+pub(crate) fn no_folder_label() -> &'static str {
+    tr!("No folder open", "Sin carpeta abierta")
+}
+
+pub(crate) fn open_folder_label() -> &'static str {
+    tr!("Open folder…", "Abrir carpeta…")
+}
+
+pub(crate) fn project_label() -> &'static str {
+    tr!("Project", "Proyecto")
+}
+
 pub enum HomeAction {
     OpenSettings,
     None,
@@ -66,7 +82,7 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction
         centered_column(ui, 320.0, |ui| {
             ui.add_space(spacing::SP_XL);
             ui.label(
-                RichText::new("Sin carpeta abierta")
+                RichText::new(no_folder_label())
                     .size(18.0)
                     .family(crate::ui::fonts::bold())
                     .color(p.fg),
@@ -74,7 +90,10 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction
             ui.add_space(spacing::SP_XS);
             help_text(
                 ui,
-                "Abre una carpeta para explorar aquí sus archivos y subcarpetas.",
+                tr!(
+                    "Open a folder to browse its files and subfolders here.",
+                    "Abre una carpeta para explorar aquí sus archivos y subcarpetas."
+                ),
             );
         });
         return;
@@ -98,23 +117,32 @@ fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut H
             [title_width, 22.0],
             egui::Label::new(RichText::new(file_name(folder)).size(18.0).color(p.link)).truncate(),
         );
-        if icon_button(ui, "«", "Ocultar panel de proyecto").clicked() {
+        if icon_button(
+            ui,
+            "«",
+            tr!("Hide project panel", "Ocultar panel de proyecto"),
+        )
+        .clicked()
+        {
             *action = HomeAction::ToggleProjectPanel;
         }
     });
 
     ui.horizontal(|ui| {
         if ui
-            .small_button("Actualizar")
-            .on_hover_text("Actualizar archivos del proyecto")
+            .small_button(tr!("Refresh", "Actualizar"))
+            .on_hover_text(tr!(
+                "Refresh project files",
+                "Actualizar archivos del proyecto"
+            ))
             .clicked()
         {
             *action = HomeAction::RefreshProjectFiles;
         }
         if let Some(parent) = folder.parent()
             && ui
-                .small_button("Subir")
-                .on_hover_text("Carpeta superior")
+                .small_button(tr!("Up", "Subir"))
+                .on_hover_text(tr!("Parent folder", "Carpeta superior"))
                 .clicked()
         {
             *action = HomeAction::OpenRecentProject(parent.to_path_buf());
@@ -134,7 +162,7 @@ fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut H
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut search)
-                    .hint_text("Buscar y filtrar archivos")
+                    .hint_text(tr!("Search and filter files", "Buscar y filtrar archivos"))
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY),
             );
@@ -161,8 +189,13 @@ fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut H
             let selected = active_path.as_ref() == Some(path);
             let is_dir = path.is_dir();
 
-            let resp =
-                crate::ui::layout::list_row(ui, None, &name, is_dir.then_some("Carpeta"), selected);
+            let resp = crate::ui::layout::list_row(
+                ui,
+                None,
+                &name,
+                is_dir.then_some(tr!("Folder", "Carpeta")),
+                selected,
+            );
             if activated(&resp) {
                 *action = if is_dir {
                     HomeAction::OpenRecentProject(path.clone())
@@ -183,13 +216,17 @@ pub fn toolbar_contents(ui: &mut egui::Ui, action: &mut HomeAction) {
     ui.horizontal(|ui| {
         ui.add_space(spacing::SP_SM);
         ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-        if activated(&toolbar_button(ui, icons::new(), "Nueva")) {
+        if activated(&toolbar_button(ui, icons::new(), new_button_label())) {
             *action = HomeAction::NewSequence;
         }
-        if activated(&toolbar_button(ui, icons::open(), "Abrir")) {
+        if activated(&toolbar_button(ui, icons::open(), tr!("Open", "Abrir"))) {
             *action = HomeAction::OpenFile;
         }
-        if activated(&toolbar_button(ui, icons::import(), "Sesión")) {
+        if activated(&toolbar_button(
+            ui,
+            icons::import(),
+            tr!("Session", "Sesión"),
+        )) {
             *action = HomeAction::OpenSession;
         }
     });
@@ -211,7 +248,7 @@ fn project_dashboard(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: 
     egui::ScrollArea::vertical().show(ui, |ui| {
         centered_column(ui, 600.0, |ui| {
             ui.add_space(spacing::SP_XL);
-            ui.label(RichText::new("Proyecto").size(13.0).color(p.fg_muted));
+            ui.label(RichText::new(project_label()).size(13.0).color(p.fg_muted));
             ui.add_space(spacing::SP_XS);
             ui.label(
                 RichText::new(file_name(folder))
@@ -230,18 +267,24 @@ fn project_dashboard(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: 
             ui.add_space(spacing::SP_SM);
             help_text(
                 ui,
-                "El panel de proyecto muestra los archivos y carpetas de este directorio.",
+                tr!(
+                    "The project panel shows the files and folders in this directory.",
+                    "El panel de proyecto muestra los archivos y carpetas de este directorio."
+                ),
             );
             ui.add_space(spacing::SP_MD);
 
             ui.horizontal_wrapped(|ui| {
-                if primary_action(ui, "Abrir archivo…") {
+                if primary_action(ui, tr!("Open file…", "Abrir archivo…")) {
                     *action = HomeAction::OpenFile;
                 }
-                if ui.button("Nueva secuencia").clicked() {
+                if ui.button(tr!("New sequence", "Nueva secuencia")).clicked() {
                     *action = HomeAction::NewSequence;
                 }
-                if ui.button("Actualizar archivos").clicked() {
+                if ui
+                    .button(tr!("Refresh files", "Actualizar archivos"))
+                    .clicked()
+                {
                     *action = HomeAction::RefreshProjectFiles;
                 }
             });
@@ -249,17 +292,27 @@ fn project_dashboard(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: 
             ui.add_space(spacing::SP_SM);
             help_text(
                 ui,
-                &format!(
-                    "{} entrada(s) en el proyecto, sin contar archivos ocultos.",
+                &trn!(
+                    app.project_files.len(),
+                    "{} entry in the project, hidden files excluded.",
+                    "{} entries in the project, hidden files excluded.",
+                    "{} entrada en el proyecto, sin contar archivos ocultos.",
+                    "{} entradas en el proyecto, sin contar archivos ocultos.",
                     app.project_files.len()
                 ),
             );
 
             ui.add_space(spacing::SP_LG);
-            section_header(ui, "Archivos recientes");
+            section_header(ui, tr!("Recent files", "Archivos recientes"));
             ui.add_space(spacing::SP_XS);
             if app.recent_files.is_empty() {
-                help_text(ui, "Todavía no hay archivos abiertos recientemente.");
+                help_text(
+                    ui,
+                    tr!(
+                        "No recently opened files yet.",
+                        "Todavía no hay archivos abiertos recientemente."
+                    ),
+                );
             } else {
                 for path in app.recent_files.iter().take(6) {
                     if ui
@@ -279,10 +332,16 @@ fn project_dashboard(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: 
             }
 
             ui.add_space(spacing::SP_LG);
-            section_header(ui, "Sesiones recientes");
+            section_header(ui, tr!("Recent sessions", "Sesiones recientes"));
             ui.add_space(spacing::SP_XS);
             if app.recent_sessions.is_empty() {
-                help_text(ui, "Todavía no hay sesiones recientes.");
+                help_text(
+                    ui,
+                    tr!(
+                        "No recent sessions yet.",
+                        "Todavía no hay sesiones recientes."
+                    ),
+                );
             } else {
                 for path in app.recent_sessions.iter().take(6) {
                     if ui
@@ -322,20 +381,20 @@ pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
             );
             ui.add_space(spacing::SP_XS);
             ui.label(
-                RichText::new(format!("Versión {}", env!("CARGO_PKG_VERSION")))
+                RichText::new(trf!("Version {}", "Versión {}", env!("CARGO_PKG_VERSION")))
                     .size(14.0)
                     .color(palette(ui).fg_muted),
             );
             ui.add_space(spacing::SP_2XL);
 
             // Recent projects
-            section_header(ui, "Proyectos recientes");
+            section_header(ui, tr!("Recent projects", "Proyectos recientes"));
             ui.add_space(spacing::SP_XS);
             if app.recent_projects.is_empty() {
                 empty_state(
                     ui,
-                    "Sin proyectos recientes",
-                    Some("Abrir carpeta…"),
+                    tr!("No recent projects", "Sin proyectos recientes"),
+                    Some(open_folder_label()),
                     Some(|_ui: &mut egui::Ui| {
                         *action = HomeAction::OpenFolder;
                     }),
@@ -360,13 +419,13 @@ pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
             }
 
             ui.add_space(spacing::SP_LG);
-            section_header(ui, "Archivos recientes");
+            section_header(ui, tr!("Recent files", "Archivos recientes"));
             ui.add_space(spacing::SP_XS);
             if app.recent_files.is_empty() {
                 empty_state(
                     ui,
-                    "Sin archivos recientes",
-                    Some("Abrir archivo…"),
+                    tr!("No recent files", "Sin archivos recientes"),
+                    Some(tr!("Open file…", "Abrir archivo…")),
                     Some(|_ui: &mut egui::Ui| {
                         *action = HomeAction::OpenFile;
                     }),
@@ -391,12 +450,12 @@ pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
             }
 
             ui.add_space(spacing::SP_LG);
-            section_header(ui, "Sesiones recientes");
+            section_header(ui, tr!("Recent sessions", "Sesiones recientes"));
             ui.add_space(spacing::SP_XS);
             if app.recent_sessions.is_empty() {
                 empty_state(
                     ui,
-                    "Sin sesiones recientes",
+                    tr!("No recent sessions", "Sin sesiones recientes"),
                     None,
                     None::<fn(&mut egui::Ui)>,
                 );
@@ -413,7 +472,16 @@ pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
                             *action = HomeAction::OpenRecentSession(path.clone());
                         }
                         ui.add_space(spacing::SP_SM);
-                        if icon_button(ui, "×", "Quitar de sesiones recientes").clicked() {
+                        if icon_button(
+                            ui,
+                            "×",
+                            tr!(
+                                "Remove from recent sessions",
+                                "Quitar de sesiones recientes"
+                            ),
+                        )
+                        .clicked()
+                        {
                             *action = HomeAction::RemoveRecentSession(path.clone());
                         }
                     });
@@ -422,16 +490,31 @@ pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
             }
 
             ui.add_space(spacing::SP_XL);
-            collapsing_header(ui, "Novedades", "home_changelog_open", false, |ui| {
-                ui.label("Primera versión de GenoTools.");
-            });
             collapsing_header(
                 ui,
-                "Primeros pasos con GenoTools",
+                tr!("What's new", "Novedades"),
+                "home_changelog_open",
+                false,
+                |ui| {
+                    ui.label(tr!(
+                        "First version of GenoTools.",
+                        "Primera versión de GenoTools."
+                    ));
+                },
+            );
+            collapsing_header(
+                ui,
+                tr!(
+                    "Getting started with GenoTools",
+                    "Primeros pasos con GenoTools"
+                ),
                 "home_getting_started_open",
                 true,
                 |ui| {
-                    ui.label("Abre una carpeta de proyecto o crea una secuencia nueva.");
+                    ui.label(tr!(
+                        "Open a project folder or create a new sequence.",
+                        "Abre una carpeta de proyecto o crea una secuencia nueva."
+                    ));
                 },
             );
         });

@@ -8,6 +8,44 @@ pub struct GeneticCode {
 }
 
 impl GeneticCode {
+    /// Nombre para mostrar; `name` es el nombre NCBI.
+    pub fn label(&self) -> &'static str {
+        match crate::i18n::lang() {
+            crate::i18n::Lang::En => self.name,
+            crate::i18n::Lang::Es => self.spanish_name(),
+        }
+    }
+
+    fn spanish_name(&self) -> &'static str {
+        match self.id {
+            1 => "Estándar",
+            2 => "Mitocondrial de vertebrados",
+            3 => "Mitocondrial de levaduras",
+            4 => "Mitocondrial de mohos, protozoos y celentéreos; Mycoplasma/Spiroplasma",
+            5 => "Mitocondrial de invertebrados",
+            6 => "Nuclear de ciliados, dasicladáceas y Hexamita",
+            9 => "Mitocondrial de equinodermos y platelmintos",
+            10 => "Nuclear de Euplotes",
+            11 => "Bacterias, arqueas y plastos de plantas",
+            12 => "Nuclear alternativo de levaduras",
+            13 => "Mitocondrial de ascidias",
+            14 => "Mitocondrial alternativo de platelmintos",
+            15 => "Nuclear de Blepharisma",
+            16 => "Mitocondrial de clorofíceas",
+            21 => "Mitocondrial de trematodos",
+            22 => "Mitocondrial de Scenedesmus obliquus",
+            23 => "Mitocondrial de Thraustochytrium",
+            24 => "Mitocondrial de Rhabdopleuridae",
+            25 => "SR1 y Gracilibacteria",
+            26 => "Nuclear de Pachysolen tannophilus",
+            29 => "Nuclear de Mesodinium",
+            30 => "Nuclear de peritricos",
+            32 => "Plastos de Balanophoraceae",
+            33 => "Mitocondrial de Cephalodiscidae UAA-Tyr",
+            _ => self.name,
+        }
+    }
+
     pub fn aa(&self, idx: usize) -> char {
         self.aas.as_bytes()[idx] as char
     }

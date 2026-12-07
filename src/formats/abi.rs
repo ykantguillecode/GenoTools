@@ -8,22 +8,50 @@ use std::path::Path;
 
 use openreadout_ce::AbifReader;
 use openreadout_core::reader::{Dataset, FormatReader};
-use thiserror::Error;
 
 /// Errors that can occur while reading ABI base calls.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum AbiError {
-    #[error("file {path}: no base calls table found")]
-    NoBaseCalls { path: String },
+    NoBaseCalls {
+        path: String,
+    },
 
-    #[error("file {path}: base calls table missing required column: {column}")]
-    MissingColumn { path: String, column: String },
+    MissingColumn {
+        path: String,
+        column: String,
+    },
 
-    #[error("file {path}: {source}")]
     ReadTable {
         path: String,
         source: openreadout_core::Error,
     },
+}
+
+impl std::fmt::Display for AbiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::NoBaseCalls { path } => trf!(
+                "file {path}: no base calls table found",
+                "archivo {path}: no hay tabla de bases"
+            ),
+            Self::MissingColumn { path, column } => trf!(
+                "file {path}: base calls table missing required column: {column}",
+                "archivo {path}: falta una columna en la tabla de bases: {column}"
+            ),
+            Self::ReadTable { path, source } => {
+                trf!("file {path}: {source}", "archivo {path}: {source}")
+            }
+        })
+    }
+}
+
+impl std::error::Error for AbiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ReadTable { source, .. } => Some(source),
+            _ => None,
+        }
+    }
 }
 
 /// Raw chromatogram trace data (4 dye channels).

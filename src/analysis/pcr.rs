@@ -111,56 +111,56 @@ pub enum RejectReason {
 impl std::fmt::Display for RejectReason {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::OverlappingPrimers => {
-                write!(formatter, "las regiones de unión se solapan")
-            }
+            Self::OverlappingPrimers => formatter.write_str(tr!(
+                "binding regions overlap",
+                "las regiones de unión se solapan"
+            )),
 
-            Self::CrossesTemplateEnd => {
-                write!(
-                    formatter,
-                    "el producto cruza el final de una plantilla lineal"
-                )
-            }
+            Self::CrossesTemplateEnd => formatter.write_str(tr!(
+                "product runs past the end of a linear template",
+                "el producto cruza el final de una plantilla lineal"
+            )),
 
-            Self::SpansMoreThanTemplate => {
-                write!(
-                    formatter,
-                    "el producto daría más de una vuelta a la plantilla"
-                )
-            }
+            Self::SpansMoreThanTemplate => formatter.write_str(tr!(
+                "product would go more than once around the template",
+                "el producto daría más de una vuelta a la plantilla"
+            )),
 
-            Self::WrapsOriginNotAllowed => {
-                write!(
-                    formatter,
-                    "el producto cruza el origen y la opción está desactivada"
-                )
-            }
+            Self::WrapsOriginNotAllowed => formatter.write_str(tr!(
+                "product crosses the origin and that option is off",
+                "el producto cruza el origen y la opción está desactivada"
+            )),
 
-            Self::TooManyMismatches { found, allowed } => {
-                write!(
-                    formatter,
-                    "hay {found} diferencia(s) en la unión y se admiten {allowed}"
-                )
-            }
+            Self::TooManyMismatches { found, allowed } => formatter.write_str(&trn!(
+                *found,
+                "{found} mismatch in the binding region, {allowed} allowed",
+                "{found} mismatches in the binding region, {allowed} allowed",
+                "hay {found} diferencia en la unión y se admiten {allowed}",
+                "hay {found} diferencias en la unión y se admiten {allowed}"
+            )),
 
-            Self::ThreePrimeMismatches { found, allowed } => {
-                write!(
-                    formatter,
-                    "hay {found} diferencia(s) en la zona 3′ y se admiten {allowed}"
-                )
-            }
+            Self::ThreePrimeMismatches { found, allowed } => formatter.write_str(&trn!(
+                *found,
+                "{found} mismatch in the 3′ end, {allowed} allowed",
+                "{found} mismatches in the 3′ end, {allowed} allowed",
+                "hay {found} diferencia en la zona 3′ y se admiten {allowed}",
+                "hay {found} diferencias en la zona 3′ y se admiten {allowed}"
+            )),
 
-            Self::InexactThreePrimeEnd => {
-                write!(formatter, "la base 3′ terminal no coincide")
-            }
+            Self::InexactThreePrimeEnd => formatter.write_str(tr!(
+                "3′ terminal base does not match",
+                "la base 3′ terminal no coincide"
+            )),
 
-            Self::ProductTooShort { len, min } => {
-                write!(formatter, "el producto mide {len} pb y el mínimo es {min}")
-            }
+            Self::ProductTooShort { len, min } => formatter.write_str(&trf!(
+                "product is {len} bp and the minimum is {min}",
+                "el producto mide {len} pb y el mínimo es {min}"
+            )),
 
-            Self::ProductTooLong { len, max } => {
-                write!(formatter, "el producto mide {len} pb y el máximo es {max}")
-            }
+            Self::ProductTooLong { len, max } => formatter.write_str(&trf!(
+                "product is {len} bp and the maximum is {max}",
+                "el producto mide {len} pb y el máximo es {max}"
+            )),
         }
     }
 }
@@ -269,34 +269,23 @@ pub enum PcrError {
 impl std::fmt::Display for PcrError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotDna => write!(formatter, "la PCR solo está disponible para ADN"),
+            Self::NotDna => formatter.write_str(tr!("PCR is only available for DNA", "la PCR solo está disponible para ADN")),
 
-            Self::EmptyTemplate => write!(formatter, "la plantilla está vacía"),
+            Self::EmptyTemplate => formatter.write_str(tr!("the template is empty", "la plantilla está vacía")),
 
             Self::NonAsciiTemplate => {
-                write!(formatter, "la plantilla contiene caracteres no ASCII")
+                formatter.write_str(tr!("the template contains non-ASCII characters", "la plantilla contiene caracteres no ASCII"))
             }
 
-            Self::PrimerTooShort { name, binding_len } => write!(
-                formatter,
-                "el primer «{name}» tiene una región de unión de {binding_len} base(s); \
-                 se requieren al menos 2",
-            ),
+            Self::PrimerTooShort { name, binding_len } => formatter.write_str(&trn!(*binding_len, "primer “{name}” has a {binding_len}-base binding region; at least 2 are required", "primer “{name}” has a {binding_len}-base binding region; at least 2 are required", "el primer «{name}» tiene una región de unión de {binding_len} base; se requieren al menos 2", "el primer «{name}» tiene una región de unión de {binding_len} bases; se requieren al menos 2")),
 
-            Self::InvalidPrimer { name } => write!(
-                formatter,
-                "el primer «{name}» solo puede contener A, C, G y T en la región de unión",
-            ),
+Self::InvalidPrimer { name } => formatter.write_str(&trf!("primer “{name}” may only contain A, C, G and T in the binding region", "el primer «{name}» solo puede contener A, C, G y T en la región de unión")),
 
-            Self::InvalidOptions { message } => {
-                write!(formatter, "opciones de PCR no válidas: {message}")
+Self::InvalidOptions { message } => {
+                formatter.write_str(&trf!("invalid PCR options: {message}", "opciones de PCR no válidas: {message}"))
             }
 
-            Self::TooManyCandidates { pairs } => write!(
-                formatter,
-                "la simulación produciría {pairs} parejas de sitios; \
-                 reduce la tolerancia de diferencias o acota los primers",
-            ),
+            Self::TooManyCandidates { pairs } => formatter.write_str(&trf!("the simulation would produce {pairs} site pairs; lower the mismatch tolerance or narrow the primers", "la simulación produciría {pairs} parejas de sitios; reduce la tolerancia de diferencias o acota los primers")),
         }
     }
 }
@@ -391,8 +380,11 @@ pub fn simulate(
 fn validate_options(options: &PcrOptions) -> Result<(), PcrError> {
     if options.min_product == 0 || options.min_product > options.max_product {
         return Err(PcrError::InvalidOptions {
-            message: "el tamaño mínimo del producto debe ser positivo y no superar el máximo"
-                .to_owned(),
+            message: tr!(
+                "minimum product size must be positive and not exceed the maximum",
+                "el tamaño mínimo del producto debe ser positivo y no superar el máximo"
+            )
+            .to_owned(),
         });
     }
 
@@ -592,29 +584,43 @@ fn apply_acceptance(
     }
 
     if !product.forward_mismatches.is_empty() {
-        product.warnings.push(format!(
-            "El primer directo «{}» se unió con {} diferencia(s).",
-            forward.name,
+        product.warnings.push(trn!(
             product.forward_mismatches.len(),
+            "Forward primer “{}” bound with {} mismatch.",
+            "Forward primer “{}” bound with {} mismatches.",
+            "El primer directo «{}» se unió con {} diferencia.",
+            "El primer directo «{}» se unió con {} diferencias.",
+            forward.name,
+            product.forward_mismatches.len()
         ));
     }
 
     if !product.reverse_mismatches.is_empty() {
-        product.warnings.push(format!(
-            "El primer inverso «{}» se unió con {} diferencia(s).",
-            reverse.name,
+        product.warnings.push(trn!(
             product.reverse_mismatches.len(),
+            "Reverse primer “{}” bound with {} mismatch.",
+            "Reverse primer “{}” bound with {} mismatches.",
+            "El primer inverso «{}» se unió con {} diferencia.",
+            "El primer inverso «{}» se unió con {} diferencias.",
+            reverse.name,
+            product.reverse_mismatches.len()
         ));
     }
 
     if product.wraps {
-        product
-            .warnings
-            .push("El producto cruza el origen de la plantilla circular.".to_owned());
+        product.warnings.push(
+            tr!(
+                "The product crosses the origin of the circular template.",
+                "El producto cruza el origen de la plantilla circular."
+            )
+            .to_owned(),
+        );
     }
 
     if let Some(reason) = &product.rejection {
-        product.warnings.push(format!("No aceptado: {reason}."));
+        product
+            .warnings
+            .push(trf!("Not accepted: {reason}.", "No aceptado: {reason}."));
     }
 }
 

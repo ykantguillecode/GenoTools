@@ -129,7 +129,7 @@ impl FeatureEditor {
         WindowFrame::show_window(
             ctx,
             egui::Id::unique("feature_editor"),
-            "Editar feature",
+            tr!("Edit feature", "Editar feature"),
             width,
             Some(overlay::dialog_height(ctx, 560.0)),
             true,
@@ -142,9 +142,10 @@ impl FeatureEditor {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new(
-                                "Las coordenadas usan el formato de localización GenBank.",
-                            )
+                            RichText::new(tr!(
+                                "Coordinates use the GenBank location format.",
+                                "Las coordenadas usan el formato de localización GenBank."
+                            ))
                             .weak(),
                         );
                         ui.separator();
@@ -153,21 +154,21 @@ impl FeatureEditor {
                             .num_columns(2)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
-                                ui.label("Nombre");
+                                ui.label(tr!("Name", "Nombre"));
                                 ui.add(
                                     TextEdit::singleline(&mut self.name)
                                         .desired_width(f32::INFINITY),
                                 );
                                 ui.end_row();
 
-                                ui.label("Tipo");
+                                ui.label(tr!("Type", "Tipo"));
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         TextEdit::singleline(&mut self.kind).desired_width(160.0),
                                     );
 
                                     egui::ComboBox::from_id_salt("feature_kind_preset")
-                                        .selected_text("Comunes…")
+                                        .selected_text(tr!("Common…", "Comunes…"))
                                         .show_ui(ui, |ui| {
                                             for kind in COMMON_KINDS {
                                                 if ui
@@ -181,23 +182,23 @@ impl FeatureEditor {
                                 });
                                 ui.end_row();
 
-                                ui.label("Hebra");
+                                ui.label(tr!("Strand", "Hebra"));
                                 let previous_strand = self.strand;
                                 egui::ComboBox::from_id_salt("feature_strand")
                                     .selected_text(match self.strand {
-                                        Strand::Forward => "Directa (+)",
-                                        Strand::Reverse => "Inversa (−)",
+                                        Strand::Forward => tr!("Forward (+)", "Directa (+)"),
+                                        Strand::Reverse => tr!("Reverse (−)", "Inversa (−)"),
                                     })
                                     .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut self.strand,
                                             Strand::Forward,
-                                            "Directa (+)",
+                                            tr!("Forward (+)", "Directa (+)"),
                                         );
                                         ui.selectable_value(
                                             &mut self.strand,
                                             Strand::Reverse,
-                                            "Inversa (−)",
+                                            tr!("Reverse (−)", "Inversa (−)"),
                                         );
                                     });
                                 if self.strand != previous_strand {
@@ -205,7 +206,7 @@ impl FeatureEditor {
                                 }
                                 ui.end_row();
 
-                                ui.label("Localización");
+                                ui.label(tr!("Location", "Localización"));
                                 location_changed = ui
                                     .add(
                                         TextEdit::singleline(&mut self.location)
@@ -224,7 +225,7 @@ impl FeatureEditor {
                             self.strand = strand;
                         }
 
-                        ui.label("Calificadores");
+                        ui.label(tr!("Qualifiers", "Calificadores"));
 
                         let qualifier_width = (ui.available_width() - 40.0).max(160.0);
                         let key_width = (qualifier_width * 0.32).max(70.0);
@@ -238,8 +239,8 @@ impl FeatureEditor {
                                     .num_columns(3)
                                     .spacing([6.0, 4.0])
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("Clave").weak());
-                                        ui.label(RichText::new("Valor").weak());
+                                        ui.label(RichText::new(tr!("Key", "Clave")).weak());
+                                        ui.label(RichText::new(tr!("Value", "Valor")).weak());
                                         ui.label("");
                                         ui.end_row();
 
@@ -270,7 +271,7 @@ impl FeatureEditor {
                         let mut add = None;
                         ui.horizontal(|ui| {
                             egui::ComboBox::from_id_salt("feature_add_qualifier")
-                                .selected_text("Añadir calificador…")
+                                .selected_text(tr!("Add qualifier…", "Añadir calificador…"))
                                 .show_ui(ui, |ui| {
                                     for key in COMMON_QUALIFIERS {
                                         if ui.selectable_label(false, *key).clicked() {
@@ -279,7 +280,10 @@ impl FeatureEditor {
                                     }
                                 });
 
-                            if ui.button("Calificador personalizado").clicked() {
+                            if ui
+                                .button(tr!("Custom qualifier", "Calificador personalizado"))
+                                .clicked()
+                            {
                                 add = Some(String::new());
                             }
                         });
@@ -307,7 +311,7 @@ impl FeatureEditor {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if layout::action_button(
                         ui,
-                        "Guardar",
+                        tr!("Save", "Guardar"),
                         layout::ActionKind::Primary,
                         validation.is_ok(),
                     )
@@ -316,8 +320,13 @@ impl FeatureEditor {
                         save = true;
                     }
 
-                    if layout::action_button(ui, "Cancelar", layout::ActionKind::Secondary, true)
-                        .clicked()
+                    if layout::action_button(
+                        ui,
+                        tr!("Cancel", "Cancelar"),
+                        layout::ActionKind::Secondary,
+                        true,
+                    )
+                    .clicked()
                     {
                         cancel = true;
                     }
@@ -346,23 +355,34 @@ impl FeatureEditor {
     fn build(&self, sequence_len: usize) -> Result<(Feature, Option<String>), String> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Err("El nombre no puede estar vacío".to_owned());
+            return Err(
+                tr!("The name cannot be empty", "El nombre no puede estar vacío").to_owned(),
+            );
         }
 
         let kind = self.kind.trim();
         if kind.is_empty() {
-            return Err("El tipo no puede estar vacío".to_owned());
+            return Err(tr!("The type cannot be empty", "El tipo no puede estar vacío").to_owned());
         }
         if kind.chars().any(char::is_whitespace) {
-            return Err("El tipo no puede contener espacios".to_owned());
+            return Err(tr!(
+                "The type cannot contain spaces",
+                "El tipo no puede contener espacios"
+            )
+            .to_owned());
         }
 
         let (ranges, strand) = parse_location(&self.location)?;
         if ranges.is_empty() {
-            return Err("La localización no contiene ningún intervalo".to_owned());
+            return Err(tr!(
+                "The location has no intervals",
+                "La localización no contiene ningún intervalo"
+            )
+            .to_owned());
         }
         if ranges.iter().any(|range| range.end > sequence_len) {
-            return Err(format!(
+            return Err(trf!(
+                "The location is outside the sequence (length {sequence_len})",
                 "La localización sale de la secuencia (longitud {sequence_len})"
             ));
         }
@@ -371,7 +391,11 @@ impl FeatureEditor {
         for (key, value) in &self.qualifiers {
             let key = key.trim().trim_start_matches('/').trim();
             if key.is_empty() {
-                return Err("Hay un qualifier sin nombre".to_owned());
+                return Err(tr!(
+                    "There is a qualifier without a name",
+                    "Hay un qualifier sin nombre"
+                )
+                .to_owned());
             }
             let value = if name != self.original.name && key.eq_ignore_ascii_case("label") {
                 name.to_owned()
@@ -383,7 +407,10 @@ impl FeatureEditor {
 
         let mut warnings = Vec::new();
         if !COMMON_KINDS.contains(&kind) {
-            warnings.push(format!("El tipo «{kind}» no es un tipo GenBank habitual"));
+            warnings.push(trf!(
+                "Type “{kind}” is not a common GenBank type",
+                "El tipo «{kind}» no es un tipo GenBank habitual"
+            ));
         }
 
         let unknown: Vec<&str> = qualifiers
@@ -392,7 +419,8 @@ impl FeatureEditor {
             .filter(|key| !qualifier_allowed(kind, key))
             .collect();
         if !unknown.is_empty() {
-            warnings.push(format!(
+            warnings.push(trf!(
+                "Unusual qualifiers for {kind}: {}",
                 "Qualifiers no habituales para {kind}: {}",
                 unknown.join(", ")
             ));
@@ -484,6 +512,19 @@ mod tests {
         editor.location = "50^51".to_owned();
         let (updated, _) = editor.build(100).unwrap();
         assert_eq!(updated.ranges, crate::model::single_range(50..50));
+    }
+
+    #[test]
+    fn editor_errors_follow_language() {
+        let mut editor = FeatureEditor::new(None, &feature());
+        editor.name.clear();
+        assert_eq!(editor.build(100).unwrap_err(), "The name cannot be empty");
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(
+            editor.build(100).unwrap_err(),
+            "El nombre no puede estar vacío"
+        );
     }
 
     #[test]
