@@ -177,7 +177,7 @@ pub struct GenoTools {
 
     /// Títulos de pestañas cacheados; se regeneran solo cuando cambia algo
     /// que pueda alterarlos.
-    tab_titles: Vec<String>,
+    pub(crate) tab_titles: Vec<String>,
     tab_titles_revision: Option<u64>,
 
     /// Cache de información de documentos de secuencia.

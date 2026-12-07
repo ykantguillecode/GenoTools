@@ -10,6 +10,8 @@ const DIALOG_BODY_PADDING: f32 = 12.0;
 pub struct DialogResponse<T> {
     pub inner: T,
     pub close_requested: bool,
+    /// Para los diálogos que no deben descartarse con un clic fuera.
+    pub backdrop_clicked: bool,
 }
 
 pub struct WindowFrame {
@@ -100,6 +102,7 @@ impl WindowFrame {
         DialogResponse {
             inner: inner.expect("el diálogo modal siempre ejecuta su contenido"),
             close_requested: close_requested || modal.should_close(),
+            backdrop_clicked: modal.backdrop_response.clicked(),
         }
     }
 

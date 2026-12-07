@@ -183,6 +183,14 @@ impl Command {
         }
     }
 
+    /// Segundo atajo que también muestra el menú.
+    pub fn alt_shortcut(self) -> Option<KeyboardShortcut> {
+        match self {
+            Redo => Some(shortcuts::REDO_ALT),
+            _ => None,
+        }
+    }
+
     pub fn enabled(self, st: &MenuState<'_>) -> bool {
         let can_save = st.sequence_docs >= 1;
 
@@ -268,6 +276,10 @@ impl Command {
 /// equivalentes genéricos porque `consume_shortcut` ignora modificadores
 /// sobrantes.
 pub fn shortcut_action(ctx: &Context, st: &MenuState<'_>, typing: bool) -> Option<HomeAction> {
+    if shortcuts::modal_open(ctx) {
+        return None;
+    }
+
     let save_as = shortcuts::consume(ctx, shortcuts::SAVE_SESSION_AS)
         || shortcuts::consume(ctx, shortcuts::SAVE_AS);
 

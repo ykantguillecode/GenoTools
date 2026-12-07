@@ -619,9 +619,7 @@ pub(crate) fn show(
 
     let selected_index = derived.pcr_state.selected?;
     let product = results.products.get(selected_index)?;
-    let mut action_error = None;
     let mut new_document = None;
-    let mut lane_added = false;
 
     let can_open = product.accepted() && product.sequence.is_some();
     let can_add_lane = can_open && derived.pcr_state.lanes().len() < MAX_PCR_LANES;
@@ -666,12 +664,12 @@ pub(crate) fn show(
                     new_document = product_document(data, product, provenance);
 
                     if new_document.is_none() {
-                        action_error =
-                            Some("El producto no tiene una secuencia válida.".to_owned());
+                        derived.pending_message =
+                            Some(Err("El producto no tiene una secuencia válida.".to_owned()));
                     }
                 }
 
-                Err(error) => action_error = Some(error),
+                Err(error) => derived.pending_message = Some(Err(error)),
             }
         }
 
@@ -685,27 +683,17 @@ pub(crate) fn show(
                 format!("PCR {}", product.template_start + 1),
             );
 
-            lane_added = derived.pcr_state.add_lane(lane);
+            derived.pending_message = Some(if derived.pcr_state.add_lane(lane) {
+                Ok("Carril PCR añadido al gel.".to_owned())
+            } else {
+                Err("Ese producto ya está en el gel.".to_owned())
+            });
+        }
 
-            if !lane_added {
-                action_error = Some("Ese producto ya está en el gel.".to_owned());
-            }
+        if !derived.pcr_state.lanes().is_empty() && ui.link("Ver gel").clicked() {
+            view.request_tab = Some(DocTab::Digest);
         }
     });
-
-    if let Some(error) = action_error {
-        ui.colored_label(palette(ui).danger, error);
-    }
-
-    if lane_added {
-        ui.horizontal(|ui| {
-            ui.weak("Carril PCR añadido al gel.");
-
-            if ui.link("Ver gel").clicked() {
-                view.request_tab = Some(DocTab::Digest);
-            }
-        });
-    }
 
     new_document
 }
@@ -951,6 +939,48 @@ mod tests {
             selected: None,
             lanes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn adding_a_lane_leaves_a_message_for_the_app() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let mut document = Document::from_data(data());
+        document.derived.pcr_state = state();
+
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, document: &mut Document| {
+                    show(
+                        ui,
+                        &document.data,
+                        &mut document.view,
+                        &mut document.derived,
+                        None,
+                    );
+                },
+                document,
+            );
+        harness.run();
+
+        harness.get_by_label("Añadir carril al gel").click();
+        harness.run();
+        assert_eq!(
+            harness.state_mut().derived.pending_message.take(),
+            Some(Ok("Carril PCR añadido al gel.".to_owned())),
+        );
+        harness.get_by_label("Ver gel");
+
+        harness.get_by_label("Añadir carril al gel").click();
+        harness.run();
+        assert_eq!(
+            harness.state().derived.pending_message,
+            Some(Err("Ese producto ya está en el gel.".to_owned())),
+        );
     }
 
     #[test]

@@ -9,6 +9,31 @@ use crate::analysis::gel::{
 use crate::analysis::restriction::{ENZYMES, Enzyme, Site, revcomp};
 use crate::model::{SeqKind, Sequence, Topology};
 use crate::ui::seqview::{DocTab, DocumentDerived, SeqViewState, TOP_PAD};
+use crate::ui::theme::spacing;
+
+// El gel imita una foto: sus colores no dependen del tema.
+const GEL_BG: Color32 = Color32::from_rgb(20, 22, 26);
+const GEL_WELL: Color32 = Color32::from_gray(8);
+const GEL_LABEL: Color32 = Color32::from_gray(150);
+const GEL_LANE_LABEL: Color32 = Color32::from_gray(210);
+const GEL_SELECTION: Color32 = Color32::from_rgb(255, 200, 0);
+
+/// Id temporal con el resultado de «Guardar PNG…», que consume la aplicación.
+pub(crate) fn gel_save_id() -> egui::Id {
+    egui::Id::unique("gel_save_result")
+}
+
+/// `written` es `None` si el gel no se veía y no se intentó escribir.
+fn gel_save_message<E: std::fmt::Display>(
+    path: &std::path::Path,
+    written: Option<Result<(), E>>,
+) -> Result<String, String> {
+    match written {
+        Some(Ok(())) => Ok(format!("Gel guardado en {}", path.display())),
+        Some(Err(error)) => Err(format!("No se pudo guardar el gel: {error}")),
+        None => Err("El gel queda fuera de la ventana; no se guardó.".to_owned()),
+    }
+}
 
 fn matches_query(enzyme: &Enzyme, query: &str) -> bool {
     query.is_empty()
@@ -232,8 +257,6 @@ pub(crate) fn digest_page(
         });
     }
 
-    let message: Option<String> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_msg")));
-
     ui.horizontal_wrapped(|ui| {
         ui.label("Marcador:");
 
@@ -288,29 +311,20 @@ pub(crate) fn digest_page(
 
                     let region = rect.intersect(screen);
 
-                    let message = if region.width() < 1.0 || region.height() < 1.0 {
-                        "El gel queda fuera de la ventana".to_owned()
-                    } else {
+                    let written = (region.width() >= 1.0 && region.height() >= 1.0).then(|| {
                         let image = shot.region(&region, Some(pixels_per_point));
 
-                        match image::save_buffer(
+                        image::save_buffer(
                             &path,
                             image.as_raw(),
                             image.width() as u32,
                             image.height() as u32,
                             image::ColorType::Rgba8,
-                        ) {
-                            Ok(()) => {
-                                format!("Saved {}", path.display(),)
-                            }
-                            Err(error) => {
-                                format!("No se pudo guardar: {error}",)
-                            }
-                        }
-                    };
+                        )
+                    });
 
                     ctx.data_mut(|data| {
-                        data.insert_temp(egui::Id::NULL.with("gel_msg"), message);
+                        data.insert_temp(gel_save_id(), Some(gel_save_message(&path, written)));
                     });
 
                     ctx.request_repaint();
@@ -319,10 +333,6 @@ pub(crate) fn digest_page(
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
             }
-        }
-
-        if let Some(message) = &message {
-            ui.weak(message);
         }
     });
 
@@ -357,7 +367,7 @@ pub(crate) fn digest_page(
 
     let agarose = view.agarose;
 
-    ui.add_space(4.0);
+    ui.add_space(spacing::SP_XS);
 
     ui.label("Tamaños de fragmentos (pb), de mayor a menor · clic para seleccionar");
 
@@ -427,7 +437,7 @@ pub(crate) fn digest_page(
                             }
                         });
 
-                        ui.add_space(16.0);
+                        ui.add_space(spacing::SP_LG);
 
                         let (picked, gel_rect) = gel(ui, &lanes, ladder, agarose, n);
 
@@ -485,11 +495,7 @@ fn gel(
 
     let painter = ui.painter_at(rect);
 
-    painter.rect_filled(
-        rect,
-        egui::CornerRadius::same(4),
-        Color32::from_rgb(20, 22, 26),
-    );
+    painter.rect_filled(rect, egui::CornerRadius::same(4), GEL_BG);
 
     let top = rect.top() + 24.0;
 
@@ -523,15 +529,13 @@ fn gel(
 
     let label_font = FontId::monospace(10.0);
 
-    let dim = Color32::from_gray(150);
-
     for index in 0..=lanes.len() {
         let well = Rect::from_min_size(
             Pos2::new(lane_x(index), rect.top() + 8.0),
             vec2(lane_width, 6.0),
         );
 
-        painter.rect_filled(well, egui::CornerRadius::same(1), Color32::from_gray(8));
+        painter.rect_filled(well, egui::CornerRadius::same(1), GEL_WELL);
     }
 
     let mut last_y = f32::MIN;
@@ -553,7 +557,7 @@ fn gel(
                 Align2::RIGHT_CENTER,
                 size.to_string(),
                 label_font.clone(),
-                dim,
+                GEL_LABEL,
             );
 
             last_y = y;
@@ -565,7 +569,7 @@ fn gel(
         Align2::CENTER_CENTER,
         "Marcador",
         small.clone(),
-        dim,
+        GEL_LABEL,
     );
 
     for (index, lane) in lanes.iter().enumerate() {
@@ -591,7 +595,7 @@ fn gel(
                 painter.rect_stroke(
                     band_rect.expand(2.0),
                     egui::CornerRadius::same(2),
-                    egui::Stroke::new(1.0, Color32::from_rgb(255, 200, 0)),
+                    egui::Stroke::new(1.0, GEL_SELECTION),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -602,7 +606,7 @@ fn gel(
             Align2::CENTER_CENTER,
             &lane.label,
             small.clone(),
-            Color32::from_gray(210),
+            GEL_LANE_LABEL,
         );
 
         if index + 1 == lanes.len() {
@@ -623,7 +627,7 @@ fn gel(
                         Align2::LEFT_CENTER,
                         text,
                         label_font.clone(),
-                        Color32::from_gray(210),
+                        GEL_LANE_LABEL,
                     );
 
                     last_y = y;
@@ -666,6 +670,24 @@ mod tests {
     use crate::model::{DocumentData, SeqKind, Sequence};
     use crate::ui::pcr_page::PcrLane;
     use crate::ui::seqview::Document;
+
+    #[test]
+    fn gel_save_messages_are_in_spanish() {
+        let path = std::path::Path::new("/tmp/g.png");
+
+        assert_eq!(
+            gel_save_message::<&str>(path, Some(Ok(()))),
+            Ok("Gel guardado en /tmp/g.png".to_owned()),
+        );
+        assert_eq!(
+            gel_save_message::<&str>(path, None),
+            Err("El gel queda fuera de la ventana; no se guardó.".to_owned()),
+        );
+        assert_eq!(
+            gel_save_message(path, Some(Err("disco lleno"))),
+            Err("No se pudo guardar el gel: disco lleno".to_owned()),
+        );
+    }
 
     fn pcr_only_document() -> Document {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);

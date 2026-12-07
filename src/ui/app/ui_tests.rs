@@ -632,6 +632,80 @@ fn export_warning_closes_with_escape() {
 }
 
 #[test]
+fn modal_keeps_the_keyboard_away_from_the_document_behind() {
+    let mut app = app_with_document(DocTab::Sequence);
+    if let Some(Tab::Sequence(document)) = app.tabs.first_mut() {
+        document.apply_edit(crate::ui::edit_input::EditCmd::Replace {
+            start: 0,
+            end: 0,
+            text: "GG".to_owned(),
+        });
+        document.view.caret = Some(5);
+        let primer = Primer {
+            name: String::new(),
+            sequence: String::new(),
+            tail_len: 0,
+            color: None,
+        };
+        document.view.primers.begin_new(primer, 0);
+    }
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+
+    fn state(harness: &Harness<'static, GenoTools>) -> (String, Option<usize>, usize) {
+        let Some(Tab::Sequence(document)) = harness.state().tabs.first() else {
+            panic!("la pestaña de secuencia debe seguir abierta");
+        };
+        let residues = document.data.sequence.residues.clone();
+        (residues, document.view.caret, harness.state().tabs.len())
+    }
+    let before = state(&harness);
+
+    harness.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    harness.run();
+    assert!(harness.ctx.memory(|memory| memory.focused()).is_none());
+
+    harness.key_press(egui::Key::Backspace);
+    harness.run();
+    harness.event(egui::Event::Text("A".to_owned()));
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    harness.run();
+    assert_eq!(state(&harness), before);
+
+    // Escape cierra el modal sin llegar al editor (que borraría el cursor).
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Región de unión 5′→3′").is_none());
+    assert_eq!(state(&harness), before);
+
+    harness.key_press(egui::Key::Backspace);
+    harness.run();
+    assert_eq!(state(&harness).0.len(), before.0.len() - 1);
+
+    // El diálogo que abre un atajo bloquea ya el frame siguiente.
+    let before = state(&harness);
+    // Un evento por frame: Backspace llega justo detrás del atajo.
+    harness.event(egui::Event::Key {
+        key: egui::Key::Q,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    harness.key_down(egui::Key::Backspace);
+    harness.run();
+    assert!(harness.state().quit_pending);
+    assert_eq!(state(&harness), before);
+}
+
+#[test]
 fn keyboard_new_and_close_tab_shortcuts() {
     let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
     harness.run();
@@ -1393,4 +1467,75 @@ fn quit_export_writes_the_document_it_was_asked_for() {
     assert!(!text.contains("BetaDoc"), "{text}");
 
     std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn tab_title_follows_edits_made_with_input() {
+    let mut app = app_with_document(DocTab::Sequence);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.caret = Some(0);
+    }
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    assert!(harness.query_all_by_label("GFP demo •").next().is_none());
+
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("A".to_owned()));
+    harness.step();
+    // El autoguardado ve la edición en el mismo frame en que se hace.
+    assert!(harness.state().autosave_build.is_some());
+    harness.run();
+    assert!(harness.query_all_by_label("GFP demo •").next().is_some());
+
+    harness.get_by_label("Editar").click();
+    harness.run();
+    harness.get_by_label_contains("Deshacer").click();
+    harness.run();
+    assert!(harness.query_all_by_label("GFP demo •").next().is_none());
+    assert_eq!(harness.state().tab_titles, ["GFP demo"]);
+
+    let _ = std::fs::remove_file(harness.state().autosave_path().expect("ruta de test"));
+}
+
+#[test]
+fn document_created_during_a_frame_is_autosaved_in_that_frame() {
+    let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
+    harness.run();
+    assert!(harness.state().autosave_build.is_none());
+
+    if let Some(Tab::Sequence(document)) = harness.state_mut().tabs.get_mut(0) {
+        document.derived.pending_pcr_document = Some(document.data.clone());
+    }
+    harness.step();
+
+    assert_eq!(harness.state().tabs.len(), 2);
+    assert!(harness.state().autosave_build.is_some());
+}
+
+#[test]
+fn closing_a_tab_keeps_the_remaining_titles_in_place() {
+    let mut app = app_with_document(DocTab::Map);
+    app.tabs = ["Uno", "Dos", "Tres"]
+        .map(|name| {
+            let mut document = demo_document(DocTab::Map);
+            document.data.sequence.name = name.to_owned();
+            document.mark_saved();
+            Tab::sequence(document)
+        })
+        .into();
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+
+    harness
+        .get_all_by_label("Cerrar pestaña")
+        .nth(1)
+        .expect("botón de la segunda pestaña")
+        .click();
+    harness.run();
+
+    assert_eq!(harness.state().tab_titles, ["Uno", "Tres"]);
+    assert!(harness.query_all_by_label("Dos").next().is_none());
+    assert!(harness.query_all_by_label("Tres").next().is_some());
 }

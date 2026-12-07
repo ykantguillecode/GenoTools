@@ -11,6 +11,6 @@ pub mod report;
 pub use accumulator::analyze_paired_paths;
 pub use export::{cycles_to_csv, to_markdown, write_atomically};
 pub use report::{
-    CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, PairedConsensus, SequencingOptions,
-    SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning,
+    CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, PairedConsensus, SequencingFilePair,
+    SequencingOptions, SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning,
 };

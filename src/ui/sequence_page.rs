@@ -19,6 +19,7 @@ use crate::ui::sequence_viewer::{
     draw_strands, primer_lane_counts,
 };
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
+use crate::ui::shortcuts;
 
 // ---------- Página ----------
 
@@ -36,10 +37,10 @@ pub(crate) fn show(
     let command = edit_input::read(ui, &data.sequence, view);
 
     if data.sequence.is_empty() {
-        ui.weak(
-            "Secuencia vacía · escribe bases o pega \
-             una secuencia (Ctrl+V).",
-        );
+        ui.weak(format!(
+            "Secuencia vacía · escribe bases o pega una secuencia ({}).",
+            ui.ctx().format_shortcut(&shortcuts::PASTE),
+        ));
 
         return command;
     }
@@ -77,9 +78,7 @@ pub(crate) fn show(
 
     ui.add_space(6.0);
 
-    let typing = ui.ctx().egui_wants_keyboard_input();
-
-    let (copy, select_all, escape) = if typing {
+    let (copy, select_all, escape) = if shortcuts::keyboard_taken(ui.ctx()) {
         (false, false, false)
     } else {
         ui.input(|input| {

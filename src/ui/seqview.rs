@@ -171,6 +171,9 @@ pub(crate) struct DocumentDerived {
     /// Pending PCR document to be opened as new tab
     pub pending_pcr_document: Option<DocumentData>,
 
+    /// Aviso (`Ok`) o error (`Err`) que la aplicación recoge tras el frame.
+    pub pending_message: Option<Result<String, String>>,
+
     /// Coincidencias de la biblioteca de features comunes.
     pub common_feature_matches: Vec<crate::features::FeatureMatch>,
 }
@@ -197,6 +200,8 @@ impl DocumentDerived {
             pcr_state: PcrState::default(),
 
             pending_pcr_document: None,
+
+            pending_message: None,
 
             common_feature_matches: Vec::new(),
         }
@@ -1144,8 +1149,6 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     }
 
     let origin = ui.next_widget_position();
-
-    let _template_source = document.storage.source.clone();
 
     let mut command = None;
     let mut new_document = None;

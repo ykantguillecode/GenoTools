@@ -184,10 +184,31 @@ pub fn dialog_action_bar(
 }
 
 /// Action bar for dialogs with only primary and secondary actions.
+/// With a `disabled_reason` the primary button is disabled and explains why.
 /// Returns (primary_clicked, secondary_clicked_indices).
-pub fn action_bar(ui: &mut Ui, primary: &str, secondary: &[&str]) -> (bool, Vec<bool>) {
-    let (primary, _, secondary) = dialog_action_bar(ui, primary, None, secondary);
-    (primary, secondary)
+pub fn action_bar(
+    ui: &mut Ui,
+    primary: &str,
+    disabled_reason: Option<&str>,
+    secondary: &[&str],
+) -> (bool, Vec<bool>) {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = spacing::SP_SM;
+
+        let mut response =
+            action_button(ui, primary, ActionKind::Primary, disabled_reason.is_none());
+        if let Some(reason) = disabled_reason {
+            response = response.on_disabled_hover_text(reason);
+        }
+
+        let secondary = secondary
+            .iter()
+            .map(|label| action_button(ui, label, ActionKind::Secondary, true).clicked())
+            .collect();
+
+        (response.clicked(), secondary)
+    })
+    .inner
 }
 
 /// Simplified action bar — just a primary button (for dialogs with one action).

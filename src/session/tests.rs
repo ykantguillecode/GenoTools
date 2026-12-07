@@ -15,7 +15,7 @@ use crate::model::provenance::{
 };
 use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology};
 use crate::seqview::Document;
-use crate::ui::{assembly_product, pcr_page};
+use crate::ui::pcr_page;
 
 use super::{load_session, save_session};
 
@@ -511,7 +511,7 @@ fn designed_junction_session_round_trip_preserves_product_and_internal_primer() 
     assert_eq!(provenance.designed_junctions[0].overlap_len, 4);
     assert_eq!(provenance.designed_junctions[0].sequence, "GGGG");
 
-    let data = assembly_product::product_document(
+    let data = overlap::product_document(
         &assembly,
         provenance.clone(),
         Vec::new(),
@@ -672,7 +672,7 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
         ),
     });
 
-    let data = assembly_product::product_document(
+    let data = overlap::product_document(
         &assembly,
         provenance.clone(),
         vec![forward.clone(), reverse.clone()],

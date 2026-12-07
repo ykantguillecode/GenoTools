@@ -766,12 +766,12 @@ fn finished_job_does_not_end_with_a_false_error() {
         query_offset: 0,
     })));
 
-    // Mismo orden que en cada frame: autoguardado y después el trabajo.
+    // Mismo orden que en cada frame: el trabajo y después el autoguardado.
     let ctx = egui::Context::default();
     for _ in 0..200 {
         std::thread::sleep(Duration::from_millis(20));
-        app.autosave_if_needed(&ctx);
         poll_job(&mut app);
+        app.autosave_if_needed(&ctx, false);
         if app.background_job.is_none() {
             break;
         }
@@ -875,7 +875,7 @@ fn discarding_and_quitting_removes_the_recovery_copy() {
 
         app.discard_and_quit(&ctx);
         // Un fotograma más antes de cerrarse no vuelve a autoguardar.
-        app.autosave_if_needed(&ctx);
+        app.autosave_if_needed(&ctx, true);
 
         assert_eq!(recovery.exists(), deferred);
         assert!(app.autosave_build.is_none());
@@ -1060,4 +1060,57 @@ fn alignment_feature_is_not_added_to_another_document() {
     };
     assert!(document.data.sequence.features.is_empty());
     assert!(app.error.is_some());
+}
+
+fn frame_harness(app: GenoTools) -> egui_kittest::Harness<'static, GenoTools> {
+    egui_kittest::Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_context_setup(crate::ui::fonts::setup)
+        .with_accessibility_check(false)
+        .build_eframe(move |_cc| app)
+}
+
+#[test]
+fn pending_document_messages_reach_the_app() {
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![Tab::sequence(test_document("A"))];
+    app.active = 0;
+    let mut harness = frame_harness(app);
+
+    for message in [Ok("aviso".to_owned()), Err("fallo".to_owned())] {
+        let Some(Tab::Sequence(document)) = harness.state_mut().tabs.get_mut(0) else {
+            panic!("sequence tab");
+        };
+        document.derived.pending_message = Some(message);
+        harness.run_steps(3);
+
+        let Some(Tab::Sequence(document)) = harness.state().tabs.first() else {
+            panic!("sequence tab");
+        };
+        assert!(document.derived.pending_message.is_none());
+    }
+
+    assert_eq!(harness.state().notice.as_deref(), Some("aviso"));
+    assert_eq!(harness.state().error.as_deref(), Some("fallo"));
+}
+
+#[test]
+fn gel_save_result_is_consumed_into_the_notice() {
+    let mut harness = frame_harness(GenoTools::for_tests());
+    let id = crate::ui::digest_ui::gel_save_id();
+    let message: Option<Result<String, String>> = Some(Ok("Gel guardado en /tmp/g.png".to_owned()));
+
+    harness.ctx.data_mut(|data| data.insert_temp(id, message));
+    harness.step();
+
+    assert_eq!(
+        harness.state().notice.as_deref(),
+        Some("Gel guardado en /tmp/g.png"),
+    );
+    assert!(
+        harness
+            .ctx
+            .data(|data| data.get_temp::<Option<Result<String, String>>>(id))
+            .is_none()
+    );
 }

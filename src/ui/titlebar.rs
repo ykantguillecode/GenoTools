@@ -1,7 +1,6 @@
 use crate::ui::theme::palette;
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, KeyboardShortcut, Layout, PointerButton, Rect, Sense,
-    ViewportCommand, vec2,
+    self, Align, Align2, Color32, FontId, Layout, PointerButton, Rect, Sense, ViewportCommand, vec2,
 };
 
 use crate::home::HomeAction;
@@ -107,10 +106,19 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
     close
 }
 
-fn item(ui: &mut egui::Ui, label: &str, shortcut: Option<KeyboardShortcut>, enabled: bool) -> bool {
-    let mut b = egui::Button::new(label);
-    if let Some(shortcut) = shortcut {
-        b = b.shortcut_text(ui.ctx().format_shortcut(&shortcut));
+fn shortcut_label(ctx: &egui::Context, command: Command) -> String {
+    [command.shortcut(), command.alt_shortcut()]
+        .into_iter()
+        .flatten()
+        .map(|shortcut| ctx.format_shortcut(&shortcut))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn item(ui: &mut egui::Ui, command: Command, enabled: bool) -> bool {
+    let mut b = egui::Button::new(command.label());
+    if command.shortcut().is_some() {
+        b = b.shortcut_text(shortcut_label(ui.ctx(), command));
     }
     ui.add_enabled(enabled, b).clicked()
 }
@@ -178,7 +186,7 @@ fn menu_entries(
                 let clicked = if let Some(selected) = command.selected(st) {
                     check_item(ui, command.label(), selected, enabled)
                 } else {
-                    item(ui, command.label(), command.shortcut(), enabled)
+                    item(ui, command, enabled)
                 };
 
                 if clicked {
@@ -287,50 +295,16 @@ pub fn dialog_header(ui: &mut egui::Ui, title: &str) -> bool {
     close
 }
 
-/// Barra compartida para ventanas secundarias, sin menús de aplicación.
-/// Devuelve true cuando se pulsa el botón rojo.
-pub fn show_dialog(ui: &mut egui::Ui, title: &str) -> bool {
-    let p = palette(ui);
-    let mut close = false;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::os::OperatingSystem;
 
-    egui::Panel::top("dialog_title_bar")
-        .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
-        .show(ui, |ui| {
-            let (rect, bar) =
-                ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
+    #[test]
+    fn redo_shows_both_shortcuts() {
+        let ctx = egui::Context::default();
+        ctx.set_os(OperatingSystem::Nix);
 
-            // Accessibility: draggable dialog title bar
-            bar.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::TitleBar,
-                    true,
-                    "Barra de título del diálogo (arrastrar para mover)",
-                )
-            });
-
-            if bar.drag_started_by(PointerButton::Primary) {
-                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-
-            // Mismo dibujo que en la ventana principal, sin maximizar.
-            close = traffic_lights(ui, rect, false, false);
-
-            // Reserva una zona simétrica para no invadir los controles.
-            let title_rect = Rect::from_min_max(
-                rect.left_top() + vec2(MENU_LEFT, 0.0),
-                rect.right_bottom() - vec2(MENU_LEFT, 0.0),
-            );
-
-            if title_rect.width() > 0.0 {
-                ui.painter().with_clip_rect(title_rect).text(
-                    title_rect.center(),
-                    Align2::CENTER_CENTER,
-                    title,
-                    FontId::proportional(13.0),
-                    p.fg_muted,
-                );
-            }
-        });
-
-    close
+        assert_eq!(shortcut_label(&ctx, Command::Redo), "Ctrl+Y · Ctrl+Shift+Z");
+    }
 }

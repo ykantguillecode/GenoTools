@@ -120,11 +120,8 @@ impl GenoTools {
                 }
             }
 
-            Some(Choice::Recover) => {
-                // La recuperación solo se ofrece al arrancar.
-            }
-
-            None => {}
+            // La recuperación solo se ofrece al arrancar.
+            Some(Choice::Recover) | None => {}
         }
     }
 

@@ -27,8 +27,23 @@ pub const EXPORT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E);
 pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 pub const REDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+/// Alias de "Rehacer".
+pub const REDO_ALT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+pub const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::V);
 pub const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
 pub const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
+
+/// Hay un diálogo modal delante: el teclado es suyo.
+pub fn modal_open(ctx: &Context) -> bool {
+    // Dato del frame anterior: así también cubre el frame en que se cierra.
+    ctx.memory(|memory| memory.top_modal_layer().is_some())
+}
+
+/// El teclado es de un campo de texto o de un modal, no del documento.
+pub fn keyboard_taken(ctx: &Context) -> bool {
+    ctx.egui_wants_keyboard_input() || modal_open(ctx)
+}
 
 /// Consume un atajo una sola vez por frame.
 pub fn consume(ctx: &Context, shortcut: KeyboardShortcut) -> bool {

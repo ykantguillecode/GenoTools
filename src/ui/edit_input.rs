@@ -4,6 +4,7 @@ use eframe::egui;
 
 use crate::model::Sequence;
 use crate::ui::seqview::SeqViewState;
+use crate::ui::shortcuts;
 
 pub enum EditCmd {
     Replace {
@@ -31,7 +32,7 @@ struct Keys {
 
 /// Mueve el cursor directamente y devuelve, como mucho, una edición por fotograma.
 pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Option<EditCmd> {
-    if ui.ctx().egui_wants_keyboard_input() {
+    if shortcuts::keyboard_taken(ui.ctx()) {
         return None;
     }
     let len = seq.len();
@@ -40,9 +41,9 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
         let cmd = i.modifiers.command;
         let mut k = Keys {
             undo: cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-            redo: cmd
-                && (i.key_pressed(egui::Key::Y)
-                    || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
+            redo: [shortcuts::REDO, shortcuts::REDO_ALT].iter().any(|redo| {
+                i.modifiers.matches_logically(redo.modifiers) && i.key_pressed(redo.logical_key)
+            }),
             ..Keys::default()
         };
         for e in &i.events {
@@ -148,4 +149,35 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
         view.scroll_to = Some(new);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SeqKind;
+    use egui_kittest::Harness;
+
+    #[test]
+    fn shift_turns_undo_into_redo() {
+        let sequence = Sequence::new_empty(SeqKind::Dna);
+        let mut harness = Harness::new_ui_state(
+            |ui, last: &mut Option<EditCmd>| {
+                if let Some(command) = read(ui, &sequence, &mut SeqViewState::new(&sequence)) {
+                    *last = Some(command);
+                }
+            },
+            None,
+        );
+
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Z,
+        );
+        harness.run();
+        assert!(matches!(harness.state(), Some(EditCmd::Redo)));
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert!(matches!(harness.state(), Some(EditCmd::Undo)));
+    }
 }

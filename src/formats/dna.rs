@@ -1,4 +1,5 @@
 use super::{ImportedSequence, ParseError};
+use crate::analysis::iupac;
 use crate::model::primer::Primer;
 use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
 use std::ops::Range;
@@ -350,7 +351,7 @@ fn binding_site_bases(site: &str, residues: &str) -> Option<String> {
 
     Some(
         if attribute(header, "boundStrand").as_deref() == Some("1") {
-            reverse_complement(bases)
+            iupac::reverse_complement(bases, false)
         } else {
             bases.to_owned()
         },
@@ -422,36 +423,6 @@ fn parse_primer_range(value: &str, length: usize) -> Result<Range<usize>, ParseE
     }
 
     Ok(start - 1..end)
-}
-
-fn reverse_complement(sequence: &str) -> String {
-    sequence
-        .bytes()
-        .rev()
-        .map(|base| {
-            let complement = match base.to_ascii_uppercase() {
-                b'A' => b'T',
-                b'T' => b'A',
-                b'C' => b'G',
-                b'G' => b'C',
-                b'R' => b'Y',
-                b'Y' => b'R',
-                b'K' => b'M',
-                b'M' => b'K',
-                b'B' => b'V',
-                b'V' => b'B',
-                b'D' => b'H',
-                b'H' => b'D',
-                other => other,
-            };
-
-            if base.is_ascii_lowercase() {
-                complement.to_ascii_lowercase() as char
-            } else {
-                complement as char
-            }
-        })
-        .collect()
 }
 
 fn parse_color(value: &str) -> Option<[u8; 3]> {
@@ -714,7 +685,11 @@ mod tests {
 
     #[test]
     fn reverse_complement_handles_ambiguity_codes() {
-        assert_eq!(reverse_complement("ACGTRY"), "RYACGT");
+        assert_eq!(iupac::reverse_complement("ACGTRY", false), "RYACGT");
+
+        // U se complementa a A en la ruta de importación, conservando la caja.
+        let site = r#"<BindingSite location="1-4" boundStrand="1">"#;
+        assert_eq!(binding_site_bases(site, "AUau").as_deref(), Some("atAT"));
     }
 
     #[test]

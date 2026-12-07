@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+pub use crate::analysis::sequencing::SequencingFilePair;
 use crate::analysis::sequencing::SequencingOptions;
 use crate::formats::fastq::QualityEncoding;
 use crate::ui::components::help_text;
@@ -9,37 +10,6 @@ use crate::ui::layout::{dialog_action_bar, icon_button, primary_action};
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::WindowFrame;
 use eframe::egui::{self, RichText};
-
-/// A paired or single sequencing file entry.
-#[derive(Clone, Debug)]
-pub struct SequencingFilePair {
-    /// Forward read file (always present).
-    pub forward: PathBuf,
-    /// Reverse read file (None for single-ended).
-    pub reverse: Option<PathBuf>,
-    /// Whether this is a paired-end read.
-    pub is_paired: bool,
-}
-
-impl SequencingFilePair {
-    /// Create a new single-ended entry.
-    pub fn single(forward: PathBuf) -> Self {
-        Self {
-            forward,
-            reverse: None,
-            is_paired: false,
-        }
-    }
-
-    /// Create a new paired-end entry.
-    pub fn paired(forward: PathBuf, reverse: PathBuf) -> Self {
-        Self {
-            forward,
-            reverse: Some(reverse),
-            is_paired: true,
-        }
-    }
-}
 
 /// State for the sequencing import dialog.
 #[derive(Default)]
