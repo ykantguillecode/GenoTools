@@ -13,7 +13,7 @@ use crate::model::{SeqKind, Sequence, Topology};
 use crate::orf_score::Organism;
 use crate::ui::seqview::{DocumentDerived, EnzymeFilter, SeqViewState};
 
-const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
+pub(crate) const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
 
 #[derive(Default)]
 pub(crate) struct DisplayChanges {

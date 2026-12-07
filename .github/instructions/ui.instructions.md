@@ -109,6 +109,7 @@ Save Versioned Copy…
 
 ## General rules
 
+- User-visible text goes through `tr!`/`trf!`/`trn!` with English and es-ES; English is the default. Ids, persisted keys and machine-readable exports are never translated.
 - `DocumentDerived` must be reconstructible from `DocumentData`.
 - `display_sequence` is a visual representation: original annotations first, predictions afterward.
 - Never use `display_sequence` as the source for saving or modifying the sequence.

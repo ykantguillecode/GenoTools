@@ -23,7 +23,7 @@ pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> 
     Ok(files)
 }
 
-pub(super) fn config_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn config_path(name: &str) -> Option<PathBuf> {
     #[cfg(not(test))]
     let directory = dirs::config_dir()?.join("genotools");
     // Los tests nunca leen ni escriben la configuración real del usuario.
@@ -52,7 +52,7 @@ pub(super) fn load_list(name: &str) -> Vec<PathBuf> {
 pub(super) fn load_recent_sessions() -> Vec<PathBuf> {
     let mut sessions = load_list("recent_sessions.txt");
     sessions.retain(|path| path.exists());
-    sessions.truncate(10);
+    sessions.truncate(settings::current().recent_limit);
     sessions
 }
 

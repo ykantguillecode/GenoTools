@@ -2,7 +2,7 @@
 
 use crate::analysis::search::Marks;
 use crate::formats::abi::ChromatogramData;
-use crate::model::{DocumentData, SeqKind, Sequence};
+use crate::model::{SeqKind, Sequence};
 use crate::ui::chromatogram_viewer::{ChromatogramConfig, ChromatogramViewer};
 use crate::ui::sequence_page;
 use crate::ui::seqview::Document;
@@ -51,7 +51,7 @@ impl SequenceEditorState {
         model.name = name;
         model.residues = sequence.clone();
 
-        let mut document = Document::from_data(DocumentData::new(model));
+        let mut document = Document::new(model);
         // Referencia para detectar ediciones: sin cambios no hay nada que perder.
         document.mark_saved();
 

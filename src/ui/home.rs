@@ -12,6 +12,7 @@ use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
 
 pub enum HomeAction {
+    OpenSettings,
     None,
     OpenFolder,
     OpenFile,

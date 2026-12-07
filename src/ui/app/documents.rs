@@ -157,7 +157,8 @@ impl GenoTools {
 
         self.recent_projects.insert(0, path.clone());
 
-        self.recent_projects.truncate(10);
+        self.recent_projects
+            .truncate(settings::current().recent_limit);
 
         save_list("recent_projects.txt", &self.recent_projects);
 
@@ -285,7 +286,11 @@ impl GenoTools {
     }
 
     pub(super) fn create_sequence(&mut self, kind: SeqKind) {
-        let document = Document::new(Sequence::new_empty(kind));
+        let mut sequence = Sequence::new_empty(kind);
+        if kind != SeqKind::Protein {
+            sequence.topology = settings::current().new_topology;
+        }
+        let document = Document::new(sequence);
 
         if let Some(tab) = self.tabs.get_mut(self.active) {
             *tab = Tab::sequence(document);

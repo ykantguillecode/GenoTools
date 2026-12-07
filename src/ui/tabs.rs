@@ -4,6 +4,7 @@ use eframe::egui;
 
 use crate::app::{GenoTools, Tab};
 use crate::home::HomeAction;
+use crate::ui::commands::Command;
 
 /// Render the tab bar content (without Panel::top).
 /// Call this inside a root Panel::top for proper layout.
@@ -33,13 +34,13 @@ pub fn show_contents(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction
                     }
                     if !matches!(tab, Tab::Home)
                         && (resp.middle_clicked()
-                            || icon_button(ui, "×", "Cerrar pestaña").clicked())
+                            || icon_button(ui, "×", Command::CloseTab.label()).clicked())
                     {
                         *action = HomeAction::CloseTab(i);
                     }
                     ui.add_space(spacing::SP_SM);
                 }
-                if icon_button(ui, "+", "Nueva secuencia").clicked() {
+                if icon_button(ui, "+", Command::NewSequence.label()).clicked() {
                     *action = HomeAction::NewSequence;
                 }
             });

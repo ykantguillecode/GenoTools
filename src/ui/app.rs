@@ -26,6 +26,8 @@ use crate::ui::msa_results_page::MsaResultsState;
 use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
+use crate::ui::settings;
+use crate::ui::settings_window::{self, SettingsDraft};
 use crate::ui::status_bar;
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
@@ -38,6 +40,7 @@ mod layout;
 mod session_actions;
 mod storage;
 
+pub(crate) use self::storage::config_path;
 use self::storage::*;
 
 /// Información ligera de los documentos de secuencia para diálogos y
@@ -106,9 +109,9 @@ struct SaveAllFailure {
 impl Tab {
     pub fn title(&self) -> String {
         match self {
-            Self::Home => "Inicio".to_owned(),
+            Self::Home => tr!("Home", "Inicio").to_owned(),
 
-            Self::NewSequence => "Nueva secuencia".to_owned(),
+            Self::NewSequence => tr!("New sequence", "Nueva secuencia").to_owned(),
 
             Self::Sequence(document) => {
                 let name = &document.data.sequence.name;
@@ -122,7 +125,7 @@ impl Tab {
 
             Self::AlignmentResults(state) => {
                 let name = state.query_doc_name.clone();
-                format!("Alineamiento: {name}")
+                trf!("Alignment: {name}", "Alineamiento: {name}")
             }
 
             Self::MsaResults(state) => {
@@ -131,12 +134,13 @@ impl Tab {
                     .as_ref()
                     .and_then(|result| result.rows.first())
                     .map(|row| row.name.clone())
-                    .unwrap_or_else(|| "Múltiple".to_owned());
-                format!("MSA: {name}")
+                    .unwrap_or_else(|| tr!("Multiple", "Múltiple").to_owned());
+                trf!("MSA: {name}", "MSA: {name}")
             }
 
             Self::SequencingResults(state) => {
-                format!("Secuenciación: {}", state.report.dataset_name)
+                let name = &state.report.dataset_name;
+                trf!("Sequencing: {name}", "Secuenciación: {name}")
             }
 
             Self::SequenceEditor(state) => {
@@ -223,6 +227,9 @@ pub struct GenoTools {
     /// Exportación a la espera de confirmar el aviso: pestaña, destino y texto.
     pending_export: Option<(usize, PathBuf, String)>,
 
+    /// Borrador de la ventana de ajustes mientras está abierta.
+    settings_window: Option<SettingsDraft>,
+
     /// Estado efímero del diálogo de overlap extension PCR.
     assembly: AssemblyState,
 
@@ -287,7 +294,6 @@ impl AutosaveBuild {
     }
 }
 
-const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(120);
 const AUTOSAVE_BACKOFF_INITIAL: Duration = Duration::from_secs(30);
 const AUTOSAVE_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
@@ -337,6 +343,8 @@ impl GenoTools {
             recovery_available: None,
             recovery_deferred: false,
             pending_export: None,
+
+            settings_window: None,
 
             assembly: AssemblyState::default(),
 

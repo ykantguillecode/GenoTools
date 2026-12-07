@@ -22,6 +22,7 @@ pub enum Command {
     SaveSessionAs,
     SaveAll,
     Export,
+    OpenSettings,
     CloseTab,
     Quit,
 
@@ -78,6 +79,8 @@ pub const FILE_MENU: &[MenuEntry] = &[
     Cmd(SaveAll),
     Cmd(Export),
     Separator,
+    Cmd(OpenSettings),
+    Separator,
     Cmd(CloseTab),
     Cmd(Quit),
 ];
@@ -128,40 +131,47 @@ pub const ANALYSIS_MENU: &[MenuEntry] = &[
 impl Command {
     pub fn label(self) -> &'static str {
         match self {
-            NewSequence => "Nueva secuencia",
-            OpenFile => "Abrir archivo…",
-            OpenFolder => "Abrir carpeta…",
-            OpenSession => "Abrir sesión…",
-            SaveSession => "Guardar sesión",
-            SaveSessionAs => "Guardar sesión como…",
-            SaveAll => "Guardar todo",
-            Export => "Exportar secuencia…",
-            CloseTab => "Cerrar pestaña",
-            Quit => "Salir",
-            Undo => "Deshacer",
-            Redo => "Rehacer",
-            Copy => "Copiar",
-            SelectAll => "Seleccionar todo",
-            Find => "Buscar…",
-            DuplicateDocument => "Duplicar documento",
-            OpenSelection => "Abrir selección en pestaña nueva",
-            CreateVersionedCopy => "Crear copia versionada",
-            SaveVersionedCopy => "Guardar copia versionada…",
-            GenerateReport => "Generar informe…",
-            ShowMap => "Mapa",
-            ShowSequence => "Secuencia",
-            ShowEnzymes => "Enzimas",
-            ShowPrimers => "Primers",
-            TogglePcrPanel => "Panel de PCR",
-            ToggleGelPanel => "Panel de gel",
-            ToggleCommonFeatures => "Features comunes",
-            ToggleProjectPanel => "Panel de proyecto",
-            ResetZoom => "Restablecer zoom",
-            OpenAssembly => "PCR por solapamiento…",
-            OpenAlignmentDialog => "Alinear secuencias…",
-            ScanCommonFeatures => "Buscar features comunes",
-            OpenFeatureLibrary => "Biblioteca de features…",
-            OpenSequencingDialog => "Analizar secuenciación (FASTQ)…",
+            NewSequence => tr!("New sequence", "Nueva secuencia"),
+            OpenFile => tr!("Open file…", "Abrir archivo…"),
+            OpenFolder => tr!("Open folder…", "Abrir carpeta…"),
+            OpenSession => tr!("Open session…", "Abrir sesión…"),
+            SaveSession => tr!("Save session", "Guardar sesión"),
+            SaveSessionAs => tr!("Save session as…", "Guardar sesión como…"),
+            SaveAll => tr!("Save all", "Guardar todo"),
+            Export => tr!("Export sequence…", "Exportar secuencia…"),
+            OpenSettings => tr!("Settings…", "Ajustes…"),
+            CloseTab => tr!("Close tab", "Cerrar pestaña"),
+            Quit => tr!("Quit", "Salir"),
+            Undo => tr!("Undo", "Deshacer"),
+            Redo => tr!("Redo", "Rehacer"),
+            Copy => tr!("Copy", "Copiar"),
+            SelectAll => tr!("Select all", "Seleccionar todo"),
+            Find => tr!("Find…", "Buscar…"),
+            DuplicateDocument => tr!("Duplicate document", "Duplicar documento"),
+            OpenSelection => tr!(
+                "Open selection in new tab",
+                "Abrir selección en pestaña nueva"
+            ),
+            CreateVersionedCopy => tr!("Create versioned copy", "Crear copia versionada"),
+            SaveVersionedCopy => tr!("Save versioned copy…", "Guardar copia versionada…"),
+            GenerateReport => tr!("Generate report…", "Generar informe…"),
+            ShowMap => tr!("Map", "Mapa"),
+            ShowSequence => tr!("Sequence", "Secuencia"),
+            ShowEnzymes => tr!("Enzymes", "Enzimas"),
+            ShowPrimers => tr!("Primers", "Primers"),
+            TogglePcrPanel => tr!("PCR panel", "Panel de PCR"),
+            ToggleGelPanel => tr!("Gel panel", "Panel de gel"),
+            ToggleCommonFeatures => tr!("Common features panel", "Features comunes"),
+            ToggleProjectPanel => tr!("Project panel", "Panel de proyecto"),
+            ResetZoom => tr!("Reset zoom", "Restablecer zoom"),
+            OpenAssembly => tr!("Overlap PCR assembly…", "PCR por solapamiento…"),
+            OpenAlignmentDialog => tr!("Align sequences…", "Alinear secuencias…"),
+            ScanCommonFeatures => tr!("Detect common features", "Buscar features comunes"),
+            OpenFeatureLibrary => tr!("Feature library…", "Biblioteca de features…"),
+            OpenSequencingDialog => tr!(
+                "Analyze sequencing (FASTQ/ABI)…",
+                "Analizar secuenciación (FASTQ)…"
+            ),
         }
     }
 
@@ -172,6 +182,7 @@ impl Command {
             SaveSession => Some(shortcuts::SAVE),
             SaveSessionAs => Some(shortcuts::SAVE_AS),
             Export => Some(shortcuts::EXPORT),
+            OpenSettings => Some(shortcuts::SETTINGS),
             CloseTab => Some(shortcuts::CLOSE_TAB),
             Quit => Some(shortcuts::QUIT),
             Undo => Some(shortcuts::UNDO),
@@ -195,7 +206,7 @@ impl Command {
         let can_save = st.sequence_docs >= 1;
 
         match self {
-            NewSequence | OpenFile | OpenFolder | OpenSession | Quit => true,
+            NewSequence | OpenFile | OpenFolder | OpenSession | OpenSettings | Quit => true,
             SaveSession | SaveSessionAs | SaveAll => can_save,
             Export | ResetZoom => st.has_doc,
             CloseTab => st.active != 0,
@@ -240,6 +251,7 @@ impl Command {
             SaveSessionAs => HomeAction::SaveSessionAs,
             SaveAll => HomeAction::SaveAll,
             Export => HomeAction::Export,
+            OpenSettings => HomeAction::OpenSettings,
             CloseTab => HomeAction::CloseTab(st.active),
             Quit => HomeAction::Quit,
             Undo => HomeAction::Undo,
@@ -295,7 +307,15 @@ pub fn shortcut_action(ctx: &Context, st: &MenuState<'_>, typing: bool) -> Optio
         return Some(SaveSession.action(st));
     }
 
-    for command in [NewSequence, OpenFile, Find, Export, CloseTab, Quit] {
+    for command in [
+        NewSequence,
+        OpenFile,
+        Find,
+        Export,
+        OpenSettings,
+        CloseTab,
+        Quit,
+    ] {
         if !command.enabled(st) || (command == Find && typing) {
             continue;
         }
@@ -313,6 +333,7 @@ pub fn shortcut_action(ctx: &Context, st: &MenuState<'_>, typing: bool) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{self, Lang};
     use std::collections::HashSet;
 
     fn all_entries() -> impl Iterator<Item = MenuEntry> {
@@ -327,15 +348,18 @@ mod tests {
 
     #[test]
     fn menu_labels_are_unique() {
-        let mut labels = HashSet::new();
+        for lang in Lang::ALL {
+            i18n::set_lang(lang);
+            let mut labels = HashSet::new();
 
-        for entry in all_entries() {
-            if let MenuEntry::Command(command) = entry {
-                assert!(
-                    labels.insert(command.label()),
-                    "comando duplicado en los menús: {}",
-                    command.label()
-                );
+            for entry in all_entries() {
+                if let MenuEntry::Command(command) = entry {
+                    assert!(
+                        labels.insert(command.label()),
+                        "comando duplicado en los menús: {}",
+                        command.label()
+                    );
+                }
             }
         }
     }

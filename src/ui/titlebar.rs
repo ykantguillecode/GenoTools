@@ -16,6 +16,46 @@ fn traffic_colors(p: &crate::ui::theme::Palette) -> [Color32; 3] {
     [p.danger, p.warning, p.success]
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Menu {
+    File,
+    Edit,
+    Document,
+    View,
+    Analysis,
+    Window,
+    Help,
+}
+
+pub(crate) fn menu_title(menu: Menu) -> &'static str {
+    match menu {
+        Menu::File => tr!("File", "Archivo"),
+        Menu::Edit => tr!("Edit", "Editar"),
+        Menu::Document => tr!("Document", "Documento"),
+        Menu::View => tr!("View", "Ver"),
+        Menu::Analysis => tr!("Analysis", "Análisis"),
+        Menu::Window => tr!("Window", "Ventana"),
+        Menu::Help => tr!("Help", "Ayuda"),
+    }
+}
+
+/// Botón que agrupa los menús en ventanas estrechas.
+pub(crate) fn compact_menu_label() -> &'static str {
+    tr!("Menu", "Menú")
+}
+
+pub(crate) fn close_label() -> &'static str {
+    tr!("Close", "Cerrar")
+}
+
+pub(crate) fn minimize_label() -> &'static str {
+    tr!("Minimize", "Minimizar")
+}
+
+pub(crate) fn maximize_label() -> &'static str {
+    tr!("Maximize", "Maximizar")
+}
+
 /// Lo que los menús necesitan saber del estado de la aplicación.
 pub struct MenuState<'a> {
     pub has_doc: bool,
@@ -48,7 +88,10 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 egui::WidgetInfo::labeled(
                     egui::Role::TitleBar,
                     true,
-                    "Barra de título (doble clic para maximizar, arrastrar para mover)",
+                    tr!(
+                        "Title bar (double-click to maximize, drag to move)",
+                        "Barra de título (doble clic para maximizar, arrastrar para mover)"
+                    ),
                 )
             });
 
@@ -88,7 +131,7 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                     if compact {
                         // En ventanas estrechas los siete menús no caben:
                         // un único botón los agrupa como submenús.
-                        ui.menu_button("Menú", |ui| {
+                        ui.menu_button(compact_menu_label(), |ui| {
                             if menus(ui, st, action) {
                                 close = true;
                             }
@@ -132,27 +175,27 @@ fn check_item(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> 
 fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) -> bool {
     let mut quit = false;
 
-    ui.menu_button("Archivo", |ui| {
+    ui.menu_button(menu_title(Menu::File), |ui| {
         quit |= menu_entries(ui, commands::FILE_MENU, st, action);
     });
 
-    ui.menu_button("Editar", |ui| {
+    ui.menu_button(menu_title(Menu::Edit), |ui| {
         quit |= menu_entries(ui, commands::EDIT_MENU, st, action);
     });
 
-    ui.menu_button("Documento", |ui| {
+    ui.menu_button(menu_title(Menu::Document), |ui| {
         quit |= menu_entries(ui, commands::DOCUMENT_MENU, st, action);
     });
 
-    ui.menu_button("Ver", |ui| {
+    ui.menu_button(menu_title(Menu::View), |ui| {
         quit |= menu_entries(ui, commands::VIEW_MENU, st, action);
     });
 
-    ui.menu_button("Análisis", |ui| {
+    ui.menu_button(menu_title(Menu::Analysis), |ui| {
         quit |= menu_entries(ui, commands::ANALYSIS_MENU, st, action);
     });
 
-    ui.menu_button("Ventana", |ui| {
+    ui.menu_button(menu_title(Menu::Window), |ui| {
         for (i, name) in st.tabs.iter().enumerate() {
             if check_item(ui, name, i == st.active, true) {
                 *action = HomeAction::SelectTab(i);
@@ -160,8 +203,9 @@ fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) -> bool
         }
     });
 
-    ui.menu_button("Ayuda", |ui| {
-        ui.label(format!("GenoTools {}", env!("CARGO_PKG_VERSION")));
+    ui.menu_button(menu_title(Menu::Help), |ui| {
+        let version = env!("CARGO_PKG_VERSION");
+        ui.label(trf!("GenoTools {version}", "GenoTools {version}"));
     });
 
     quit
@@ -218,7 +262,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool, show_maximize: 
     let group_hovered = ui.rect_contains_pointer(group);
 
     let colors = traffic_colors(&p);
-    let labels = ["Cerrar", "Minimizar", "Maximizar"];
+    let labels = [close_label(), minimize_label(), maximize_label()];
     let glyphs = ["×", "–", "+"];
 
     for i in 0..count {

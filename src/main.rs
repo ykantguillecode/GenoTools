@@ -1,3 +1,6 @@
+#[macro_use]
+mod i18n;
+
 mod analysis;
 mod export;
 mod features;
@@ -13,7 +16,10 @@ mod ui;
 // Se irán quitando a medida que se actualicen los imports.
 use analysis::{genetic_code, orf, orf_score, restriction, search};
 use services::blast;
-use ui::{app, feature_menu, fonts, home, icons, mapview, newseq, seqview, tabs, theme, titlebar};
+use ui::{
+    app, feature_menu, fonts, home, icons, mapview, newseq, seqview, settings, tabs, theme,
+    titlebar,
+};
 
 use eframe::egui;
 
@@ -32,7 +38,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             fonts::setup(&cc.egui_ctx);
             theme::setup_text_styles(&cc.egui_ctx);
-            // Install dark + light visuals, then let system preference decide.
+            // Install dark + light visuals, then let the settings decide.
             cc.egui_ctx.set_visuals_of(
                 egui::Theme::Dark,
                 theme::visuals_for_theme(theme::Theme::Dark),
@@ -41,15 +47,15 @@ fn main() -> eframe::Result {
                 egui::Theme::Light,
                 theme::visuals_for_theme(theme::Theme::Light),
             );
-            // En Linux, winit no informa del tema del sistema. Sin un fallback
-            // explícito, egui elige oscuro; el portal XDG decide claro/oscuro.
-            let fallback = theme::system_theme_fallback();
-            cc.egui_ctx
-                .options_mut(|options| options.fallback_theme = fallback);
-            cc.egui_ctx.set_theme(egui::ThemePreference::System);
+            let (user_settings, warning) = settings::load();
+            let choice = user_settings.theme;
+            settings::set_current(user_settings);
+            settings::apply_theme(&cc.egui_ctx, choice);
             theme::watch_system_theme(cc.egui_ctx.clone());
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            Ok(Box::new(app::GenoTools::default()))
+            let mut app = app::GenoTools::default();
+            app.notice = warning;
+            Ok(Box::new(app))
         }),
     )
 }
