@@ -12,6 +12,22 @@ pub(crate) fn single_range(range: Range<usize>) -> Vec<Range<usize>> {
     std::iter::once(range).collect()
 }
 
+/// Human-readable 1-based location. An empty range is an insertion site (`5^6`).
+pub(crate) fn format_location(ranges: &[Range<usize>], len: usize, topology: Topology) -> String {
+    ranges
+        .iter()
+        .map(|range| match (range.start, range.end) {
+            (start, end) if start + 1 == end => end.to_string(),
+            (start, end) if start < end => format!("{}..{end}", start + 1),
+            (at, _) if topology == Topology::Circular && (at == 0 || at == len) => {
+                format!("{len}^1")
+            }
+            (at, _) => format!("{at}^{}", at + 1),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Whether a remapped feature is kept: one that covered bases must not
 /// survive as bare insertion points.
 pub(crate) fn keeps_feature(before: &[Range<usize>], after: &[Range<usize>]) -> bool {
@@ -72,6 +88,15 @@ impl Feature {
 
     pub fn end(&self) -> usize {
         self.ranges.iter().map(|range| range.end).max().unwrap_or(0)
+    }
+
+    /// Inclusive span of the bases the feature covers. `None` for a pure
+    /// insertion site: selecting "around" it would pick a neighbor base.
+    pub fn selectable_span(&self) -> Option<(usize, usize)> {
+        let bases = || self.ranges.iter().filter(|range| !range.is_empty());
+        let start = bases().map(|range| range.start).min()?;
+        let end = bases().map(|range| range.end).max()?;
+        Some((start, end - 1))
     }
 
     pub fn qualifier(&self, key: &str) -> Option<&str> {
@@ -155,6 +180,23 @@ mod tests {
         sequence.residues = "ACGTacgt".to_owned();
 
         sequence
+    }
+
+    #[test]
+    fn locations_name_insertion_sites() {
+        let linear = |range: Range<usize>| format_location(&[range], 10, Topology::Linear);
+        assert_eq!(linear(0..10), "1..10");
+        assert_eq!(linear(4..5), "5");
+        assert_eq!(linear(5..5), "5^6");
+        assert_eq!(linear(10..10), "10^11");
+        for at in [0, 10] {
+            let ranges = single_range(at..at);
+            assert_eq!(format_location(&ranges, 10, Topology::Circular), "10^1");
+        }
+        assert_eq!(
+            format_location(&[0..2, 5..5], 10, Topology::Linear),
+            "1..2, 5^6"
+        );
     }
 
     #[test]
