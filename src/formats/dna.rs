@@ -269,23 +269,8 @@ fn parse_primers(
 
         let has_explicit_sequence = explicit_sequence.is_some();
 
-        let sequence = explicit_sequence.or_else(|| {
-            let residues = residues?;
-            let site = self_closing_tags(block, "BindingSite").into_iter().next()?;
-            let site_header = opening_tag(site).unwrap_or(site);
-
-            let location = attribute(site_header, "location")?;
-            let range = parse_primer_range(&location, residues.len()).ok()?;
-
-            let reverse = attribute(site_header, "boundStrand").as_deref() == Some("1");
-            let mut sequence = residues.get(range.start..range.end)?.to_owned();
-
-            if reverse {
-                sequence = reverse_complement(&sequence);
-            }
-
-            Some(sequence)
-        });
+        let sites = self_closing_tags(block, "BindingSite");
+        let sequence = explicit_sequence.or_else(|| binding_site_bases(sites.first()?, residues?));
 
         let Some(sequence) = sequence else {
             warnings.push(format!(
@@ -307,6 +292,31 @@ fn parse_primers(
             continue;
         }
 
+        if !sequence.is_ascii() {
+            warnings.push(format!(
+                "Primer «{name}» contiene caracteres no ASCII; se omitió."
+            ));
+            continue;
+        }
+
+        // The tail is whatever precedes the first binding site found at the 3′ end.
+        let mut tail_len = 0;
+        if has_explicit_sequence && !sites.is_empty() {
+            let tail = sites.iter().find_map(|site| {
+                let bases = binding_site_bases(site, residues?)?;
+                let tail = sequence.len().checked_sub(bases.len())?;
+                sequence.as_bytes()[tail..]
+                    .eq_ignore_ascii_case(bases.as_bytes())
+                    .then_some(tail)
+            });
+            match tail {
+                Some(tail) => tail_len = tail,
+                None => warnings.push(format!(
+                    "Primer «{name}» no coincide con su sitio de unión; no se pudo determinar una cola 5′."
+                )),
+            }
+        }
+
         let color = match attribute(header, "color") {
             None => None,
             Some(value) => match parse_color(&value) {
@@ -323,12 +333,28 @@ fn parse_primers(
         result.push(Primer {
             name,
             sequence,
-            tail_len: 0,
+            tail_len,
             color,
         });
     }
 
     Ok(result)
+}
+
+/// Bases of a `BindingSite`, read 5′→3′ on the strand the primer binds.
+fn binding_site_bases(site: &str, residues: &str) -> Option<String> {
+    let header = opening_tag(site).unwrap_or(site);
+    let location = attribute(header, "location")?;
+    let range = parse_primer_range(&location, residues.len()).ok()?;
+    let bases = residues.get(range)?;
+
+    Some(
+        if attribute(header, "boundStrand").as_deref() == Some("1") {
+            reverse_complement(bases)
+        } else {
+            bases.to_owned()
+        },
+    )
 }
 
 fn parse_range(
@@ -634,6 +660,55 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("cola"))
+        );
+    }
+
+    fn import_primer(residues: &str, sequence: &str, strand: u8) -> ImportedSequence {
+        let primers = format!(
+            "<Primers><Primer name=\"P1\" sequence=\"{sequence}\"><BindingSite location=\"1-4\" boundStrand=\"{strand}\"/></Primer></Primers>"
+        );
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, format!("\0{residues}").as_bytes()));
+        bytes.extend(packet(0x05, primers.as_bytes()));
+        parse(&bytes).expect("valid primer packet")
+    }
+
+    #[test]
+    fn explicit_primer_sequence_keeps_its_5_prime_tail() {
+        let forward = import_primer("ACGT", "GAATTCacgt", 0);
+        assert_eq!(forward.primers[0].tail_len, 6);
+        assert!(!forward.sequence.warnings.iter().any(|w| w.contains("cola")));
+
+        let reverse = import_primer("AACC", "GAATTCGGTT", 1);
+        assert_eq!(reverse.primers[0].tail_len, 6);
+    }
+
+    #[test]
+    fn mismatched_binding_site_gives_no_tail_and_a_warning() {
+        let imported = import_primer("ACGT", "GAATTCAAAA", 0);
+        assert_eq!(imported.primers[0].tail_len, 0);
+        assert!(
+            imported
+                .sequence
+                .warnings
+                .iter()
+                .any(|w| w.contains("cola"))
+        );
+
+        // Shorter than its binding site: no match, no panic.
+        assert_eq!(import_primer("ACGT", "GT", 0).primers[0].tail_len, 0);
+    }
+
+    #[test]
+    fn non_ascii_primer_sequence_is_skipped_with_a_warning() {
+        let imported = import_primer("ACGT", "AéGT", 0);
+        assert!(imported.primers.is_empty());
+        assert!(
+            imported
+                .sequence
+                .warnings
+                .iter()
+                .any(|w| w.contains("ASCII"))
         );
     }
 

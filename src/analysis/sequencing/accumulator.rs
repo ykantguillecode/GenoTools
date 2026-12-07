@@ -37,7 +37,7 @@ pub struct SequencingAccumulator {
     cycle_other: Vec<u64>,
     cycle_sum_error: Vec<f64>,
     // For consensus: track quality per cycle
-    cycle_qualities: Vec<Vec<u8>>, // All quality scores per cycle for consensus quality
+    cycle_quality_sum: Vec<u64>, // Divided by `cycle_reads` for consensus quality
     // Histograms
     quality_hist: QualityHistogram,
     length_hist: LengthHistogram,
@@ -85,7 +85,7 @@ impl SequencingAccumulator {
             cycle_other: vec![0; MAX_TRACKED_CYCLES],
             cycle_sum_error: vec![0.0; MAX_TRACKED_CYCLES],
             // Consensus tracking
-            cycle_qualities: vec![Vec::new(); MAX_TRACKED_CYCLES],
+            cycle_quality_sum: vec![0; MAX_TRACKED_CYCLES],
             quality_hist: QualityHistogram::new(),
             length_hist: LengthHistogram::new(10000),
             gc_hist: GcHistogram::new(),
@@ -201,6 +201,8 @@ impl SequencingAccumulator {
             },
         });
 
+        // On-disk size, so gzip input also ends at `total_bytes`.
+        self.bytes_processed += std::fs::metadata(path).map_or(0, |m| m.len());
         self.files_completed += 1;
         Ok(())
     }
@@ -275,6 +277,8 @@ impl SequencingAccumulator {
             },
         });
 
+        self.bytes_processed += std::fs::metadata(path).map_or(0, |m| m.len());
+
         // Report progress
         progress(SequencingProgress {
             files_completed: self.files_completed,
@@ -336,7 +340,7 @@ impl SequencingAccumulator {
                 self.cycle_reads[i] += 1;
                 self.cycle_sum_error[i] += p_err;
                 // Store quality for consensus quality calculation
-                self.cycle_qualities[i].push(q);
+                self.cycle_quality_sum[i] += u64::from(q);
                 match base {
                     b'A' => self.cycle_a[i] += 1,
                     b'C' => self.cycle_c[i] += 1,
@@ -509,12 +513,8 @@ impl SequencingAccumulator {
 
                 // Consensus quality: mean quality of reads supporting the consensus base
                 // For simplicity, use mean quality of all reads at this position
-                let mean_q = if !self.cycle_qualities[i].is_empty() {
-                    self.cycle_qualities[i]
-                        .iter()
-                        .map(|&q| q as f32)
-                        .sum::<f32>()
-                        / self.cycle_qualities[i].len() as f32
+                let mean_q = if reads > 0 {
+                    self.cycle_quality_sum[i] as f32 / reads as f32
                 } else {
                     0.0
                 };
@@ -973,6 +973,42 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_two_60_base_reads(&result?);
+        Ok(())
+    }
+
+    #[test]
+    fn consensus_quality_is_the_mean_per_cycle() -> Result<(), Box<dyn std::error::Error>> {
+        let path = temporary_path("mean-quality.fastq");
+        // Q40 and Q20 reads; the second one is shorter.
+        std::fs::write(&path, "@a\nACGT\n+\nIIII\n@b\nAC\n+\n55\n")?;
+
+        let result = analyze_one(&path);
+        let _ = std::fs::remove_file(&path);
+
+        let consensus = result?.consensus.ok_or("no consensus")?;
+        assert_eq!(consensus.quality, vec![30.0, 30.0, 40.0, 40.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn processed_bytes_match_the_file_size_on_disk() -> Result<(), Box<dyn std::error::Error>> {
+        let path = temporary_path("bytes.fastq.gz");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(FASTQ.as_bytes())?;
+        std::fs::write(&path, encoder.finish()?)?;
+        let abi =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1/A_forward.ab1");
+        let paths = [path.clone(), abi];
+
+        let mut accumulator = SequencingAccumulator::new(SequencingOptions::default(), &paths);
+        let cancel = AtomicBool::new(false);
+        for input in &paths {
+            accumulator.process_any(input, &cancel, &mut |_| {})?;
+        }
+        let _ = std::fs::remove_file(&path);
+
+        assert!(accumulator.total_bytes > 0);
+        assert_eq!(accumulator.bytes_processed, accumulator.total_bytes);
         Ok(())
     }
 

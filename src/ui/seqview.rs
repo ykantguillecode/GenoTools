@@ -18,7 +18,7 @@ use crate::feature_menu::{self, FeatureUi};
 use crate::genetic_code::CODES;
 use crate::mapview;
 use crate::model::edit::{self, History};
-use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, Topology};
+use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
 use crate::orf::{self, OrfOptions};
 use crate::orf_score::{self, Organism};
 use crate::restriction::{Digest, ENZYMES};
@@ -352,11 +352,12 @@ impl Document {
                     .filter_map(|range| {
                         let start = range.start.max(lo);
                         let end = range.end.min(end);
-                        (start < end).then(|| (start - lo)..(end - lo))
+                        (start < end || (range.is_empty() && start == end))
+                            .then(|| (start - lo)..(end - lo))
                     })
                     .collect::<Vec<_>>();
 
-                (!ranges.is_empty()).then(|| Feature {
+                keeps_feature(&feature.ranges, &ranges).then(|| Feature {
                     ranges,
                     ..feature.clone()
                 })
@@ -381,7 +382,7 @@ impl Document {
         if edit
             .ranges
             .iter()
-            .any(|range| range.start >= range.end || range.end > len)
+            .any(|range| range.start > range.end || range.end > len)
         {
             return;
         }
@@ -433,7 +434,7 @@ impl Document {
             .updated
             .ranges
             .iter()
-            .any(|range| range.start >= range.end || range.end > len)
+            .any(|range| range.start > range.end || range.end > len)
         {
             return;
         }
@@ -544,7 +545,7 @@ impl Document {
             || feature
                 .ranges
                 .iter()
-                .any(|range| range.start >= range.end || range.end > len)
+                .any(|range| range.start > range.end || range.end > len)
         {
             return false;
         }
@@ -1742,5 +1743,66 @@ mod tests {
         document.data.primers.clear();
 
         assert!(!document.is_dirty());
+    }
+
+    #[test]
+    fn insertion_features_can_be_saved_added_moved_and_copied() {
+        let insertion = Feature {
+            name: "ins".to_owned(),
+            kind: "variation".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(2..2),
+            qualifiers: Vec::new(),
+        };
+        let mut original = insertion.clone();
+        original.ranges = crate::model::single_range(0..3);
+        let mut sequence = sequence();
+        sequence.features.push(original.clone());
+        let mut document = Document::new(sequence);
+
+        document.apply_feature_edit(crate::ui::feature_editor::FeatureEdit {
+            index: Some(0),
+            original,
+            updated: insertion.clone(),
+        });
+        assert_eq!(document.data.sequence.features[0], insertion);
+
+        let mut joined = insertion.clone();
+        joined.ranges = vec![0..2, 4..4];
+        assert!(document.add_annotation(joined));
+
+        document.apply_feature_move(crate::feature_menu::FeatureMove {
+            index: 1,
+            ranges: vec![1..3, 5..5],
+        });
+        assert_eq!(document.data.sequence.features[1].ranges, vec![1..3, 5..5]);
+
+        document.view.anchor = Some(1);
+        document.view.head = 4;
+        let copy = document.selection_copy("copy".to_owned()).unwrap();
+        assert_eq!(
+            copy.data.sequence.features[0].ranges,
+            crate::model::single_range(1..1)
+        );
+        assert_eq!(copy.data.sequence.features[1].ranges, vec![0..2, 4..4]);
+    }
+
+    #[test]
+    fn selection_copy_drops_features_left_with_only_insertions() {
+        let mut sequence = sequence();
+        sequence.features = vec![Feature {
+            name: "lost".to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![2..2, 5..7],
+            qualifiers: Vec::new(),
+        }];
+        let mut document = Document::new(sequence);
+        document.view.anchor = Some(1);
+        document.view.head = 3;
+
+        let copy = document.selection_copy("copy".to_owned()).unwrap();
+
+        assert!(copy.data.sequence.features.is_empty());
     }
 }

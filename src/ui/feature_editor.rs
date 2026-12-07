@@ -361,9 +361,6 @@ impl FeatureEditor {
         if ranges.is_empty() {
             return Err("La localización no contiene ningún intervalo".to_owned());
         }
-        if ranges.iter().any(|range| range.start >= range.end) {
-            return Err("La localización contiene un intervalo vacío".to_owned());
-        }
         if ranges.iter().any(|range| range.end > sequence_len) {
             return Err(format!(
                 "La localización sale de la secuencia (longitud {sequence_len})"
@@ -479,13 +476,14 @@ mod tests {
     }
 
     #[test]
-    fn editor_rejects_out_of_bounds_and_empty_intervals() {
+    fn editor_rejects_out_of_bounds_and_accepts_insertions() {
         let mut editor = FeatureEditor::new(None, &feature());
         editor.location = "1..101".to_owned();
         assert!(editor.build(100).is_err());
 
         editor.location = "50^51".to_owned();
-        assert!(editor.build(100).is_err());
+        let (updated, _) = editor.build(100).unwrap();
+        assert_eq!(updated.ranges, crate::model::single_range(50..50));
     }
 
     #[test]

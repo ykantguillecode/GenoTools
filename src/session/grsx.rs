@@ -91,6 +91,14 @@ impl StoredDocument {
 
         validate_sequence(&data.sequence)?;
 
+        // Primer code slices by byte offset and would panic mid-character.
+        if let Some(primer) = data.primers.iter().find(|p| !p.sequence.is_ascii()) {
+            return Err(format!(
+                "El primer «{}» contiene caracteres no ASCII.",
+                primer.name,
+            ));
+        }
+
         data.sequence.warnings.clear();
 
         data.reaction = normalize_reaction(&data.reaction);
@@ -360,6 +368,15 @@ mod tests {
         let mut stored = stored();
 
         stored.data.sequence.residues = "ATG€".to_owned();
+
+        assert!(stored.to_document().is_err(),);
+    }
+
+    #[test]
+    fn non_ascii_primer_sequence_is_rejected() {
+        let mut stored = stored();
+
+        stored.data.primers[0].sequence = "ATG€".to_owned();
 
         assert!(stored.to_document().is_err(),);
     }

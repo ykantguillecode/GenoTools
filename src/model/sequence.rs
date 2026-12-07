@@ -12,6 +12,13 @@ pub(crate) fn single_range(range: Range<usize>) -> Vec<Range<usize>> {
     std::iter::once(range).collect()
 }
 
+/// Whether a remapped feature is kept: one that covered bases must not
+/// survive as bare insertion points.
+pub(crate) fn keeps_feature(before: &[Range<usize>], after: &[Range<usize>]) -> bool {
+    !after.is_empty()
+        && (before.iter().all(Range::is_empty) || after.iter().any(|range| !range.is_empty()))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Topology {
     Linear,

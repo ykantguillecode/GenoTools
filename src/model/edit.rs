@@ -3,7 +3,7 @@ use std::ops::Range;
 #[cfg(test)]
 use crate::analysis::iupac;
 
-use super::{Feature, SeqKind, Sequence};
+use super::{Feature, SeqKind, Sequence, keeps_feature};
 
 const MAX_UNDO: usize = 200;
 
@@ -38,10 +38,23 @@ fn adjust_features(features: &mut Vec<Feature>, start: usize, end: usize, added:
     let shift = |position: usize| (position as isize + delta) as usize;
 
     features.retain_mut(|feature| {
-        feature.ranges = feature
+        let ranges: Vec<_> = feature
             .ranges
             .iter()
             .filter_map(|range| {
+                // An insertion site goes only if the replaced bases surround it.
+                if range.start == range.end {
+                    let position = if range.start >= end {
+                        shift(range.start)
+                    } else if range.start <= start {
+                        range.start
+                    } else {
+                        return None;
+                    };
+
+                    return Some(position..position);
+                }
+
                 let new_start = if range.start >= end {
                     shift(range.start)
                 } else if range.start <= start {
@@ -62,7 +75,9 @@ fn adjust_features(features: &mut Vec<Feature>, start: usize, end: usize, added:
             })
             .collect();
 
-        !feature.ranges.is_empty()
+        let keep = keeps_feature(&feature.ranges, &ranges);
+        feature.ranges = ranges;
+        keep
     });
 }
 
@@ -520,5 +535,54 @@ mod tests {
 
         assert_eq!(history.redo(&mut sequence), Some(8..12));
         assert_eq!(feature_range(&sequence), Some(8..12));
+    }
+
+    #[test]
+    fn insertion_features_survive_edits_around_them() {
+        // (start, end, text, position of the insertion at 6 afterwards)
+        for (start, end, text, expected) in [
+            (0, 0, "T", Some(7)),
+            (9, 9, "T", Some(6)),
+            (6, 6, "T", Some(7)),
+            (0, 2, "", Some(4)),
+            (4, 6, "", Some(4)),
+            (6, 8, "", Some(6)),
+            (4, 8, "", None),
+            (5, 7, "TT", None),
+        ] {
+            let mut sequence = seq();
+            sequence.features[0].ranges = crate::model::single_range(6..6);
+            let original = sequence.clone();
+            let mut history = History::default();
+
+            history.apply(&mut sequence, start, end, text);
+
+            let expected = expected.map(|position| position..position);
+            assert_eq!(
+                feature_range(&sequence),
+                expected,
+                "{start}..{end} {text:?}"
+            );
+
+            history.undo(&mut sequence);
+            assert_eq!(sequence, original);
+
+            history.redo(&mut sequence);
+            assert_eq!(feature_range(&sequence), expected);
+        }
+    }
+
+    #[test]
+    fn deleting_every_base_of_a_feature_drops_it_despite_insertions() {
+        let mut sequence = seq();
+        sequence.features[0].ranges = vec![4..6, 9..9];
+        let original = sequence.clone();
+        let mut history = History::default();
+
+        history.apply(&mut sequence, 3, 7, "");
+
+        assert!(sequence.features.is_empty());
+        history.undo(&mut sequence);
+        assert_eq!(sequence, original);
     }
 }

@@ -362,6 +362,13 @@ impl AlignmentConfig {
     }
 }
 
+/// Límite de celdas de una matriz de programación dinámica (pares y MSA).
+///
+/// Por pares son tres matrices `i32` (12 B por celda, 480 MB en el límite) y
+/// cada merge del MSA añade tres de `Step` (15 B por celda, 600 MB). Por
+/// encima se informa del límite en vez de intentar la reserva.
+pub(crate) const MAX_DP_CELLS: usize = 40_000_000;
+
 /// Traceback state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TraceState {
@@ -426,7 +433,6 @@ fn align_pairwise_impl(
     let mut m_score = vec![vec![i32::MIN; m + 1]; n + 1];
     let mut ix_score = vec![vec![i32::MIN; m + 1]; n + 1];
     let mut iy_score = vec![vec![i32::MIN; m + 1]; n + 1];
-    let mut trace = vec![vec![TraceState::None; m + 1]; n + 1];
 
     let gap_open = -config.gap_open;
     let gap_extend = -config.gap_extend;
@@ -440,27 +446,20 @@ fn align_pairwise_impl(
                 iy_score[i][0] = gap_open + gap_extend * (i as i32 - 1);
                 m_score[i][0] = i32::MIN;
                 ix_score[i][0] = i32::MIN;
-                trace[i][0] = TraceState::GapX;
             }
             // First column: query empty, so every target residue is a gap in query.
             for j in 1..=m {
                 ix_score[0][j] = gap_open + gap_extend * (j as i32 - 1);
                 m_score[0][j] = i32::MIN;
                 iy_score[0][j] = i32::MIN;
-                trace[0][j] = TraceState::GapY;
             }
-            trace[0][0] = TraceState::None;
         }
         AlignmentMode::Local => {
             // Local: M starts at 0; gap borders stay MIN so no gap opens for free.
-            for i in 0..=n {
-                m_score[i][0] = 0;
-                trace[i][0] = TraceState::None;
+            for row in &mut m_score {
+                row[0] = 0;
             }
-            for j in 0..=m {
-                m_score[0][j] = 0;
-                trace[0][j] = TraceState::None;
-            }
+            m_score[0].fill(0);
         }
     }
 
@@ -522,19 +521,6 @@ fn align_pairwise_impl(
                 iy_score[i][j] = from_m_y;
             } else {
                 iy_score[i][j] = from_iy;
-            }
-
-            // Determine traceback state for the best score at [i][j]
-            // We pick the best of M, Ix, Iy
-            let best = m_score[i][j].max(ix_score[i][j]).max(iy_score[i][j]);
-            if best == i32::MIN {
-                trace[i][j] = TraceState::None;
-            } else if best == m_score[i][j] {
-                trace[i][j] = TraceState::Match;
-            } else if best == ix_score[i][j] {
-                trace[i][j] = TraceState::GapY;
-            } else {
-                trace[i][j] = TraceState::GapX;
             }
         }
     }

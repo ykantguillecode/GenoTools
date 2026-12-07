@@ -16,7 +16,8 @@ use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
+use crate::formats::genbank::location_string;
+use crate::model::{Feature, SeqKind, Sequence, Topology};
 
 pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
     let extension = path
@@ -139,7 +140,7 @@ pub fn to_genbank(sequence: &Sequence) -> String {
     for feature in sequence
         .features
         .iter()
-        .filter(|feature| feature.ranges.iter().any(|range| range.end > range.start))
+        .filter(|feature| !feature.ranges.is_empty())
     {
         output.push_str(&feature_annotation(feature));
     }
@@ -165,40 +166,13 @@ pub fn to_genbank(sequence: &Sequence) -> String {
     output
 }
 
-fn location(feature: &Feature) -> String {
-    let mut parts: Vec<String> = feature
-        .ranges
-        .iter()
-        .filter(|range| range.end > range.start)
-        .map(|range| {
-            if range.end - range.start == 1 {
-                format!("{}", range.start + 1,)
-            } else {
-                format!("{}..{}", range.start + 1, range.end,)
-            }
-        })
-        .collect();
-
-    let inner = if parts.len() == 1 {
-        parts.remove(0)
-    } else {
-        format!("join({})", parts.join(","),)
-    };
-
-    if feature.strand == Strand::Reverse {
-        format!("complement({inner})",)
-    } else {
-        inner
-    }
-}
-
 /// Formatea una feature como bloque GenBank, sin la cabecera del registro.
 pub fn feature_annotation(feature: &Feature) -> String {
     let mut output = String::new();
 
     chunked(
         &format!("     {:<15} ", feature.kind),
-        &location(feature),
+        &location_string(&feature.ranges, feature.strand),
         &mut output,
     );
 
@@ -341,6 +315,7 @@ mod tests {
     use super::*;
 
     use crate::formats;
+    use crate::model::Strand;
 
     fn sample() -> Sequence {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
@@ -401,6 +376,36 @@ mod tests {
         assert_eq!(feature.strand, Strand::Reverse,);
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn genbank_insertion_round_trip() {
+        let mut sequence = sample();
+
+        sequence.features = [
+            (Strand::Forward, crate::model::single_range(5..5)),
+            (Strand::Reverse, crate::model::single_range(5..5)),
+            (Strand::Reverse, vec![0..3, 5..5]),
+        ]
+        .map(|(strand, ranges)| Feature {
+            name: "ins".into(),
+            kind: "variation".into(),
+            strand,
+            ranges,
+            qualifiers: Vec::new(),
+        })
+        .into();
+
+        let back = formats::genbank::parse(&to_genbank(&sequence)).unwrap();
+
+        let locations = |features: &[Feature]| {
+            features
+                .iter()
+                .map(|feature| (feature.strand, feature.ranges.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(locations(&back[0].features), locations(&sequence.features));
     }
 
     #[test]

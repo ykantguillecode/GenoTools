@@ -20,7 +20,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::iupac::revcomp;
-use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
+use crate::model::{Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
 
 /// Solapamiento mínimo que se busca por defecto.
 pub const DEFAULT_MIN_OVERLAP: usize = 15;
@@ -550,7 +550,7 @@ fn mapped_features(sequence: &Sequence, orientation: Orientation, offset: usize)
             let mut ranges = Vec::with_capacity(feature.ranges.len());
 
             for range in &feature.ranges {
-                if range.start >= range.end || range.end > length {
+                if range.start > range.end || range.end > length {
                     continue;
                 }
 
@@ -562,7 +562,7 @@ fn mapped_features(sequence: &Sequence, orientation: Orientation, offset: usize)
                 ranges.push((offset + start)..(offset + end));
             }
 
-            if ranges.is_empty() {
+            if !keeps_feature(&feature.ranges, &ranges) {
                 return None;
             }
 
@@ -1141,5 +1141,27 @@ mod tests {
             ),
             Err(AssemblyError::NonAsciiFragment { index: 0 }),
         );
+    }
+
+    #[test]
+    fn assembly_keeps_insertion_features() {
+        let mut sequence = dna("s", "AAAACCCCGG");
+        sequence
+            .features
+            .push(feature("ins", 3, 3, Strand::Forward));
+
+        let mapped = mapped_features(&sequence, Orientation::Reverse, 5);
+
+        assert_eq!(mapped[0].ranges, crate::model::single_range(12..12));
+    }
+
+    #[test]
+    fn assembly_drops_features_left_with_only_insertions() {
+        let mut sequence = dna("s", "AAAACCCCGG");
+        let mut lost = feature("lost", 3, 3, Strand::Forward);
+        lost.ranges.push(8..20);
+        sequence.features.push(lost);
+
+        assert!(mapped_features(&sequence, Orientation::Forward, 0).is_empty());
     }
 }
