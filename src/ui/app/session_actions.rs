@@ -104,41 +104,12 @@ impl GenoTools {
     }
 
     pub(super) fn autosave_if_needed(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-
-        // Check if autosave background job completed
-        if let Some(job) = self.background_job.take() {
-            match job.try_recv() {
-                Some(JobResult::Autosave { success, error }) => {
-                    if success {
-                        self.last_autosave = Some(now);
-                        self.autosave_retry_at = None;
-                        self.autosave_backoff = AUTOSAVE_BACKOFF_INITIAL;
-                    } else if let Some(error) = error {
-                        self.notice = Some(format!(
-                            "No se pudo autoguardar: {error}. Se reintentará en {} s.",
-                            self.autosave_backoff.as_secs(),
-                        ));
-                        self.autosave_retry_at = Some(now + self.autosave_backoff);
-                        self.autosave_backoff =
-                            (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
-                    }
-                }
-                Some(JobResult::Cancelled) => {
-                    // Worker was cancelled - treat as retry needed
-                    self.autosave_retry_at = Some(now + self.autosave_backoff);
-                    self.autosave_backoff = (self.autosave_backoff * 2).min(AUTOSAVE_BACKOFF_MAX);
-                }
-                Some(other) => {
-                    // Put back any unexpected result
-                    self.background_job = Some(job);
-                    self.handle_job_result(other);
-                }
-                None => {
-                    self.background_job = Some(job);
-                }
-            }
+        // Al cerrar tras descartar, no recrear la copia recién borrada.
+        if self.allow_close {
+            return;
         }
+
+        let now = Instant::now();
 
         if !self.has_unsaved() {
             self.last_autosave = None;
@@ -264,28 +235,7 @@ impl GenoTools {
 
         match choice {
             Some(Choice::Recover) => {
-                match session::load_session(&path) {
-                    Ok(LoadedSession {
-                        documents,
-                        active_document,
-                        ..
-                    }) => {
-                        self.tabs.retain(|tab| matches!(tab, Tab::Home));
-
-                        for document in documents {
-                            self.tabs.push(Tab::sequence(document));
-                        }
-
-                        self.active = active_document.map(|index| index + 1).unwrap_or(1);
-
-                        self.notice = Some("Copia de recuperación restaurada.".to_owned());
-                    }
-
-                    Err(error) => {
-                        self.error = Some(error.to_string());
-                    }
-                }
-
+                self.restore_recovery(&path);
                 self.recovery_available = None;
             }
 
@@ -296,6 +246,7 @@ impl GenoTools {
             }
 
             Some(Choice::Cancel) => {
+                self.recovery_deferred = true;
                 self.recovery_available = None;
             }
 
@@ -306,6 +257,50 @@ impl GenoTools {
             }
 
             None => {}
+        }
+    }
+
+    pub(super) fn restore_recovery(&mut self, path: &Path) {
+        match session::load_session(path) {
+            Ok(LoadedSession {
+                documents,
+                active_document,
+                ..
+            }) => {
+                self.tabs.retain(|tab| matches!(tab, Tab::Home));
+
+                for mut document in documents {
+                    // La copia no es un guardado: el usuario debe decidir.
+                    document.storage.saved_content = None;
+                    self.tabs.push(Tab::sequence(document));
+                }
+
+                self.active = active_document.map(|index| index + 1).unwrap_or(1);
+
+                self.notice = Some("Copia de recuperación restaurada.".to_owned());
+            }
+
+            Err(error) => {
+                self.recovery_deferred = true;
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Borra la copia de recuperación cuando ya no queda nada que recuperar.
+    pub(super) fn remove_stale_recovery(&self) {
+        if !self.has_unsaved() {
+            self.remove_recovery_copy();
+        }
+    }
+
+    /// Borra la copia salvo que el usuario aún no haya decidido sobre ella.
+    pub(super) fn remove_recovery_copy(&self) {
+        if self.recovery_deferred || self.recovery_available.is_some() {
+            return;
+        }
+        if let Some(path) = self.autosave_path() {
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -369,6 +364,10 @@ impl GenoTools {
             return;
         };
 
+        if matches!(choice, Choice::SaveSession) {
+            self.convert_dirty_editors();
+        }
+
         match choice {
             Choice::SaveSession => match self.save_session_active(false) {
                 Ok(()) => {
@@ -411,18 +410,17 @@ impl GenoTools {
     }
 
     pub(super) fn active_session_index(&self) -> Option<usize> {
-        let mut index = None;
-
-        for (position, tab) in self.tabs.iter().enumerate() {
-            if matches!(tab, Tab::Sequence(_)) && position == self.active {
-                index = Some(self.session_documents().len() - 1);
-            }
-        }
-
-        index
+        let is_document = |tab: &&Tab| matches!(tab, Tab::Sequence(_));
+        self.tabs.get(self.active).filter(is_document)?;
+        Some(self.tabs[..self.active].iter().filter(is_document).count())
     }
 
     pub(super) fn session_dialog(&self, document: Option<&Document>) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(path) = TEST_DIALOG.with(|dialog| dialog.borrow().clone()) {
+            return Some(path);
+        }
+
         let mut dialog = rfd::FileDialog::new()
             .set_title("Guardar sesión")
             .add_filter("GenoTools session", &["grsx"]);
@@ -531,6 +529,8 @@ impl GenoTools {
             document.mark_saved();
         }
 
+        self.remove_stale_recovery();
+
         Ok(())
     }
 
@@ -558,6 +558,8 @@ impl GenoTools {
     }
 
     pub(super) fn save_all(&mut self) {
+        self.convert_dirty_editors();
+
         let dirty_indices: Vec<usize> = self
             .tabs
             .iter()
@@ -635,11 +637,12 @@ impl GenoTools {
                 })
                 .collect();
 
-            let all_indices = if session_indices.is_empty() {
-                dirty_indices.clone()
-            } else {
-                session_indices
-            };
+            // Un documento nuevo puede elegir una ruta que ya usan otras
+            // pestañas: deben escribirse todas.
+            let mut all_indices = session_indices;
+            all_indices.extend(&dirty_indices);
+            all_indices.sort_unstable();
+            all_indices.dedup();
 
             let documents: Vec<&Document> = all_indices
                 .iter()
@@ -673,6 +676,8 @@ impl GenoTools {
                 }
             }
         }
+
+        self.remove_stale_recovery();
 
         self.error = None;
         if failures.is_empty() {
@@ -712,4 +717,11 @@ impl GenoTools {
             }
         }
     }
+}
+
+// Respuesta fija del diálogo de guardado, para probar sin ventana nativa.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_DIALOG: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }

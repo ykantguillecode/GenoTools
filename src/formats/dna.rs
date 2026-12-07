@@ -67,6 +67,10 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
                     .map_err(|_| format_error("la secuencia no es UTF-8 válida"))?
                     .to_owned();
 
+                if !residues.is_ascii() {
+                    return Err(format_error("la secuencia contiene caracteres no ASCII"));
+                }
+
                 if residues.is_empty() {
                     return Err(format_error("la secuencia está vacía"));
                 }
@@ -426,7 +430,7 @@ fn reverse_complement(sequence: &str) -> String {
 
 fn parse_color(value: &str) -> Option<[u8; 3]> {
     let value = value.strip_prefix('#')?;
-    if value.len() != 6 {
+    if value.len() != 6 || !value.is_ascii() {
         return None;
     }
 
@@ -636,5 +640,23 @@ mod tests {
     #[test]
     fn reverse_complement_handles_ambiguity_codes() {
         assert_eq!(reverse_complement("ACGTRY"), "RYACGT");
+    }
+
+    #[test]
+    fn rejects_non_ascii_residues() {
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, "\x00ACéGT".as_bytes()));
+        assert!(parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn non_ascii_primer_color_does_not_panic() {
+        let primers =
+            "<Primers><Primer name=\"P1\" sequence=\"ACGT\" color=\"#aé123\"></Primer></Primers>";
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, b"\x00ACGT"));
+        bytes.extend(packet(0x05, primers.as_bytes()));
+        let parsed = parse(&bytes).expect("a bad colour is not fatal");
+        assert!(parsed.sequence.warnings.iter().any(|w| w.contains("color")));
     }
 }

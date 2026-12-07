@@ -24,7 +24,11 @@ pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> 
 }
 
 pub(super) fn config_path(name: &str) -> Option<PathBuf> {
+    #[cfg(not(test))]
     let directory = dirs::config_dir()?.join("genotools");
+    // Los tests nunca leen ni escriben la configuración real del usuario.
+    #[cfg(test)]
+    let directory = std::env::temp_dir().join(format!("genotools-test-{}", std::process::id()));
 
     std::fs::create_dir_all(&directory).ok()?;
 
@@ -83,11 +87,7 @@ pub(super) fn save_list(name: &str, list: &[PathBuf]) {
 }
 
 pub(super) fn recovery_path() -> Option<PathBuf> {
-    let directory = dirs::config_dir()?.join("genotools");
-
-    std::fs::create_dir_all(&directory).ok()?;
-
-    Some(directory.join("recovery.grsx"))
+    config_path("recovery.grsx")
 }
 
 pub(super) fn discard_recovery() {

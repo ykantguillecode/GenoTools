@@ -8,13 +8,7 @@ use crate::ui::window_frame::WindowFrame;
 
 impl GenoTools {
     pub(super) fn request_close(&mut self, index: usize) {
-        let dirty = matches!(
-            self.tabs.get(index),
-            Some(Tab::Sequence(document))
-                if document.is_dirty()
-        );
-
-        if dirty {
+        if self.tabs.get(index).is_some_and(Tab::is_dirty) {
             self.pending_close = Some(index);
         } else {
             self.close_tab(index);
@@ -28,6 +22,7 @@ impl GenoTools {
 
         let name = match self.tabs.get(index) {
             Some(Tab::Sequence(document)) => document.data.sequence.name.clone(),
+            Some(Tab::SequenceEditor(state)) => state.document.data.sequence.name.clone(),
 
             _ => {
                 self.pending_close = None;
@@ -84,6 +79,7 @@ impl GenoTools {
 
         match choice {
             Some(Choice::Export) => {
+                self.editor_to_document(index);
                 self.active = index;
 
                 self.export_active(false);
@@ -103,6 +99,7 @@ impl GenoTools {
             }
 
             Some(Choice::SaveSession) => {
+                self.editor_to_document(index);
                 self.active = index;
 
                 match self.try_save_native(false) {
@@ -139,13 +136,8 @@ impl GenoTools {
         let names: Vec<String> = self
             .tabs
             .iter()
-            .filter_map(|tab| match tab {
-                Tab::Sequence(document) if document.is_dirty() => {
-                    Some(document.data.sequence.name.clone())
-                }
-
-                _ => None,
-            })
+            .filter_map(Tab::unsaved_document)
+            .map(|document| document.data.sequence.name.clone())
             .collect();
 
         if names.is_empty() {
@@ -644,6 +636,10 @@ impl GenoTools {
             },
             JobResult::Autosave { success, error } => {
                 if success {
+                    // El archivo ya es de esta ejecución.
+                    self.recovery_deferred = false;
+                    // Un guardado posterior al inicio del autoguardado deja la copia obsoleta.
+                    self.remove_stale_recovery();
                     self.last_autosave = Some(Instant::now());
                     self.autosave_retry_at = None;
                     self.autosave_backoff = AUTOSAVE_BACKOFF_INITIAL;

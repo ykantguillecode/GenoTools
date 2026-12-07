@@ -230,6 +230,19 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                                         .wrap(),
                                     );
                                 }
+                                crate::analysis::sequencing::SequencingWarning::PairFailed { forward, reverse, reason } => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "⚠ Sin consenso para la pareja {} / {}: {reason}",
+                                                forward.display(),
+                                                reverse.display()
+                                            ))
+                                            .color(p.warning),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
                             }
                         }
                     });

@@ -452,17 +452,13 @@ fn align_pairwise_impl(
             trace[0][0] = TraceState::None;
         }
         AlignmentMode::Local => {
-            // Local: initialize with 0
+            // Local: M starts at 0; gap borders stay MIN so no gap opens for free.
             for i in 0..=n {
                 m_score[i][0] = 0;
-                ix_score[i][0] = 0;
-                iy_score[i][0] = 0;
                 trace[i][0] = TraceState::None;
             }
             for j in 0..=m {
                 m_score[0][j] = 0;
-                ix_score[0][j] = 0;
-                iy_score[0][j] = 0;
                 trace[0][j] = TraceState::None;
             }
         }
@@ -482,11 +478,14 @@ fn align_pairwise_impl(
             let best_prev = m_score[i - 1][j - 1]
                 .max(ix_score[i - 1][j - 1])
                 .max(iy_score[i - 1][j - 1]);
-            let m_val = if best_prev == i32::MIN {
+            let mut m_val = if best_prev == i32::MIN {
                 i32::MIN
             } else {
                 best_prev + sub_score
             };
+            if config.mode == AlignmentMode::Local {
+                m_val = m_val.max(0);
+            }
             m_score[i][j] = m_val;
 
             // Ix[i][j] = max(M[i][j-1] + gap_open, Ix[i][j-1] + gap_extend)
@@ -1278,5 +1277,14 @@ mod tests {
         let a = align_pairwise("AAAA", "AA", &config);
         // With high gap_open, might prefer mismatches over gaps
         assert!(a.gaps() <= 2);
+    }
+
+    #[test]
+    fn local_alignment_drops_bad_prefix() {
+        let a = align_pairwise("TTACGT", "GGGACGT", &AlignmentConfig::dna_local());
+        assert_eq!(a.query_aligned, "ACGT");
+        assert_eq!(a.target_aligned, "ACGT");
+        assert_eq!(a.identity, 100.0);
+        assert_eq!((a.query_start, a.target_start), (2, 3));
     }
 }

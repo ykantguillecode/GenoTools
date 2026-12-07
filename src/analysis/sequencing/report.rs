@@ -44,6 +44,12 @@ pub enum SequencingWarning {
     },
     /// File was empty or had no valid records.
     EmptyFile { path: PathBuf },
+    /// A forward/reverse pair produced no consensus.
+    PairFailed {
+        forward: PathBuf,
+        reverse: PathBuf,
+        reason: String,
+    },
 }
 
 /// Aggregated totals across all files.

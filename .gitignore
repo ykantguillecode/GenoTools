@@ -1,12 +1,16 @@
 /target/
 /graphify-out/
 /.freebuff/
-/.github/
 /.idea/
-/tests/
 
-*.fa
-*.ab1
+# datos de prueba locales (solo en la raíz)
+/*.ab1
+/*.fa
+/*.fasta
+/*.fastq
+/*.gb
+/*.dna
+/*.grsx
 
 **/tests/snapshots/**/*.diff.png
 **/tests/snapshots/**/*.new.png

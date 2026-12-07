@@ -370,7 +370,7 @@ fn parse_manual_sequences(text: &str, kind: SeqKind) -> Vec<MsaInput> {
             .filter_map(|line| {
                 let sequence = line
                     .chars()
-                    .filter(|ch| !ch.is_whitespace())
+                    .filter(|ch| ch.is_ascii() && !ch.is_whitespace())
                     .collect::<String>()
                     .to_ascii_uppercase();
                 (!sequence.is_empty()).then(|| MsaInput {
@@ -394,7 +394,7 @@ fn parse_manual_sequences(text: &str, kind: SeqKind) -> Vec<MsaInput> {
     let flush = |inputs: &mut Vec<MsaInput>, name: &mut Option<String>, sequence: &mut String| {
         let cleaned = sequence
             .chars()
-            .filter(|ch| !ch.is_whitespace())
+            .filter(|ch| ch.is_ascii() && !ch.is_whitespace())
             .collect::<String>()
             .to_ascii_uppercase();
 
@@ -454,12 +454,20 @@ fn document_range(
     range_bounds(range, residues.len())
 }
 
+/// Pasted text may carry non-ASCII symbols (e.g. 5′) that the aligner cannot slice.
+fn manual_residues(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
 fn get_query_sequence(
     state: &AlignmentDialogState,
     seq_doc_infos: &[(usize, String, String, SeqKind)],
 ) -> Option<(String, usize)> {
     if state.use_manual_query {
-        return Some((state.query_manual.trim().to_uppercase(), 0));
+        return Some((manual_residues(&state.query_manual), 0));
     }
 
     let idx = state.query_doc?;
@@ -473,7 +481,7 @@ fn get_target_sequence(
     seq_doc_infos: &[(usize, String, String, SeqKind)],
 ) -> Option<(String, usize)> {
     if state.use_manual_target {
-        return Some((state.target_manual.trim().to_uppercase(), 0));
+        return Some((manual_residues(&state.target_manual), 0));
     }
 
     let idx = state.target_doc?;
@@ -1324,5 +1332,40 @@ mod tests {
         state.use_manual_query = true;
 
         assert!(!both_documents_have_types(&state, &docs));
+    }
+
+    #[test]
+    fn manual_sequences_keep_only_ascii_letters() {
+        let mut state = AlignmentDialogState::new();
+        state.use_manual_query = true;
+        state.use_manual_target = true;
+        state.query_manual = "5′-acgt\nac\n".to_owned();
+        state.target_manual = "éAC GT©".to_owned();
+
+        assert_eq!(
+            get_query_sequence(&state, &infos()),
+            Some(("ACGTAC".to_owned(), 0))
+        );
+        assert_eq!(
+            get_target_sequence(&state, &infos()),
+            Some(("ACGT".to_owned(), 0))
+        );
+    }
+
+    #[test]
+    fn manual_msa_sequences_drop_non_ascii_and_keep_gaps_and_stops() {
+        let sequences = |text: &str| {
+            parse_manual_sequences(text, SeqKind::Protein)
+                .into_iter()
+                .map(|input| (input.name, input.sequence))
+                .collect::<Vec<_>>()
+        };
+        let pair = |name: &str, sequence: &str| (name.to_owned(), sequence.to_owned());
+
+        assert_eq!(sequences("©\nac-g*é\n"), [pair("Manual 1", "AC-G*")]);
+        assert_eq!(
+            sequences(">a\nAC©GT\n>b\nA-T*′\n"),
+            [pair("a", "ACGT"), pair("b", "A-T*")]
+        );
     }
 }
