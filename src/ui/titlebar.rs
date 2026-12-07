@@ -4,11 +4,13 @@ use eframe::egui::{
 };
 
 use crate::home::HomeAction;
+use crate::icons;
 use crate::seqview::DocTab;
 use crate::ui::commands::{self, Command, MenuEntry};
-use crate::ui::layout::ellipsis_galley;
+use crate::ui::layout::{SMALL_BUTTON, TITLEBAR_H, ellipsis_galley, svg_button};
+use crate::ui::theme::spacing;
 
-const HEIGHT: f32 = 32.0;
+const HEIGHT: f32 = TITLEBAR_H;
 const MENU_LEFT: f32 = 84.0;
 
 /// macOS traffic light colors from theme
@@ -20,20 +22,47 @@ fn traffic_colors(p: &crate::ui::theme::Palette) -> [Color32; 3] {
 pub(crate) enum Menu {
     File,
     Edit,
-    Document,
     View,
-    Analysis,
+    Features,
+    Actions,
+    Tools,
     Window,
     Help,
+}
+
+pub(crate) const MENUS: [Menu; 8] = [
+    Menu::File,
+    Menu::Edit,
+    Menu::View,
+    Menu::Features,
+    Menu::Actions,
+    Menu::Tools,
+    Menu::Window,
+    Menu::Help,
+];
+
+/// Ancho aproximado (por exceso) de unos botones de menú en línea.
+fn menus_width(ui: &egui::Ui, titles: &[&str]) -> f32 {
+    titles
+        .iter()
+        .map(|title| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let galley = ui
+                .painter()
+                .layout_no_wrap((*title).to_owned(), font, Color32::WHITE);
+            galley.size().x + spacing::SP_MD
+        })
+        .sum()
 }
 
 pub(crate) fn menu_title(menu: Menu) -> &'static str {
     match menu {
         Menu::File => tr!("File", "Archivo"),
         Menu::Edit => tr!("Edit", "Editar"),
-        Menu::Document => tr!("Document", "Documento"),
         Menu::View => tr!("View", "Ver"),
-        Menu::Analysis => tr!("Analysis", "Análisis"),
+        Menu::Features => tr!("Features", "Features"),
+        Menu::Actions => tr!("Actions", "Acciones"),
+        Menu::Tools => tr!("Tools", "Herramientas"),
         Menu::Window => tr!("Window", "Ventana"),
         Menu::Help => tr!("Help", "Ayuda"),
     }
@@ -78,7 +107,7 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
     let p = palette(ui);
     let mut close = false;
     egui::Panel::top("title_bar")
-        .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
+        .frame(egui::Frame::side_top_panel(ui.style()).fill(p.bg))
         .show(ui, |ui| {
             let (rect, bar) =
                 ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
@@ -95,17 +124,25 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 )
             });
 
-            let compact = rect.width() < 560.0;
+            let full = menus_width(ui, &MENUS.map(menu_title));
+            let compact = rect.width() < MENU_LEFT + full + spacing::SP_SM;
+            let used = if compact {
+                menus_width(ui, &[compact_menu_label()])
+            } else {
+                full
+            };
 
-            if !compact && rect.width() >= 820.0 {
-                let max_width = (rect.width() * 0.28).clamp(140.0, 280.0);
-                let title_galley =
-                    ellipsis_galley(ui, title, FontId::proportional(13.0), p.fg_muted, max_width);
+            // El título ocupa lo que dejen libre los menús.
+            let left = rect.left() + MENU_LEFT + used + spacing::SP_LG;
+            let room = (rect.right() - spacing::SP_MD - left).min(280.0);
+            if room >= 80.0 {
+                let galley =
+                    ellipsis_galley(ui, title, FontId::proportional(13.0), p.fg_muted, room);
                 let pos = egui::pos2(
-                    rect.right() - 14.0 - title_galley.size().x,
-                    rect.center().y - title_galley.size().y / 2.0,
+                    rect.right() - spacing::SP_MD - galley.size().x,
+                    rect.center().y - galley.size().y / 2.0,
                 );
-                ui.painter().galley(pos, title_galley, p.fg_muted);
+                ui.painter().galley(pos, galley, p.fg_muted);
             }
 
             let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -117,11 +154,11 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
-            close = traffic_lights(ui, rect, maximized, true);
+            close = traffic_lights(ui, rect, maximized);
 
             let menu_rect = Rect::from_min_max(
                 rect.left_top() + vec2(MENU_LEFT, 0.0),
-                rect.right_bottom() - vec2(if compact { 8.0 } else { 110.0 }, 0.0),
+                rect.right_bottom() - vec2(spacing::SP_SM, 0.0),
             );
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -129,7 +166,7 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                     .layout(Layout::left_to_right(Align::Center)),
                 |ui| {
                     if compact {
-                        // En ventanas estrechas los siete menús no caben:
+                        // En ventanas estrechas los ocho menús no caben:
                         // un único botón los agrupa como submenús.
                         ui.menu_button(compact_menu_label(), |ui| {
                             if menus(ui, st, action) {
@@ -183,16 +220,20 @@ fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) -> bool
         quit |= menu_entries(ui, commands::EDIT_MENU, st, action);
     });
 
-    ui.menu_button(menu_title(Menu::Document), |ui| {
-        quit |= menu_entries(ui, commands::DOCUMENT_MENU, st, action);
-    });
-
     ui.menu_button(menu_title(Menu::View), |ui| {
         quit |= menu_entries(ui, commands::VIEW_MENU, st, action);
     });
 
-    ui.menu_button(menu_title(Menu::Analysis), |ui| {
-        quit |= menu_entries(ui, commands::ANALYSIS_MENU, st, action);
+    ui.menu_button(menu_title(Menu::Features), |ui| {
+        quit |= menu_entries(ui, commands::FEATURES_MENU, st, action);
+    });
+
+    ui.menu_button(menu_title(Menu::Actions), |ui| {
+        quit |= menu_entries(ui, commands::ACTIONS_MENU, st, action);
+    });
+
+    ui.menu_button(menu_title(Menu::Tools), |ui| {
+        quit |= menu_entries(ui, commands::TOOLS_MENU, st, action);
     });
 
     ui.menu_button(menu_title(Menu::Window), |ui| {
@@ -247,13 +288,13 @@ fn menu_entries(
     quit
 }
 
-fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool, show_maximize: bool) -> bool {
+fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let p = palette(ui);
     let mut close = false;
     let radius = 6.0;
     let gap = 20.0;
     let start = bar.left_center() + vec2(18.0, 0.0);
-    let count = if show_maximize { 3 } else { 2 };
+    let count = 3;
 
     let group = Rect::from_min_max(
         start - vec2(radius + 4.0, HEIGHT / 2.0),
@@ -312,31 +353,32 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool, show_maximize: 
     close
 }
 
-/// Barra de título para diálogos embebidos en la ventana principal.
+/// Barra de título para diálogos embebidos: título a la izquierda y cerrar.
 ///
-/// No dibuja maximizar/restaurar: esos diálogos no son ventanas del sistema.
 /// Devuelve true cuando se pulsa el botón de cerrar.
 pub fn dialog_header(ui: &mut egui::Ui, title: &str) -> bool {
     let p = palette(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    let close = traffic_lights(ui, rect, false, false);
 
-    let title_rect = Rect::from_min_max(
-        rect.left_top() + vec2(MENU_LEFT, 0.0),
-        rect.right_bottom() - vec2(MENU_LEFT, 0.0),
+    let button = Rect::from_center_size(
+        egui::pos2(
+            rect.right() - spacing::SP_SM - SMALL_BUTTON / 2.0,
+            rect.center().y,
+        ),
+        vec2(SMALL_BUTTON, SMALL_BUTTON),
     );
+    let left = rect.left() + spacing::SP_MD;
+    let room = button.left() - spacing::SP_SM - left;
+    let galley = ellipsis_galley(ui, title, FontId::proportional(13.0), p.fg, room);
+    let pos = egui::pos2(left, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, p.fg);
 
-    if title_rect.width() > 0.0 {
-        ui.painter().with_clip_rect(title_rect).text(
-            title_rect.center(),
-            Align2::CENTER_CENTER,
-            title,
-            FontId::proportional(13.0),
-            p.fg_muted,
-        );
-    }
-
-    close
+    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
+        svg_button(ui, icons::close(), close_label(), SMALL_BUTTON, true, false)
+            .on_hover_text(close_label())
+            .clicked()
+    })
+    .inner
 }
 
 #[cfg(test)]

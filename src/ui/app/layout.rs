@@ -381,6 +381,7 @@ impl eframe::App for GenoTools {
         let (close_clicked, shortcut_action) = {
             let menu_state = self.menu_state();
             let close_clicked = titlebar::show(ui, &window_title, &menu_state, &mut action);
+            toolbar::show(ui, &menu_state, &mut action);
             let typing = ui.ctx().egui_wants_keyboard_input();
             let shortcut_action = commands::shortcut_action(ui.ctx(), &menu_state, typing);
 
@@ -413,9 +414,6 @@ impl eframe::App for GenoTools {
         }
 
         // Root panels, creados antes del contenido central.
-        tabs::show(ui, self, &mut action);
-        home::toolbar(ui, &mut action);
-
         let requested_open = self.project_panel_open;
         let mut panel_open = requested_open;
 
@@ -434,155 +432,163 @@ impl eframe::App for GenoTools {
             self.project_panel_manual_override = true;
         }
 
-        if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
-            status_bar::show(
-                ui,
-                &document.data.sequence,
-                &document.view,
-                &document.data.reaction,
-            );
-        }
+        tabs::show(ui, self, &mut action);
 
         let mut new_document: Option<Document> = None;
         let mut open_sequence: Option<sequencing_results_page::OpenSequenceRequest> = None;
 
         // Central panel: Document content only
-        egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
-            .show(ui, |ui| {
-                if let Some(error) = &self.error {
-                    ui.horizontal(|ui| {
-                        let p = palette(ui);
-                        ui.colored_label(p.danger, error);
+        // Las zonas del documento llegan hasta los bordes.
+        let is_document = matches!(self.tabs.get(self.active), Some(Tab::Sequence(_)));
+        let mut frame = egui::Frame::central_panel(ui.style()).fill(egui::Color32::TRANSPARENT);
+        if is_document {
+            frame.inner_margin = egui::Margin::ZERO;
+            ui.spacing_mut().item_spacing.y = 0.0;
+        }
 
-                        if crate::ui::layout::icon_button(
-                            ui,
-                            "×",
-                            tr!("Dismiss error", "Descartar error"),
-                        )
-                        .clicked()
-                        {
-                            dismiss_error = true;
-                        }
-                    });
-                }
-
-                if let Some(notice) = &self.notice {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak(notice);
-
-                        if crate::ui::layout::icon_button(
-                            ui,
-                            "×",
-                            tr!("Dismiss notice", "Descartar aviso"),
-                        )
-                        .clicked()
-                        {
-                            dismiss_notice = true;
-                        }
-                    });
-                }
-
-                let index = self.active;
-
-                // Check tab type first without holding borrows
-                let is_home = matches!(self.tabs.get(index), Some(Tab::Home));
-                let is_newseq = matches!(self.tabs.get(index), Some(Tab::NewSequence));
-                let is_sequence = matches!(self.tabs.get(index), Some(Tab::Sequence(_)));
-
-                // Check for alignment results tab
-                let is_alignment_results =
-                    matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
-                let is_msa_results = matches!(self.tabs.get(index), Some(Tab::MsaResults(_)));
-                let is_sequence_editor =
-                    matches!(self.tabs.get(index), Some(Tab::SequenceEditor(_)));
-
-                if is_home {
-                    home::content(ui, self, &mut action);
-                } else if is_newseq {
-                    newseq::show(ui, &mut action);
-                } else if is_sequence {
-                    // Now mutably borrow the specific document
-                    let mut feature_request = None;
-                    if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
-                        new_document = seqview::show(ui, document);
-                        feature_request = document.view.feature_ui.take_request();
-                    }
-                    if let Some(request) = feature_request {
-                        self.handle_feature_request(request);
-                    }
-
-                    if new_document.is_none() {
-                        self.start_pending_common_scan(index);
-                        self.start_pending_feature_alignments(index);
-                    }
-                } else if is_alignment_results {
-                    let mut close_tab = false;
-                    let mut save_feature_alignment: Option<crate::analysis::alignment::Alignment> =
-                        None;
-
-                    if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
-                        alignment_results_page::show(
-                            ui,
-                            state,
-                            &mut |alignment, _| {
-                                save_feature_alignment = Some(alignment.clone());
-                            },
-                            &mut || {
-                                close_tab = true;
-                            },
-                        );
-                    }
-
-                    // Handle save as feature after the UI call to avoid borrow conflicts
-                    if let Some(alignment) = save_feature_alignment {
-                        self.save_alignment_feature(index, &alignment);
-                    }
-
-                    if close_tab {
-                        self.close_tab(index);
-                    }
-                } else if is_msa_results {
-                    let mut close_tab = false;
-                    if let Some(Tab::MsaResults(state)) = self.tabs.get_mut(index) {
-                        msa_results_page::show(ui, state, &mut || {
-                            close_tab = true;
-                        });
-                    }
-
-                    if close_tab {
-                        self.close_tab(index);
-                    }
-                } else if is_sequence_editor {
-                    let mut open_as_document = false;
-                    if let Some(Tab::SequenceEditor(state)) = self.tabs.get_mut(index) {
-                        open_as_document = crate::ui::layout::action_button(
-                            ui,
-                            tr!("Open as document", "Abrir como documento"),
-                            crate::ui::layout::ActionKind::Secondary,
-                            true,
-                        )
-                        .clicked();
-                        crate::ui::sequence_editor::show(ui, state);
-                    }
-                    if open_as_document {
-                        self.editor_to_document(index);
-                    }
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            if self.error.is_some() || self.notice.is_some() {
+                // El documento no tiene margen; los avisos sí.
+                let pad = if is_document {
+                    crate::ui::theme::spacing::SP_SM as i8
                 } else {
-                    // Sequencing results tab
-                    let mut close_tab = false;
-                    if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
-                        sequencing_results_page::show(ui, state, &mut || {
-                            close_tab = true;
+                    0
+                };
+                egui::Frame::new().inner_margin(pad).show(ui, |ui| {
+                    if let Some(error) = &self.error {
+                        ui.horizontal(|ui| {
+                            let p = palette(ui);
+                            ui.colored_label(p.danger, error);
+
+                            if crate::ui::layout::icon_button(
+                                ui,
+                                "×",
+                                tr!("Dismiss error", "Descartar error"),
+                            )
+                            .clicked()
+                            {
+                                dismiss_error = true;
+                            }
                         });
-                        open_sequence = state.take_open_request();
                     }
 
-                    if close_tab {
-                        self.close_tab(index);
+                    if let Some(notice) = &self.notice {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(notice);
+
+                            if crate::ui::layout::icon_button(
+                                ui,
+                                "×",
+                                tr!("Dismiss notice", "Descartar aviso"),
+                            )
+                            .clicked()
+                            {
+                                dismiss_notice = true;
+                            }
+                        });
                     }
+                });
+            }
+
+            let index = self.active;
+
+            // Check tab type first without holding borrows
+            let is_home = matches!(self.tabs.get(index), Some(Tab::Home));
+            let is_newseq = matches!(self.tabs.get(index), Some(Tab::NewSequence));
+            let is_sequence = matches!(self.tabs.get(index), Some(Tab::Sequence(_)));
+
+            // Check for alignment results tab
+            let is_alignment_results =
+                matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
+            let is_msa_results = matches!(self.tabs.get(index), Some(Tab::MsaResults(_)));
+            let is_sequence_editor = matches!(self.tabs.get(index), Some(Tab::SequenceEditor(_)));
+
+            if is_home {
+                home::content(ui, self, &mut action);
+            } else if is_newseq {
+                newseq::show(ui, &mut action);
+            } else if is_sequence {
+                // Now mutably borrow the specific document
+                let mut feature_request = None;
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
+                    new_document = seqview::show(ui, document);
+                    feature_request = document.view.feature_ui.take_request();
                 }
-            });
+                if let Some(request) = feature_request {
+                    self.handle_feature_request(request);
+                }
+
+                if new_document.is_none() {
+                    self.start_pending_common_scan(index);
+                    self.start_pending_feature_alignments(index);
+                }
+            } else if is_alignment_results {
+                let mut close_tab = false;
+                let mut save_feature_alignment: Option<crate::analysis::alignment::Alignment> =
+                    None;
+
+                if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
+                    alignment_results_page::show(
+                        ui,
+                        state,
+                        &mut |alignment, _| {
+                            save_feature_alignment = Some(alignment.clone());
+                        },
+                        &mut || {
+                            close_tab = true;
+                        },
+                    );
+                }
+
+                // Handle save as feature after the UI call to avoid borrow conflicts
+                if let Some(alignment) = save_feature_alignment {
+                    self.save_alignment_feature(index, &alignment);
+                }
+
+                if close_tab {
+                    self.close_tab(index);
+                }
+            } else if is_msa_results {
+                let mut close_tab = false;
+                if let Some(Tab::MsaResults(state)) = self.tabs.get_mut(index) {
+                    msa_results_page::show(ui, state, &mut || {
+                        close_tab = true;
+                    });
+                }
+
+                if close_tab {
+                    self.close_tab(index);
+                }
+            } else if is_sequence_editor {
+                let mut open_as_document = false;
+                if let Some(Tab::SequenceEditor(state)) = self.tabs.get_mut(index) {
+                    open_as_document = crate::ui::layout::action_button(
+                        ui,
+                        tr!("Open as document", "Abrir como documento"),
+                        crate::ui::layout::ActionKind::Secondary,
+                        true,
+                    )
+                    .clicked();
+                    crate::ui::sequence_editor::show(ui, state);
+                }
+                if open_as_document {
+                    self.editor_to_document(index);
+                }
+            } else {
+                // Sequencing results tab
+                let mut close_tab = false;
+                if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
+                    sequencing_results_page::show(ui, state, &mut || {
+                        close_tab = true;
+                    });
+                    open_sequence = state.take_open_request();
+                }
+
+                if close_tab {
+                    self.close_tab(index);
+                }
+            }
+        });
 
         if let Some(request) = open_sequence {
             self.open_sequence_in_viewer(request);

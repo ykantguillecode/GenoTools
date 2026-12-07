@@ -4,9 +4,10 @@
 //! de check y acción. Así el menú, el título de la acción y el manejador de
 //! teclado no pueden divergir.
 
-use eframe::egui::{Context, KeyboardShortcut};
+use eframe::egui::{Context, ImageSource, KeyboardShortcut};
 
 use crate::home::HomeAction;
+use crate::icons;
 use crate::seqview::DocTab;
 use crate::ui::shortcuts;
 use crate::ui::titlebar::MenuState;
@@ -43,6 +44,7 @@ pub enum Command {
     // Ver
     ShowMap,
     ShowSequence,
+    ShowFeatures,
     ShowEnzymes,
     ShowPrimers,
     TogglePcrPanel,
@@ -77,7 +79,11 @@ pub const FILE_MENU: &[MenuEntry] = &[
     Cmd(SaveSession),
     Cmd(SaveSessionAs),
     Cmd(SaveAll),
+    Separator,
     Cmd(Export),
+    Cmd(CreateVersionedCopy),
+    Cmd(SaveVersionedCopy),
+    Cmd(GenerateReport),
     Separator,
     Cmd(OpenSettings),
     Separator,
@@ -93,38 +99,51 @@ pub const EDIT_MENU: &[MenuEntry] = &[
     Cmd(SelectAll),
     Separator,
     Cmd(Find),
-];
-
-pub const DOCUMENT_MENU: &[MenuEntry] = &[
+    Separator,
     Cmd(DuplicateDocument),
     Cmd(OpenSelection),
-    Separator,
-    Cmd(CreateVersionedCopy),
-    Cmd(SaveVersionedCopy),
-    Cmd(GenerateReport),
 ];
 
 pub const VIEW_MENU: &[MenuEntry] = &[
     Cmd(ShowMap),
     Cmd(ShowSequence),
+    Cmd(ShowFeatures),
     Cmd(ShowEnzymes),
     Cmd(ShowPrimers),
     Separator,
+    Cmd(ToggleProjectPanel),
     Cmd(TogglePcrPanel),
     Cmd(ToggleGelPanel),
-    Cmd(ToggleCommonFeatures),
-    Cmd(ToggleProjectPanel),
     Separator,
     Cmd(ResetZoom),
 ];
 
-pub const ANALYSIS_MENU: &[MenuEntry] = &[
-    Cmd(OpenAssembly),
-    Cmd(OpenAlignmentDialog),
-    Separator,
+pub const FEATURES_MENU: &[MenuEntry] = &[
     Cmd(ScanCommonFeatures),
     Cmd(OpenFeatureLibrary),
+    Cmd(ToggleCommonFeatures),
+];
+
+pub const ACTIONS_MENU: &[MenuEntry] = &[Cmd(OpenAssembly)];
+
+pub const TOOLS_MENU: &[MenuEntry] = &[Cmd(OpenAlignmentDialog), Cmd(OpenSequencingDialog)];
+
+/// Iconos de la barra superior; Ajustes va aparte, a la derecha.
+pub const TOOLBAR: &[MenuEntry] = &[
+    Cmd(NewSequence),
+    Cmd(OpenFile),
+    Cmd(SaveSession),
     Separator,
+    Cmd(Undo),
+    Cmd(Redo),
+    Separator,
+    Cmd(Find),
+    Separator,
+    Cmd(ShowEnzymes),
+    Cmd(TogglePcrPanel),
+    Cmd(ShowPrimers),
+    Cmd(OpenAlignmentDialog),
+    Cmd(OpenAssembly),
     Cmd(OpenSequencingDialog),
 ];
 
@@ -157,6 +176,7 @@ impl Command {
             GenerateReport => tr!("Generate report…", "Generar informe…"),
             ShowMap => tr!("Map", "Mapa"),
             ShowSequence => tr!("Sequence", "Secuencia"),
+            ShowFeatures => tr!("Features", "Features"),
             ShowEnzymes => tr!("Enzymes", "Enzimas"),
             ShowPrimers => tr!("Primers", "Primers"),
             TogglePcrPanel => tr!("PCR panel", "Panel de PCR"),
@@ -173,6 +193,26 @@ impl Command {
                 "Analizar secuenciación (FASTQ)…"
             ),
         }
+    }
+
+    /// Icono de los comandos que aparecen en la barra superior.
+    pub fn icon(self) -> Option<ImageSource<'static>> {
+        Some(match self {
+            NewSequence => icons::new(),
+            OpenFile => icons::open(),
+            SaveSession => icons::save(),
+            Undo => icons::undo(),
+            Redo => icons::redo(),
+            Find => icons::search(),
+            ShowEnzymes => icons::enzymes(),
+            TogglePcrPanel => icons::pcr(),
+            ShowPrimers => icons::primer(),
+            OpenAlignmentDialog => icons::align(),
+            OpenAssembly => icons::assembly(),
+            OpenSequencingDialog => icons::sequencing(),
+            OpenSettings => icons::settings(),
+            _ => return None,
+        })
     }
 
     pub fn shortcut(self) -> Option<KeyboardShortcut> {
@@ -215,7 +255,9 @@ impl Command {
             Copy => st.has_selection,
             SelectAll | Find => st.has_doc,
             DuplicateDocument | CreateVersionedCopy | GenerateReport | ShowMap | ShowSequence
-            | ShowEnzymes | ShowPrimers | TogglePcrPanel | ToggleGelPanel => st.has_doc,
+            | ShowFeatures | ShowEnzymes | ShowPrimers | TogglePcrPanel | ToggleGelPanel => {
+                st.has_doc
+            }
             OpenSelection => st.has_selection,
             SaveVersionedCopy => st.has_session_path,
             ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.sequence_docs >= 1,
@@ -231,6 +273,7 @@ impl Command {
         match self {
             ShowMap => Some(st.tab == Some(DocTab::Map)),
             ShowSequence => Some(st.tab == Some(DocTab::Sequence)),
+            ShowFeatures => Some(st.tab == Some(DocTab::Features)),
             ShowEnzymes => Some(st.tab == Some(DocTab::Enzymes)),
             ShowPrimers => Some(st.tab == Some(DocTab::Primers)),
             TogglePcrPanel => Some(st.pcr_panel_open),
@@ -266,6 +309,7 @@ impl Command {
             GenerateReport => HomeAction::GenerateReport,
             ShowMap => HomeAction::SetDocTab(DocTab::Map),
             ShowSequence => HomeAction::SetDocTab(DocTab::Sequence),
+            ShowFeatures => HomeAction::SetDocTab(DocTab::Features),
             ShowEnzymes => HomeAction::SetDocTab(DocTab::Enzymes),
             ShowPrimers => HomeAction::SetDocTab(DocTab::Primers),
             TogglePcrPanel => HomeAction::TogglePcrPanel,
@@ -340,9 +384,10 @@ mod tests {
         FILE_MENU
             .iter()
             .chain(EDIT_MENU)
-            .chain(DOCUMENT_MENU)
             .chain(VIEW_MENU)
-            .chain(ANALYSIS_MENU)
+            .chain(FEATURES_MENU)
+            .chain(ACTIONS_MENU)
+            .chain(TOOLS_MENU)
             .copied()
     }
 
@@ -360,6 +405,16 @@ mod tests {
                         command.label()
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_commands_have_icons_and_a_menu_entry() {
+        for entry in TOOLBAR.iter().chain(&[Cmd(OpenSettings)]) {
+            if let MenuEntry::Command(command) = entry {
+                assert!(command.icon().is_some(), "{command:?} sin icono");
+                assert!(all_entries().any(|e| e == *entry), "{command:?} sin menú");
             }
         }
     }

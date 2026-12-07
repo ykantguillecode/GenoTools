@@ -19,7 +19,7 @@ use crate::ui::doc_tabs::DocTab;
 use crate::ui::primer_designer::{DesignerResult, PrimerDesigner};
 use crate::ui::primer_editor::{EditorResult, PrimerEditor};
 use crate::ui::sequence_viewer::{PrimerMark, primer_occupied_ranges, primer_tooltip};
-use crate::ui::seqview::{SeqViewState, TOP_PAD};
+use crate::ui::seqview::SeqViewState;
 
 const THREE_PRIME_WINDOW: usize = 5;
 const TOOLTIP_SITE_LIMIT: usize = 30;
@@ -426,8 +426,6 @@ pub(crate) fn show(
     view: &mut SeqViewState,
     derived: &mut PrimerDerived,
 ) {
-    ui.add_space(TOP_PAD);
-
     if data.sequence.kind != SeqKind::Dna {
         ui.weak(tr!(
             "Primer tools are currently available for DNA only.",

@@ -8,7 +8,7 @@ use crate::analysis::gel::{
 };
 use crate::analysis::restriction::{ENZYMES, Enzyme, Site, revcomp};
 use crate::model::{SeqKind, Sequence, Topology};
-use crate::ui::seqview::{DocTab, DocumentDerived, SeqViewState, TOP_PAD};
+use crate::ui::seqview::{DocTab, DocumentDerived, SeqViewState};
 use crate::ui::theme::spacing;
 
 // El gel imita una foto: sus colores no dependen del tema.
@@ -65,8 +65,6 @@ pub(crate) fn enzymes_page(
     view: &mut SeqViewState,
     derived: &DocumentDerived,
 ) {
-    ui.add_space(TOP_PAD);
-
     if !analysis_available(sequence, derived) {
         ui.weak(tr!(
             "There is no restriction analysis for this sequence.",
@@ -228,8 +226,6 @@ pub(crate) fn digest_page(
     view: &mut SeqViewState,
     derived: &mut DocumentDerived,
 ) {
-    ui.add_space(TOP_PAD);
-
     derived.pcr_state.retain_for_template(sequence);
 
     let has_pcr_lanes = !derived.pcr_state.lanes().is_empty();

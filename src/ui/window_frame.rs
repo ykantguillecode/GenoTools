@@ -77,8 +77,8 @@ impl WindowFrame {
 
     /// Muestra un diálogo modal con la barra de título de la ventana principal.
     ///
-    /// La barra solo ofrece cerrar y minimizar; no maximiza ni restaura porque
-    /// el diálogo forma parte de la ventana principal.
+    /// La barra solo ofrece cerrar: el diálogo forma parte de la ventana
+    /// principal.
     pub fn show_modal<T>(
         ctx: &egui::Context,
         id: egui::Id,
@@ -109,7 +109,7 @@ impl WindowFrame {
     /// Muestra una ventana flotante embebida con el mismo marco.
     ///
     /// `width` es el ancho útil del contenido. La barra de título añade el
-    /// cierre y minimiza la ventana principal. No se permite maximizar.
+    /// cierre.
     #[allow(clippy::too_many_arguments)]
     pub fn show_window<T>(
         ctx: &egui::Context,
@@ -189,6 +189,7 @@ mod tests {
     fn window_header_close_closes_the_window() {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(egui_extras::install_image_loaders)
             .build_ui_state(
                 |ui, open: &mut bool| {
                     WindowFrame::show_window(

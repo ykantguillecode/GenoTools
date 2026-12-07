@@ -16,6 +16,7 @@ pub mod edit_input;
 pub mod feature_draw;
 pub mod feature_editor;
 pub mod feature_menu;
+pub mod features_page;
 pub mod fonts;
 pub mod home;
 pub mod icons;
@@ -48,4 +49,5 @@ pub mod theme;
 #[cfg(test)]
 mod theme_contrast_tests;
 pub mod titlebar;
+pub mod toolbar;
 pub mod window_frame;

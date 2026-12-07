@@ -26,8 +26,6 @@ pub(crate) fn show_pcr_panel(
         .resizable(false)
         .show_separator_line(true)
         .show_collapsible(ui, &mut view.pcr_panel_open, |ui| {
-            ui.set_min_width(420.0);
-
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("PCR").family(crate::ui::fonts::bold()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

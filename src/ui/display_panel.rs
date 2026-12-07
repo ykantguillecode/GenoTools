@@ -3,9 +3,11 @@
 //! La interfaz modifica datos o configuración y devuelve
 //! qué análisis deben actualizarse.
 
-use crate::ui::layout::collapsing_header;
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::icons;
+use crate::ui::layout::{SIDE_STRIP_W, SMALL_BUTTON, STRIP_BUTTON, collapsing_header, svg_button};
 use crate::ui::overlay;
-use crate::ui::theme::spacing;
+use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, Align, Layout, RectAlign};
 
 use crate::genetic_code::CODES;
@@ -33,62 +35,70 @@ pub(crate) fn header(
 
     let mut anchor: Option<egui::Response> = None;
 
-    ui.add_space(spacing::SP_SM);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let response = ui.selectable_label(view.display_open, display_label());
 
-    let compact_header = ui.available_width() < 560.0;
-
-    ui.horizontal(|ui| {
-        ui.heading(&sequence.name);
-
-        ui.weak(format!(
-            "{} · {} {}",
-            sequence.kind.label(),
-            sequence.len(),
-            sequence.kind.unit(),
-        ));
-
-        if !compact_header && sequence.kind != SeqKind::Protein {
-            ui.separator();
-
-            ui.selectable_value(
-                &mut sequence.topology,
-                Topology::Linear,
-                tr!("Linear", "Lineal"),
-            );
-
-            ui.selectable_value(
-                &mut sequence.topology,
-                Topology::Circular,
-                tr!("Circular", "Circular"),
-            );
+        if response.clicked() {
+            view.display_open = !view.display_open;
         }
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let response = ui.selectable_label(view.display_open, display_label());
+        anchor = Some(response);
 
-            if response.clicked() {
-                view.display_open = !view.display_open;
+        if !sequence.warnings.is_empty() {
+            let text = egui::RichText::new(warnings_label(sequence)).color(palette(ui).warning);
+            if ui.selectable_label(false, text).clicked() {
+                view.display_open = true;
             }
+        }
 
-            anchor = Some(response);
-        });
-    });
-
-    if compact_header && sequence.kind != SeqKind::Protein {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut sequence.topology,
-                Topology::Linear,
-                tr!("Linear", "Lineal"),
-            );
-
+        if sequence.kind != SeqKind::Protein {
+            ui.add_space(spacing::SP_SM);
+            // Orden inverso: el diseño va de derecha a izquierda.
             ui.selectable_value(
                 &mut sequence.topology,
                 Topology::Circular,
                 tr!("Circular", "Circular"),
             );
+            ui.selectable_value(
+                &mut sequence.topology,
+                Topology::Linear,
+                tr!("Linear", "Lineal"),
+            );
+            ui.add_space(spacing::SP_SM);
+        }
+
+        // El nombre ocupa lo que quede y se recorta.
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let meta = format!(
+                "{} · {} {}",
+                sequence.kind.label(),
+                sequence.len(),
+                sequence.kind.unit(),
+            );
+            let meta_width = ui
+                .painter()
+                .layout_no_wrap(
+                    meta.clone(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    palette(ui).fg_muted,
+                )
+                .size()
+                .x;
+            let name_width =
+                (ui.available_width() - meta_width - ui.spacing().item_spacing.x).max(60.0);
+            let name = egui::RichText::new(&sequence.name).family(crate::ui::fonts::bold());
+            let response = ui
+                .scope(|ui| {
+                    ui.set_max_width(name_width);
+                    ui.add(egui::Label::new(name).truncate())
+                })
+                .inner;
+            if !sequence.description.is_empty() {
+                response.on_hover_text(&sequence.description);
+            }
+            ui.add(egui::Label::new(egui::RichText::new(meta).weak()).truncate());
         });
-    }
+    });
 
     if view.display_open
         && let Some(anchor) = anchor
@@ -116,12 +126,10 @@ pub(crate) fn header(
                     ui.label(egui::RichText::new(display_label()).family(crate::ui::fonts::bold()));
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if crate::ui::layout::icon_button(
-                            ui,
-                            "×",
-                            tr!("Close display panel", "Cerrar panel de visualización"),
-                        )
-                        .clicked()
+                        let label = tr!("Close display panel", "Cerrar panel de visualización");
+                        if svg_button(ui, icons::close(), label, SMALL_BUTTON, true, false)
+                            .on_hover_text(label)
+                            .clicked()
                         {
                             close = true;
                         }
@@ -134,6 +142,20 @@ pub(crate) fn header(
                     .max_height(body_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        if !sequence.warnings.is_empty() {
+                            collapsing_header(
+                                ui,
+                                &warnings_label(sequence),
+                                "display_warnings_open",
+                                true,
+                                |ui| {
+                                    for warning in &sequence.warnings {
+                                        ui.label(warning);
+                                    }
+                                },
+                            );
+                            ui.separator();
+                        }
                         display_contents(ui, sequence, view, derived, &mut changes);
                     });
             });
@@ -143,40 +165,112 @@ pub(crate) fn header(
         }
     }
 
-    if !sequence.description.is_empty() {
-        ui.weak(&sequence.description);
-    }
-
-    if !sequence.warnings.is_empty() {
-        collapsing_header(
-            ui,
-            &trf!(
-                "Import warnings ({})",
-                "Advertencias de importación ({})",
-                sequence.warnings.len()
-            ),
-            "display_warnings_open",
-            false,
-            |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(140.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for warning in &sequence.warnings {
-                            ui.label(warning);
-                        }
-                    });
-            },
-        );
-    }
-
-    ui.separator();
-
     if sequence.topology != topology_before {
         changes.analysis = true;
     }
 
     changes
+}
+
+fn warnings_label(sequence: &Sequence) -> String {
+    trf!(
+        "Import warnings ({})",
+        "Advertencias de importación ({})",
+        sequence.warnings.len()
+    )
+}
+
+pub(crate) fn show_features_label() -> &'static str {
+    tr!("Show features", "Mostrar features")
+}
+
+pub(crate) fn show_enzymes_label() -> &'static str {
+    tr!("Show enzymes", "Mostrar enzimas")
+}
+
+pub(crate) fn show_orfs_label() -> &'static str {
+    tr!("Show ORFs", "Mostrar ORFs")
+}
+
+/// Barra lateral de Map y Sequence: capas visibles y zoom del mapa.
+pub(crate) fn side_strip(
+    ui: &mut egui::Ui,
+    sequence: &Sequence,
+    view: &mut SeqViewState,
+) -> DisplayChanges {
+    let mut changes = DisplayChanges::default();
+    let p = palette(ui);
+    let nucleotide = sequence.kind != SeqKind::Protein;
+    let margin = ((SIDE_STRIP_W - STRIP_BUTTON) / 2.0) as i8;
+
+    egui::Panel::left("doc_side_strip")
+        .exact_size(SIDE_STRIP_W)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(p.bg).inner_margin(margin))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = spacing::SP_XS;
+            egui::ScrollArea::vertical()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    let nucleotide_only = tr!(
+                        "Only for DNA and RNA sequences",
+                        "Solo para secuencias de ADN y ARN"
+                    );
+                    let blocked = (!nucleotide).then_some(nucleotide_only);
+                    let on = view.layers.annotations;
+                    if strip_button(ui, icons::features(), show_features_label(), None, on) {
+                        view.layers.annotations = !on;
+                        changes.layout = true;
+                    }
+                    let on = nucleotide && view.layers.restriction;
+                    if strip_button(ui, icons::enzymes(), show_enzymes_label(), blocked, on) {
+                        view.layers.restriction = !on;
+                    }
+                    let on = nucleotide && view.layers.orfs;
+                    if strip_button(ui, icons::orf(), show_orfs_label(), blocked, on) {
+                        view.layers.orfs = !on;
+                        changes.analysis = true;
+                    }
+
+                    if view.tab != DocTab::Map {
+                        return;
+                    }
+                    ui.separator();
+                    let len = sequence.len();
+                    let zoomed = view.zoom > 1.0;
+                    let at_max = view.zoom >= crate::ui::mapview::max_zoom(len);
+                    let label = tr!("Zoom in", "Acercar");
+                    let blocked = at_max.then_some(label);
+                    if strip_button(ui, icons::zoom_in(), label, blocked, false) {
+                        view.zoom_by(1.5, len);
+                    }
+                    let label = tr!("Zoom out", "Alejar");
+                    let blocked = (!zoomed).then_some(label);
+                    if strip_button(ui, icons::zoom_out(), label, blocked, false) {
+                        view.zoom_by(1.0 / 1.5, len);
+                    }
+                    let label = tr!("Reset zoom", "Restablecer zoom");
+                    let blocked = (!zoomed).then_some(label);
+                    if strip_button(ui, icons::zoom_reset(), label, blocked, false) {
+                        view.zoom = 1.0;
+                    }
+                });
+        });
+
+    changes
+}
+
+fn strip_button(
+    ui: &mut egui::Ui,
+    icon: egui::ImageSource<'static>,
+    label: &str,
+    disabled: Option<&str>,
+    selected: bool,
+) -> bool {
+    svg_button(ui, icon, label, STRIP_BUTTON, disabled.is_none(), selected)
+        .on_hover_text(label)
+        .on_disabled_hover_text(disabled.unwrap_or(label))
+        .clicked()
 }
 
 pub(crate) fn display_label() -> &'static str {

@@ -1,21 +1,26 @@
 //! Barra de estado: selección, GC y Tm.
 
-use eframe::egui::{self, Color32};
+use eframe::egui::{self, Align, FontId, Layout};
 
 use crate::analysis::tm::{self, TmParams};
+use crate::model::format_location;
 use crate::model::{SeqKind, Sequence};
+use crate::ui::layout::INFO_BAR_H;
 use crate::ui::seqview::{SeqViewState, TM_MAX_LEN, TM_MIN_LEN};
 use crate::ui::shortcuts;
+use crate::ui::theme::{palette, spacing};
 
-/// Render the status bar content (without Panel::bottom).
-/// Call this inside a root Panel::bottom for proper layout.
+/// Selection or caret and selected feature on the left, length on the right.
 pub fn show_contents(
     ui: &mut egui::Ui,
     sequence: &Sequence,
     view: &SeqViewState,
     reaction: &TmParams,
 ) {
-    ui.add_space(2.0);
+    let mut total = format!("{} {}", sequence.len(), sequence.kind.unit());
+    if sequence.kind != SeqKind::Protein {
+        total = format!("{total} · {}", sequence.topology.label());
+    }
 
     let selection = view.selection().and_then(|(lo, hi)| {
         sequence
@@ -23,55 +28,96 @@ pub fn show_contents(
             .get(lo..=hi)
             .map(|selected| (lo, hi, selected))
     });
+    let text = match (selection, view.caret) {
+        (Some((lo, hi, selected)), _) => Some(selection_text(sequence, lo, hi, selected, reaction)),
+        (None, Some(caret)) => Some(trf!("Position {}", "Posición {}", caret + 1)),
+        (None, None) => None,
+    };
+    let feature = selection.and_then(|(lo, hi, _)| {
+        sequence
+            .features
+            .iter()
+            .find(|f| f.kind != "source" && f.selectable_span() == Some((lo, hi)))
+    });
 
-    match selection {
-        Some((lo, hi, selected)) => {
-            let length = hi - lo + 1;
+    ui.style_mut().override_font_id = Some(FontId::proportional(12.0));
 
-            let mut text = trf!(
-                "Selection: {}..{} ({} {})",
-                "Selección: {}..{} ({} {})",
-                lo + 1,
-                hi + 1,
-                length,
-                sequence.kind.unit(),
-            );
-
-            if sequence.kind != SeqKind::Protein {
-                let gc = selected
-                    .bytes()
-                    .filter(|base| matches!(base, b'G' | b'C' | b'g' | b'c'))
-                    .count();
-
-                text.push_str(&format!(" · GC {:.1}%", gc as f64 * 100.0 / length as f64,));
-
-                if sequence.kind == SeqKind::Dna
-                    && (TM_MIN_LEN..=TM_MAX_LEN).contains(&length)
-                    && let Some(thermo) =
-                        tm::thermo(selected, reaction).filter(|value| value.tm.is_finite())
-                {
-                    text.push_str(&format!(" · Tm {:.1} °C", thermo.tm));
-                    if thermo.self_complementary {
-                        text.push_str(tr!(" · self-complementary", " · autocomplementaria"));
-                    }
-                }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.weak(total);
+        ui.separator();
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let Some(text) = text else {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(selection_hint(ui.ctx())).weak())
+                        .truncate(),
+                );
+                return;
+            };
+            ui.add(egui::Label::new(text).truncate());
+            if let Some(feature) = feature {
+                ui.separator();
+                let info = format!(
+                    "{} · {} · {}",
+                    feature.name,
+                    feature.kind,
+                    format_location(&feature.ranges, sequence.len(), sequence.topology),
+                );
+                ui.add(egui::Label::new(info).truncate());
             }
+        });
+    });
+}
 
-            ui.label(text);
-        }
+fn selection_text(
+    sequence: &Sequence,
+    lo: usize,
+    hi: usize,
+    selected: &str,
+    reaction: &TmParams,
+) -> String {
+    let length = hi - lo + 1;
+    let mut text = format!(
+        "{}..{} ({} {})",
+        lo + 1,
+        hi + 1,
+        length,
+        sequence.kind.unit()
+    );
 
-        None => {
-            ui.weak(selection_hint(ui.ctx()));
+    if sequence.kind != SeqKind::Protein {
+        let gc = selected
+            .bytes()
+            .filter(|base| matches!(base, b'G' | b'C' | b'g' | b'c'))
+            .count();
+
+        text.push_str(&format!(" · GC {:.1}%", gc as f64 * 100.0 / length as f64));
+
+        if sequence.kind == SeqKind::Dna
+            && (TM_MIN_LEN..=TM_MAX_LEN).contains(&length)
+            && let Some(thermo) =
+                tm::thermo(selected, reaction).filter(|value| value.tm.is_finite())
+        {
+            text.push_str(&format!(" · Tm {:.1} °C", thermo.tm));
+            if thermo.self_complementary {
+                text.push_str(tr!(" · self-complementary", " · autocomplementaria"));
+            }
         }
     }
 
-    ui.add_space(2.0);
+    text
 }
 
-/// Panel raíz de estado; debe llamarse antes del CentralPanel.
+/// Panel inferior del documento; debe llamarse antes de la vista central.
 pub fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &SeqViewState, reaction: &TmParams) {
+    let p = palette(ui);
     egui::Panel::bottom("seq_status")
-        .frame(egui::Frame::side_top_panel(ui.style()).fill(Color32::TRANSPARENT))
+        .exact_size(INFO_BAR_H)
+        .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(p.bg)
+                .inner_margin(egui::Margin::symmetric(spacing::SP_SM as i8, 0)),
+        )
         .show(ui, |ui| {
             show_contents(ui, sequence, view, reaction);
         });

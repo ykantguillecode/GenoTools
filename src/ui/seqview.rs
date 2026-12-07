@@ -26,13 +26,16 @@ use crate::search::{Marks, SearchState};
 use crate::ui::common_features;
 use crate::ui::digest_ui;
 use crate::ui::edit_input::EditCmd;
+use crate::ui::features_page;
+use crate::ui::layout::DOC_HEADER_H;
 use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
 use crate::ui::sequence_viewer::Metrics as SequenceMetrics;
 use crate::ui::settings;
+use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::WindowFrame;
-use crate::ui::{display_panel, doc_tabs, overlay, search_bar};
+use crate::ui::{display_panel, doc_tabs, overlay, search_bar, status_bar};
 
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
 
@@ -40,8 +43,6 @@ pub(crate) const AUTO_DIGEST_LIMIT: usize = 1_000_000;
 
 pub(crate) const TM_MIN_LEN: usize = 6;
 pub(crate) const TM_MAX_LEN: usize = 100;
-
-pub const TOP_PAD: f32 = 48.0;
 
 // ---------- Filtro de enzimas ----------
 
@@ -836,7 +837,10 @@ impl Document {
 
         self.view.scroll_to = Some(start);
 
-        if matches!(self.view.tab, DocTab::Enzymes | DocTab::Digest) {
+        if matches!(
+            self.view.tab,
+            DocTab::Features | DocTab::Enzymes | DocTab::Digest
+        ) {
             self.view.tab = DocTab::Sequence;
         }
 
@@ -904,6 +908,10 @@ pub struct SeqViewState {
 
     pub(crate) caret: Option<usize>,
     pub(crate) scroll_to: Option<usize>,
+    /// El próximo `scroll_to` centra el destino sin animación (minimapa).
+    pub(crate) scroll_center: bool,
+    /// Bases `[inicio, fin)` a la vista en Sequence; no se guarda.
+    pub(crate) visible_bases: (usize, usize),
 
     pub(crate) feature_ui: FeatureUi,
 
@@ -980,6 +988,8 @@ impl SeqViewState {
 
             caret: None,
             scroll_to: None,
+            scroll_center: false,
+            visible_bases: (0, 0),
 
             feature_ui: FeatureUi::default(),
 
@@ -998,6 +1008,13 @@ impl SeqViewState {
             self.head = end;
         }
         self.caret = None;
+    }
+
+    /// Multiplies the map zoom, keeping the centre of the view in place.
+    pub(crate) fn zoom_by(&mut self, factor: f32, len: usize) {
+        let centre = self.view_start + len as f32 / self.zoom / 2.0;
+        self.zoom = (self.zoom * factor).clamp(1.0, mapview::max_zoom(len));
+        self.view_start = (centre - len as f32 / self.zoom / 2.0).max(0.0);
     }
 
     pub(crate) fn selection(&self) -> Option<(usize, usize)> {
@@ -1182,12 +1199,41 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         );
     }
 
-    let changes = display_panel::header(
+    // Zonas de fuera hacia dentro: cabecera, barra de información,
+    // pestañas de vista y barra lateral; el resto es la vista.
+    let p = palette(ui);
+    let mut changes = egui::Panel::top("doc_header")
+        .exact_size(DOC_HEADER_H)
+        .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(p.surface)
+                .inner_margin(egui::Margin::symmetric(spacing::SP_SM as i8, 0)),
+        )
+        .show(ui, |ui| {
+            display_panel::header(
+                ui,
+                &mut document.data.sequence,
+                &mut document.view,
+                &document.derived,
+            )
+        })
+        .inner;
+
+    status_bar::show(
         ui,
-        &mut document.data.sequence,
-        &mut document.view,
-        &document.derived,
+        &document.data.sequence,
+        &document.view,
+        &document.data.reaction,
     );
+
+    doc_tabs::view_tabs(ui, &mut document.view.tab);
+
+    if matches!(document.view.tab, DocTab::Map | DocTab::Sequence) {
+        let strip = display_panel::side_strip(ui, &document.data.sequence, &mut document.view);
+        changes.analysis |= strip.analysis;
+        changes.layout |= strip.layout;
+    }
 
     if changes.analysis {
         document.pending = None;
@@ -1196,7 +1242,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         relayout(&document.view, &mut document.derived);
     }
 
-    let origin = ui.next_widget_position();
+    if document.view.tab == DocTab::Sequence && !document.data.sequence.is_empty() {
+        sequence_page::minimap(ui, &document.data.sequence, &mut document.view);
+    }
+
+    let view_rect = ui.available_rect_before_wrap();
 
     let mut command = None;
     let mut new_document = None;
@@ -1221,41 +1271,53 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         // mientras la interfaz modifica otros derivados.
         let display = Arc::clone(&derived.display_sequence);
 
-        match view.tab {
-            DocTab::Map => {
-                ui.add_space(TOP_PAD);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(spacing::SP_SM as i8),
+            )
+            .show(ui, |ui| {
+                // Las zonas van pegadas; el contenido recupera su separación.
+                ui.spacing_mut().item_spacing = ui.ctx().global_style().spacing.item_spacing;
+                match view.tab {
+                    DocTab::Map => {
+                        if data.sequence.is_empty() {
+                            map_placeholder(ui, &data.sequence);
+                        } else {
+                            mapview::show(
+                                ui,
+                                &display,
+                                view,
+                                derived,
+                                &marks,
+                                &data.primers,
+                                &data.reaction,
+                            );
+                        }
+                    }
 
-                if data.sequence.is_empty() {
-                    map_placeholder(ui, &data.sequence);
-                } else {
-                    mapview::show(
-                        ui,
-                        &display,
-                        view,
-                        derived,
-                        &marks,
-                        &data.primers,
-                        &data.reaction,
-                    );
+                    DocTab::Sequence => {
+                        command = sequence_page::show(ui, data, view, derived, &marks, None, 0.0);
+                    }
+
+                    DocTab::Features => {
+                        features_page::show(ui, data, view);
+                    }
+
+                    DocTab::Enzymes => {
+                        digest_ui::enzymes_page(ui, &data.sequence, view, derived);
+                    }
+
+                    DocTab::Digest => {
+                        digest_ui::digest_page(ui, &data.sequence, view, derived);
+                    }
+
+                    DocTab::Primers => {
+                        primers_page::show(ui, data, view, &mut derived.primer_sites);
+                    }
                 }
-            }
-
-            DocTab::Sequence => {
-                command = sequence_page::show(ui, data, view, derived, &marks, None, TOP_PAD);
-            }
-
-            DocTab::Enzymes => {
-                digest_ui::enzymes_page(ui, &data.sequence, view, derived);
-            }
-
-            DocTab::Digest => {
-                digest_ui::digest_page(ui, &data.sequence, view, derived);
-            }
-
-            DocTab::Primers => {
-                primers_page::show(ui, data, view, &mut derived.primer_sites);
-            }
-        }
+            });
 
         feature_menu::show(ui.ctx(), data, &display, view);
 
@@ -1263,8 +1325,6 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
             view.tab = requested;
             ui.ctx().request_repaint();
         }
-
-        doc_tabs::selector(ui, origin, &mut view.tab);
 
         primers_page::show_editor(ui.ctx(), data, view);
     }
@@ -1333,7 +1393,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         ui.ctx().request_repaint();
     }
 
-    search_bar::show(ui, document, origin);
+    search_bar::show(ui, document, view_rect);
 
     if let Some(command) = command {
         match command {

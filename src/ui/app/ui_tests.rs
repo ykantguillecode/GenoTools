@@ -12,13 +12,14 @@ use crate::analysis::sequencing::{
 };
 use crate::model::primer::Primer;
 use crate::model::{DocumentData, SeqKind, Strand, Topology, single_range};
+use crate::ui::commands;
 use crate::ui::msa_results_page::MsaResultsState;
 use crate::ui::sequencing_dialog::SequencingFilePair;
 use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::{fonts, theme};
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use std::path::PathBuf;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(900.0, 600.0);
@@ -356,17 +357,7 @@ fn home_zoom150_menu_snapshot_light() {
     harness.run();
     harness.run();
 
-    for label in [
-        Menu::File,
-        Menu::Edit,
-        Menu::Document,
-        Menu::View,
-        Menu::Analysis,
-        Menu::Window,
-        Menu::Help,
-    ]
-    .map(titlebar::menu_title)
-    {
+    for label in titlebar::MENUS.map(titlebar::menu_title) {
         assert!(
             harness.query_by_label(label).is_some(),
             "el menú compacto debe contener {label}"
@@ -553,18 +544,13 @@ fn menus_are_grouped_by_task_without_duplicate_actions() {
     let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
     harness.run();
 
-    assert!(harness.query_by_label("Actions").is_none());
-    assert!(harness.query_by_label("Tools").is_none());
-    assert!(
-        harness
-            .query_by_label(titlebar::menu_title(Menu::Document))
-            .is_some()
-    );
-    assert!(
-        harness
-            .query_by_label(titlebar::menu_title(Menu::Analysis))
-            .is_some()
-    );
+    assert!(harness.query_by_label("Document").is_none());
+    assert!(harness.query_by_label("Analysis").is_none());
+    for menu in [Menu::Features, Menu::Actions, Menu::Tools] {
+        // "Features" también puede ser otro control: basta con que exista.
+        let title = titlebar::menu_title(menu);
+        assert!(harness.get_all_by_label(title).count() >= 1, "{title}");
+    }
 
     harness
         .get_by_label(titlebar::menu_title(Menu::File))
@@ -598,11 +584,11 @@ fn home_toolbar_and_new_sequence_cards_activate_with_keyboard() {
     let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
     harness.run();
 
+    // La barra superior va antes que el "+" de las pestañas, con el mismo nombre.
     harness
-        .get_by_role_and_label(
-            egui::accesskit::Role::Button,
-            crate::ui::home::new_button_label(),
-        )
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, Command::NewSequence.label())
+        .next()
+        .expect("la barra superior tiene Nueva secuencia")
         .focus();
     harness.run();
     harness.key_press(egui::Key::Enter);
@@ -818,7 +804,7 @@ fn project_panel_is_visible_without_folder() {
     );
     assert_eq!(
         harness
-            .get_all_by_label_contains(crate::ui::home::open_folder_label())
+            .get_all_by_label_contains(Command::OpenFolder.label())
             .count(),
         1,
         "solo Home debe ofrecer Abrir carpeta mientras el panel está vacío"
@@ -902,7 +888,7 @@ fn project_home_is_a_dashboard_without_duplicate_open_folder_action() {
     );
     assert!(
         harness
-            .query_by_label(crate::ui::home::open_folder_label())
+            .query_by_label(Command::OpenFolder.label())
             .is_none(),
         "Home no debe repetir Abrir carpeta cuando el proyecto ya está abierto"
     );
@@ -1283,8 +1269,8 @@ fn sequencing_dialog_header_close_button_closes_dialog() {
     );
     assert_eq!(
         harness.get_all_by_label(titlebar::minimize_label()).count(),
-        2,
-        "la ventana principal y el diálogo deben tener Minimizar"
+        1,
+        "el diálogo solo ofrece Cerrar"
     );
     assert_eq!(
         harness.get_all_by_label(titlebar::maximize_label()).count(),
@@ -1558,7 +1544,11 @@ fn tab_title_follows_edits_made_with_input() {
         .get_by_label(titlebar::menu_title(Menu::Edit))
         .click();
     harness.run();
-    harness.get_by_label_contains(Command::Undo.label()).click();
+    harness
+        .get_all_by_label_contains(Command::Undo.label())
+        .last()
+        .expect("entrada del menú")
+        .click();
     harness.run();
     assert!(harness.query_all_by_label("GFP demo •").next().is_none());
     assert_eq!(harness.state().tab_titles, ["GFP demo"]);
@@ -1657,8 +1647,11 @@ fn settings_open_with_the_shortcut_and_the_file_menu() {
     assert!(harness.state().settings_window.is_none());
 
     click(&mut harness, titlebar::menu_title(Menu::File));
+    // El menú emergente va después de la barra superior.
     harness
-        .get_by_label_contains(Command::OpenSettings.label())
+        .get_all_by_label_contains(Command::OpenSettings.label())
+        .last()
+        .expect("entrada del menú")
         .click();
     harness.run();
     assert!(harness.state().settings_window.is_some());
@@ -1828,4 +1821,276 @@ fn settings_primers_snapshot_dark() {
     let mut harness = snapshot_harness(app, egui::Theme::Dark);
     harness.run();
     harness.snapshot("settings_primers_dark_900x600");
+}
+
+#[test]
+fn toolbar_buttons_follow_command_state_and_open_settings() {
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
+    harness.run();
+
+    for entry in commands::TOOLBAR {
+        if let commands::MenuEntry::Command(command) = entry {
+            assert!(
+                harness
+                    .get_all_by_role_and_label(egui::accesskit::Role::Button, command.label())
+                    .count()
+                    >= 1,
+                "{command:?}"
+            );
+        }
+    }
+    let undo = harness.get_by_role_and_label(egui::accesskit::Role::Button, Command::Undo.label());
+    assert!(undo.accesskit_node().is_disabled());
+
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, Command::OpenSettings.label())
+        .click();
+    harness.run();
+    assert!(harness.state().settings_window.is_some());
+}
+
+#[test]
+fn overflow_menu_selects_a_hidden_tab() {
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![Tab::Home];
+    for i in 0..12 {
+        let mut document = demo_document(DocTab::Map);
+        document.data.sequence.name = format!("plasmid {i}");
+        app.tabs.push(Tab::sequence(document));
+    }
+    app.active = 0;
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness
+        .get_by_label(crate::ui::tabs::all_tabs_label())
+        .click();
+    harness.run();
+    // El primer nodo con ese nombre es el del menú, no el de la barra.
+    harness
+        .get_all_by_label("plasmid 11 •")
+        .next()
+        .expect("el menú lista todas las pestañas")
+        .click();
+    harness.run();
+
+    assert_eq!(harness.state().active, 12);
+}
+
+#[test]
+fn project_filter_hides_other_files_and_double_click_is_needed_to_open() {
+    let mut app = GenoTools::for_tests();
+    app.project_folder = Some(PathBuf::from("/tmp/genoma"));
+    app.project_files = vec![
+        PathBuf::from("/tmp/genoma/gfp.gb"),
+        PathBuf::from("/tmp/genoma/puc19.dna"),
+    ];
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+
+    harness.get_by_label("gfp.gb").click();
+    harness.run();
+    assert_eq!(
+        harness.state().tabs.len(),
+        1,
+        "un clic solo selecciona la fila"
+    );
+    assert!(harness.state().error.is_none());
+
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .focus();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("puc");
+    harness.run();
+
+    assert!(harness.query_by_label("gfp.gb").is_none());
+    assert!(harness.query_by_label("puc19.dna").is_some());
+}
+
+#[test]
+fn home_recent_two_columns_snapshot_light() {
+    let mut app = GenoTools::for_tests();
+    app.recent_files = vec![
+        PathBuf::from("/tmp/genoma/gfp.gb"),
+        PathBuf::from("/tmp/genoma/puc19.dna"),
+    ];
+    app.recent_sessions = vec![PathBuf::from("/tmp/genoma/cloning.grsx")];
+    app.recent_projects = vec![PathBuf::from("/tmp/genoma")];
+    let mut harness =
+        snapshot_harness_with(app, egui::Theme::Light, egui::vec2(1280.0, 720.0), 1.0);
+    harness.run();
+    harness.snapshot("home_recent_light_1280x720");
+}
+
+#[test]
+fn shell_spanish_snapshot_light() {
+    crate::i18n::set_lang(crate::i18n::Lang::Es);
+    let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("shell_es_light_900x600");
+
+    // Justo por encima y por debajo del colapso, la barra no recorta menús.
+    for width in [600.0, 610.0, 620.0, 630.0, 640.0, 660.0] {
+        harness.set_size(egui::vec2(width, 400.0));
+        harness.run();
+        if let Some(help) = harness.query_by_label(titlebar::menu_title(Menu::Help)) {
+            assert!(
+                help.rect().right() <= width - 8.0,
+                "Ayuda recortado a {width}"
+            );
+        } else {
+            assert!(
+                harness
+                    .query_by_label(titlebar::compact_menu_label())
+                    .is_some()
+            );
+        }
+    }
+}
+
+fn first_view<'a>(harness: &'a Harness<'static, GenoTools>) -> &'a crate::seqview::SeqViewState {
+    match harness.state().tabs.first() {
+        Some(Tab::Sequence(document)) => &document.view,
+        _ => panic!("the sequence tab must stay open"),
+    }
+}
+
+#[test]
+fn view_tabs_strip_and_info_bar_drive_the_document() {
+    let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
+    harness.run();
+    harness.get_by_label_contains("720 bp · circular");
+
+    harness.get_by_label("Zoom in").click();
+    harness.run();
+    assert!(first_view(&harness).zoom > 1.0);
+    harness.get_by_label("Reset zoom").click();
+    harness.run();
+    assert_eq!(first_view(&harness).zoom, 1.0);
+
+    harness
+        .get_by_role_and_label(egui::Role::Tab, "Sequence")
+        .click();
+    harness.run();
+    assert!(first_view(&harness).tab == DocTab::Sequence);
+    assert!(harness.query_by_label("Zoom in").is_none());
+
+    // The view tabs also work from the keyboard.
+    harness
+        .get_by_role_and_label(egui::Role::Tab, "Map")
+        .focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(first_view(&harness).tab == DocTab::Map);
+    harness
+        .get_by_role_and_label(egui::Role::Tab, "Sequence")
+        .click();
+    harness.run();
+
+    let before = first_view(&harness).layers.restriction;
+    harness.get_by_label("Show enzymes").click();
+    harness.run();
+    assert_eq!(first_view(&harness).layers.restriction, !before);
+
+    harness.get_by_label("Show ORFs").click();
+    harness.run();
+    assert!(first_view(&harness).layers.orfs != crate::ui::settings::current().show_orfs);
+
+    if let Some(Tab::Sequence(document)) = harness.state_mut().tabs.get_mut(0) {
+        document.view.anchor = Some(40);
+        document.view.head = 139;
+    }
+    harness.run();
+    harness.get_by_label_contains("41..140 (100 bp) · GC");
+    harness.get_by_label_contains("ori · rep_origin · 41..140");
+}
+
+#[test]
+fn document_zones_spanish_snapshot_light() {
+    crate::i18n::set_lang(crate::i18n::Lang::Es);
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.anchor = Some(40);
+        document.view.head = 139;
+    }
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness.snapshot("sequence_es_light_900x600");
+}
+
+#[test]
+fn sequence_text_compact_snapshot_light() {
+    snapshot_compact(
+        app_with_document(DocTab::Sequence),
+        egui::Theme::Light,
+        "sequence_text_compact_light_600x400",
+    );
+}
+
+fn active_document(app: &GenoTools) -> &Document {
+    match &app.tabs[app.active] {
+        Tab::Sequence(document) => document,
+        _ => panic!("the active tab is not a sequence"),
+    }
+}
+
+#[test]
+fn features_table_lists_features_and_row_click_selects_range() {
+    let mut harness = snapshot_harness(app_with_document(DocTab::Features), egui::Theme::Light);
+    harness.run();
+
+    assert!(harness.query_by_label("41..140").is_some());
+    assert!(harness.query_by_label("1..720").is_some());
+
+    // The location cell is plain text: the click lands on the row itself.
+    harness.get_by_label("41..140").click();
+    harness.run();
+
+    let view = &active_document(harness.state()).view;
+    assert_eq!(view.selection(), Some((40, 139)));
+    assert_eq!(view.scroll_to, Some(40));
+}
+
+#[test]
+fn features_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_document(DocTab::Features), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("features_light_900x600");
+}
+
+#[test]
+fn features_compact_snapshot_dark() {
+    snapshot_compact(
+        app_with_document(DocTab::Features),
+        egui::Theme::Dark,
+        "features_compact_dark_600x400",
+    );
+}
+
+#[test]
+fn minimap_click_scrolls_the_sequence_view() {
+    let mut app = app_with_document(DocTab::Sequence);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        let mut sequence = document.data.sequence.clone();
+        sequence.residues = sequence.residues.repeat(40);
+        **document = Document::from_data(DocumentData::new(sequence));
+        document.view.tab = DocTab::Sequence;
+        document.mark_saved();
+    }
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    assert_eq!(active_document(harness.state()).view.visible_bases.0, 0);
+
+    // `click` targets the centre of the bar: the middle of the sequence.
+    harness.get_by_label("Sequence minimap").click();
+    harness.run();
+
+    let document = active_document(harness.state());
+    let middle = document.data.sequence.len() / 2;
+    let (first, end) = document.view.visible_bases;
+    assert!((first..end).contains(&middle), "{first}..{end}");
 }

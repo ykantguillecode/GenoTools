@@ -1,13 +1,15 @@
 //! Barra de búsqueda flotante.
 
-use eframe::egui::{self, Pos2, vec2};
+use eframe::egui::{self, Rect, pos2};
 
 use crate::search::Mode;
-use crate::ui::layout::icon_button;
+use crate::ui::icons;
+use crate::ui::layout::{SMALL_BUTTON, icon_button, svg_button};
 use crate::ui::overlay;
 use crate::ui::seqview::Document;
+use crate::ui::theme::spacing;
 
-pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
+pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
     if !document.search.open {
         return;
     }
@@ -39,7 +41,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
 
     let id = ui.make_persistent_id("search_bar");
     let width = overlay::constrained_width(&ctx, 380.0);
-    let position = origin + vec2(320.0, 10.0);
+    // Arriba a la derecha de la vista central.
+    let position = pos2(
+        (view_rect.right() - width - spacing::SP_XL).max(view_rect.left()),
+        view_rect.top() + spacing::SP_SM,
+    );
 
     let mut close = false;
     let mut changed = false;
@@ -57,7 +63,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
                 for (mode, label) in [
                     (Mode::Sequence, tr!("Sequence", "Secuencia")),
                     (Mode::Enzyme, tr!("Enzyme", "Enzima")),
-                    (Mode::Feature, "Feature"),
+                    (Mode::Feature, tr!("Feature", "Feature")),
                 ] {
                     if ui
                         .selectable_value(&mut document.search.mode, mode, label)
@@ -130,7 +136,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
 
                 ui.weak(info);
 
-                if icon_button(ui, "×", tr!("Close search", "Cerrar búsqueda")).clicked() {
+                let label = tr!("Close search", "Cerrar búsqueda");
+                if svg_button(ui, icons::close(), label, SMALL_BUTTON, true, false)
+                    .on_hover_text(label)
+                    .clicked()
+                {
                     close = true;
                 }
             });
