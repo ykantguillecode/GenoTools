@@ -122,16 +122,16 @@ fn codon_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
     let mut insert = None;
 
     ui.group(|ui| {
-        ui.label("Codón");
+        ui.label(tr!("Codon", "Codón"));
 
         egui::ComboBox::from_id_salt("insert_genetic_code")
-            .selected_text(format!("Tabla {}", CODES[state.code_idx].id,))
+            .selected_text(trf!("Table {}", "Tabla {}", CODES[state.code_idx].id,))
             .show_ui(ui, |ui| {
                 for (index, code) in CODES.iter().enumerate() {
                     ui.selectable_value(
                         &mut state.code_idx,
                         index,
-                        format!("{} · {}", code.id, code.name,),
+                        format!("{} · {}", code.id, code.label(),),
                     );
                 }
             });
@@ -169,10 +169,16 @@ fn codon_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
                 });
         });
 
-        ui.checkbox(&mut state.codon_reverse, "Complemento inverso");
+        ui.checkbox(
+            &mut state.codon_reverse,
+            tr!("Reverse complement", "Complemento inverso"),
+        );
 
         if ui
-            .add_enabled(!state.codon.is_empty(), egui::Button::new("Insertar codón"))
+            .add_enabled(
+                !state.codon.is_empty(),
+                egui::Button::new(tr!("Insert codon", "Insertar codón")),
+            )
             .clicked()
         {
             state.error = None;
@@ -190,7 +196,7 @@ fn enzyme_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
     let mut insert = None;
 
     ui.group(|ui| {
-        ui.label("Sitio de restricción");
+        ui.label(tr!("Restriction site", "Sitio de restricción"));
 
         enzyme_picker(ui, state);
 
@@ -198,15 +204,15 @@ fn enzyme_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
             egui::TextEdit::singleline(&mut state.enzyme_sequence)
                 .font(egui::TextStyle::Monospace)
                 .desired_width(180.0)
-                .hint_text("Secuencia del sitio"),
+                .hint_text(tr!("Site sequence", "Secuencia del sitio")),
         )
         .on_hover_text(
-            "Secuencia concreta que se insertará; \
-             debe corresponder a la enzima seleccionada.",
+            tr!("Exact sequence to insert; it must match the selected enzyme.", "Secuencia concreta que se insertará; \
+             debe corresponder a la enzima seleccionada."),
         );
 
         ui.horizontal(|ui| {
-            ui.checkbox(&mut state.add_upstream, "Bases 5′");
+            ui.checkbox(&mut state.add_upstream, tr!("5′ bases", "Bases 5′"));
 
             ui.add_enabled_ui(state.add_upstream, |ui| {
                 ui.add(
@@ -218,30 +224,30 @@ fn enzyme_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
             });
         });
 
-        ui.checkbox(&mut state.enzyme_reverse, "Complemento inverso");
+        ui.checkbox(&mut state.enzyme_reverse, tr!("Reverse complement", "Complemento inverso"));
 
-        if ui.button("Insertar sitio").clicked() {
+        if ui.button(tr!("Insert site", "Insertar sitio")).clicked() {
             let site = normalize(&state.enzyme_sequence);
 
             let upstream = normalize(&state.upstream);
 
             let error = if site.is_empty() || !is_dna(&site) {
                 Some(
-                    "Concreta el sitio con A, C, G y T. \
+                    tr!("Specify the site with A, C, G and T. Ambiguous bases are not inserted automatically.", "Concreta el sitio con A, C, G y T. \
                          No se insertan automáticamente \
-                         bases ambiguas.",
+                         bases ambiguas."),
                 )
             } else if !matches_selected_site(&site, state.enzyme_idx) {
                 Some(
-                    "La secuencia no corresponde \
-                         al sitio de la enzima elegida.",
+                    tr!("The sequence does not match the recognition site of the chosen enzyme.", "La secuencia no corresponde \
+                         al sitio de la enzima elegida."),
                 )
             } else if state.add_upstream
                 && (!is_dna(&upstream) || !(4..=6).contains(&upstream.len()))
             {
                 Some(
-                    "Las bases adicionales deben ser \
-                         4–6 letras A, C, G o T.",
+                    tr!("Extra bases must be 4–6 letters: A, C, G or T.", "Las bases adicionales deben ser \
+                         4–6 letras A, C, G o T."),
                 )
             } else {
                 None
@@ -274,7 +280,7 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
     let current_name = ENZYMES
         .get(state.enzyme_idx)
         .map(|enzyme| enzyme.name)
-        .unwrap_or("Seleccionar");
+        .unwrap_or(tr!("Select", "Seleccionar"));
 
     let response = egui::ComboBox::from_id_salt("insert_enzyme")
         .width(ui.available_width().min(180.0))
@@ -288,7 +294,7 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
                     egui::TextEdit::singleline(&mut state.enzyme_query)
                         .id_salt("insert_enzyme_search")
                         .desired_width(205.0)
-                        .hint_text("Buscar enzima…"),
+                        .hint_text(tr!("Search enzyme…", "Buscar enzima…")),
                 );
 
                 if state.enzyme_search_focus {
@@ -297,7 +303,9 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
                     state.enzyme_search_focus = false;
                 }
 
-                if crate::ui::layout::icon_button(ui, "×", "Limpiar búsqueda").clicked() {
+                if crate::ui::layout::icon_button(ui, "×", tr!("Clear search", "Limpiar búsqueda"))
+                    .clicked()
+                {
                     state.enzyme_query.clear();
 
                     search.request_focus();
@@ -309,7 +317,10 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
             let filtered = filtered_enzyme_indices(&state.enzyme_order, &state.enzyme_query);
 
             if filtered.is_empty() {
-                ui.weak("No hay enzimas con ese nombre.");
+                ui.weak(tr!(
+                    "No enzymes with that name.",
+                    "No hay enzimas con ese nombre."
+                ));
             } else {
                 egui::ScrollArea::vertical()
                     .id_salt("insert_enzyme_results")
@@ -349,7 +360,8 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
 
             ui.separator();
 
-            ui.weak(format!(
+            ui.weak(trf!(
+                "{} of {} enzymes",
                 "{} de {} enzimas",
                 filtered.len(),
                 state.enzyme_order.len(),
@@ -404,22 +416,22 @@ fn short_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
         .collect();
 
     ui.group(|ui| {
-        ui.label("Secuencia corta");
+        ui.label(tr!("Short sequence", "Secuencia corta"));
 
         let selected = if state.short_idx == 0 {
-            "Personalizada".to_owned()
+            tr!("Custom", "Personalizada").to_owned()
         } else {
             entries
                 .get(state.short_idx - 1)
                 .map(|entry| entry.label().to_owned())
-                .unwrap_or_else(|| "Personalizada".to_owned())
+                .unwrap_or_else(|| tr!("Custom", "Personalizada").to_owned())
         };
 
         egui::ComboBox::from_id_salt("insert_short_feature")
             .selected_text(selected)
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(state.short_idx == 0, "Personalizada")
+                    .selectable_label(state.short_idx == 0, tr!("Custom", "Personalizada"))
                     .clicked()
                 {
                     state.short_idx = 0;
@@ -443,19 +455,28 @@ fn short_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
             egui::TextEdit::singleline(&mut state.short_sequence)
                 .font(egui::TextStyle::Monospace)
                 .desired_width(180.0)
-                .hint_text("Secuencia"),
+                .hint_text(tr!("Sequence", "Secuencia")),
         );
 
-        ui.checkbox(&mut state.short_reverse, "Complemento inverso");
+        ui.checkbox(
+            &mut state.short_reverse,
+            tr!("Reverse complement", "Complemento inverso"),
+        );
 
-        if ui.button("Insertar secuencia").clicked() {
+        if ui
+            .button(tr!("Insert sequence", "Insertar secuencia"))
+            .clicked()
+        {
             let sequence = normalize(&state.short_sequence);
 
             if sequence.is_empty() || !is_dna(&sequence) {
                 state.error = Some(
-                    "La secuencia corta debe contener \
+                    tr!(
+                        "The short sequence must contain only A, C, G and T.",
+                        "La secuencia corta debe contener \
                      solo A, C, G y T."
-                        .to_owned(),
+                    )
+                    .to_owned(),
                 );
             } else {
                 insert = Some(oriented(&sequence, state.short_reverse));

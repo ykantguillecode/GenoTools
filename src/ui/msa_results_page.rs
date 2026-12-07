@@ -54,9 +54,12 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
         let p = palette(ui);
         ui.add_space(spacing::SP_XL);
         ui.label(
-            RichText::new("Sin datos de alineamiento múltiple")
-                .size(18.0)
-                .color(p.fg_muted),
+            RichText::new(tr!(
+                "No multiple alignment data",
+                "Sin datos de alineamiento múltiple"
+            ))
+            .size(18.0)
+            .color(p.fg_muted),
         );
         return;
     };
@@ -76,13 +79,14 @@ fn show_result(
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Alineamiento múltiple")
+            RichText::new(tr!("Multiple alignment", "Alineamiento múltiple"))
                 .size(16.0)
                 .family(crate::ui::fonts::bold()),
         );
         ui.add_space(spacing::SP_SM);
         ui.label(
-            RichText::new(format!(
+            RichText::new(trf!(
+                "{} sequences · {} columns",
                 "{} secuencias · {} columnas",
                 result.rows.len(),
                 result.aligned_len()
@@ -92,7 +96,7 @@ fn show_result(
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new("Cerrar")).clicked() {
+            if ui.add(egui::Button::new(tr!("Close", "Cerrar"))).clicked() {
                 on_close();
             }
         });
@@ -102,16 +106,24 @@ fn show_result(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = spacing::SP_SM;
-        stat_chip(ui, "Secuencias", result.rows.len().to_string());
-        stat_chip(ui, "Columnas", result.aligned_len().to_string());
         stat_chip(
             ui,
-            "Conservación media",
+            tr!("Sequences", "Secuencias"),
+            result.rows.len().to_string(),
+        );
+        stat_chip(
+            ui,
+            tr!("Columns", "Columnas"),
+            result.aligned_len().to_string(),
+        );
+        stat_chip(
+            ui,
+            tr!("Mean conservation", "Conservación media"),
             format!("{:.1} %", average * 100.0),
         );
         stat_chip(
             ui,
-            "Altura del árbol",
+            tr!("Tree height", "Altura del árbol"),
             format!("{:.3}", result.tree.height()),
         );
     });
@@ -121,10 +133,13 @@ fn show_result(
     let mut export_request = None;
     ui.horizontal_wrapped(|ui| {
         for (format, label) in [
-            (MsaExport::Fasta, "Exportar FASTA…"),
-            (MsaExport::Clustal, "Exportar Clustal…"),
-            (MsaExport::Phylip, "Exportar PHYLIP…"),
-            (MsaExport::Newick, "Exportar Newick…"),
+            (MsaExport::Fasta, tr!("Export FASTA…", "Exportar FASTA…")),
+            (
+                MsaExport::Clustal,
+                tr!("Export Clustal…", "Exportar Clustal…"),
+            ),
+            (MsaExport::Phylip, tr!("Export PHYLIP…", "Exportar PHYLIP…")),
+            (MsaExport::Newick, tr!("Export Newick…", "Exportar Newick…")),
         ] {
             if ui.add(egui::Button::new(label)).clicked() {
                 export_request = Some(format);
@@ -175,7 +190,7 @@ fn stat_chip(ui: &mut Ui, label: &str, value: String) {
 fn show_guide_tree(ui: &mut Ui, result: &MsaResult) {
     collapsing_header(
         ui,
-        "Árbol guía (UPGMA)",
+        tr!("Guide tree (UPGMA)", "Árbol guía (UPGMA)"),
         "msa_guide_tree_open",
         false,
         |ui| {
@@ -297,7 +312,10 @@ fn show_alignment_viewer(ui: &mut Ui, result: &MsaResult) {
         .show(ui, |ui| {
             let total = result.aligned_len();
             if total == 0 {
-                ui.weak("El alineamiento no contiene columnas.");
+                ui.weak(tr!(
+                    "The alignment has no columns.",
+                    "El alineamiento no contiene columnas."
+                ));
                 return;
             }
 
@@ -332,9 +350,18 @@ fn show_viewer_toolbar(ui: &mut Ui, total: usize, blocks: usize, bases: usize) {
 
     ui.horizontal_wrapped(|ui| {
         let summary = if blocks > 1 {
-            format!("{blocks} bloques · {bases} columnas por bloque")
+            trf!(
+                "{blocks} blocks · {bases} columns per block",
+                "{blocks} bloques · {bases} columnas por bloque"
+            )
         } else {
-            format!("{total} columnas")
+            trn!(
+                total,
+                "{total} column",
+                "{total} columns",
+                "{total} columna",
+                "{total} columnas"
+            )
         };
         ui.label(
             RichText::new(summary)
@@ -405,7 +432,7 @@ fn draw_viewer_ruler(
     painter.text(
         rect.left_top() + Vec2::new(8.0, rect.height() / 2.0),
         Align2::LEFT_CENTER,
-        "Secuencia",
+        tr!("Sequence", "Secuencia"),
         name_font,
         p.fg_muted,
     );
@@ -473,7 +500,7 @@ fn draw_conservation_strip(
     painter.text(
         rect.left_top() + Vec2::new(8.0, rect.height() / 2.0),
         Align2::LEFT_CENTER,
-        "Conservación",
+        tr!("Conservation", "Conservación"),
         label_font,
         p.fg_muted,
     );
@@ -560,7 +587,7 @@ fn draw_consensus_row(
     painter.text(
         rect.left_center() + Vec2::new(8.0, 0.0),
         Align2::LEFT_CENTER,
-        "Consenso",
+        tr!("Consensus", "Consenso"),
         FontId::new(11.0, crate::ui::fonts::bold()),
         p.fg,
     );
@@ -596,8 +623,10 @@ fn draw_consensus_row(
         Stroke::new(1.0, p.border),
     );
 
-    response
-        .on_hover_text("Consenso mayoritario: la base más frecuente en cada columna del bloque.");
+    response.on_hover_text(tr!(
+        "Majority consensus: the most frequent base in each column of the block.",
+        "Consenso mayoritario: la base más frecuente en cada columna del bloque."
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -645,7 +674,7 @@ fn draw_sequence_row(
 
     let name_font = FontId::proportional(11.0);
     let display_name = if row.name.trim().is_empty() {
-        "Secuencia sin nombre".to_owned()
+        tr!("Unnamed sequence", "Secuencia sin nombre").to_owned()
     } else {
         row.name.clone()
     };
@@ -717,7 +746,8 @@ fn draw_sequence_row(
         .bytes()
         .filter(|base| *base != b'-' && *base != b'.')
         .count();
-    response.on_hover_text(format!(
+    response.on_hover_text(trf!(
+        "{}\n{} aligned columns · {} residues",
         "{}\n{} columnas alineadas · {} residuos",
         display_name,
         row.sequence.len(),
@@ -1091,7 +1121,10 @@ fn export_alignment(
         .unwrap_or_else(|| "msa".to_owned());
 
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Exportar alineamiento múltiple")
+        .set_title(tr!(
+            "Export multiple alignment",
+            "Exportar alineamiento múltiple"
+        ))
         .set_file_name(format!("{stem}.{extension}"))
         .add_filter(filter_name, filters)
         .save_file()
@@ -1102,11 +1135,12 @@ fn export_alignment(
     match crate::export::write_atomically(&path, contents.as_bytes()) {
         Ok(()) => {
             *error = None;
-            *status = Some(format!("Exported to {}.", path.display()));
+            *status = Some(trf!("Exported to {}.", "Exportado a {}.", path.display()));
         }
         Err(io_error) => {
             *status = None;
-            *error = Some(format!(
+            *error = Some(trf!(
+                "Could not export {}: {io_error}",
                 "No se pudo exportar {}: {io_error}",
                 path.display()
             ));

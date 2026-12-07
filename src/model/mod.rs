@@ -21,9 +21,9 @@ pub enum SeqKind {
 impl SeqKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Dna => "DNA",
-            Self::Rna => "RNA",
-            Self::Protein => "protein",
+            Self::Dna => tr!("DNA", "ADN"),
+            Self::Rna => tr!("RNA", "ARN"),
+            Self::Protein => tr!("protein", "proteína"),
         }
     }
 

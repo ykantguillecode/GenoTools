@@ -165,9 +165,9 @@ impl Enzyme {
     pub fn ends(&self) -> String {
         let d = self.bottom as isize - self.top as isize;
         match d.cmp(&0) {
-            Ordering::Equal => "blunt".to_owned(),
-            Ordering::Greater => format!("5' overhang ({d})"),
-            Ordering::Less => format!("3' overhang ({})", -d),
+            Ordering::Equal => tr!("blunt", "romo").to_owned(),
+            Ordering::Greater => trf!("5' overhang ({d})", "extremo 5' saliente ({d})"),
+            Ordering::Less => trf!("3' overhang ({})", "extremo 3' saliente ({})", -d),
         }
     }
 }

@@ -150,6 +150,8 @@ pub(crate) struct DocumentDerived {
 
     pub predicted_orfs: Vec<Feature>,
 
+    orf_lang: crate::i18n::Lang,
+
     pub lanes: Vec<usize>,
     pub n_lanes: usize,
 
@@ -183,6 +185,7 @@ pub(crate) struct DocumentDerived {
 impl DocumentDerived {
     pub fn new(sequence: &Sequence) -> Self {
         Self {
+            orf_lang: crate::i18n::lang(),
             digest: empty_digest(),
             predicted_orfs: Vec::new(),
 
@@ -537,7 +540,8 @@ impl Document {
             .sum();
 
         if entry_len == 0 || annotated_len != entry_len {
-            self.view.feature_ui.common.message = Some(format!(
+            self.view.feature_ui.common.message = Some(trf!(
+                "The annotated length ({annotated_len} bp) does not match the entry “{}” ({entry_len} bp).",
                 "La longitud anotada ({annotated_len} pb) no coincide con la entrada «{}» ({entry_len} pb).",
                 entry.name
             ));
@@ -565,8 +569,11 @@ impl Document {
                 && existing.ranges == feature.ranges
                 && existing.strand == feature.strand
         }) {
-            self.view.feature_ui.common.message =
-                Some(format!("«{}» ya está anotada.", feature.name));
+            self.view.feature_ui.common.message = Some(trf!(
+                "“{}” is already annotated.",
+                "«{}» ya está anotada.",
+                feature.name
+            ));
             return false;
         }
 
@@ -578,8 +585,11 @@ impl Document {
         self.derived.rebuild_display(&self.data.sequence);
         relayout(&self.view, &mut self.derived);
         self.search.dirty = true;
-        self.view.feature_ui.common.message =
-            Some(format!("«{}» añadida al documento.", feature.name));
+        self.view.feature_ui.common.message = Some(trf!(
+            "“{}” added to the document.",
+            "«{}» añadida al documento.",
+            feature.name
+        ));
 
         true
     }
@@ -1135,6 +1145,7 @@ pub(crate) fn refresh_orfs(
 
         let composition = orf_score::Composition::of(&input);
 
+        derived.orf_lang = crate::i18n::lang();
         derived.predicted_orfs = found
             .into_iter()
             .enumerate()
@@ -1159,6 +1170,17 @@ pub(crate) fn refresh_orfs(
 
 pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     document.flush_analysis(ui.ctx());
+
+    // Los nombres de los ORFs predichos llevan texto traducido.
+    if !document.derived.predicted_orfs.is_empty()
+        && document.derived.orf_lang != crate::i18n::lang()
+    {
+        refresh_orfs(
+            &document.data.sequence,
+            &document.view,
+            &mut document.derived,
+        );
+    }
 
     let changes = display_panel::header(
         ui,

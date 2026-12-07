@@ -17,7 +17,8 @@ impl GenoTools {
         match formats::read_imported_path(&path) {
             Ok(imported) => {
                 if imported.is_empty() {
-                    self.error = Some(format!(
+                    self.error = Some(trf!(
+                        "{}: the file contains no sequences.",
                         "{}: el archivo no contiene secuencias.",
                         home::file_name(&path),
                     ));
@@ -58,9 +59,12 @@ impl GenoTools {
 
                 self.active = self.tabs.len() - 1;
                 if !import_warnings.is_empty() {
-                    self.notice = Some(format!(
-                        "Importación completada con {} advertencias. \
-     Puedes consultarlas en el documento correspondiente.",
+                    self.notice = Some(trn!(
+                        import_warnings.len(),
+                        "Import finished with {} warning. You can review it in its document.",
+                        "Import finished with {} warnings. You can review them in their documents.",
+                        "Importación completada con {} advertencia. Puedes consultarla en el documento correspondiente.",
+                        "Importación completada con {} advertencias. Puedes consultarlas en el documento correspondiente.",
                         import_warnings.len()
                     ));
                 }
@@ -77,7 +81,8 @@ impl GenoTools {
     /// The consensus has no chromatogram of its own, so the editor is opened
     /// without a trace instead of pairing it with the forward read's trace.
     pub(super) fn open_sequence_editor(&mut self, paired: PairedConsensus) {
-        let name = format!(
+        let name = trf!(
+            "{} (consensus)",
             "{} (consenso)",
             paired.sequence.chars().take(20).collect::<String>()
         );
@@ -203,23 +208,23 @@ impl GenoTools {
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::NULL.with("recovery_modal"),
-            "Recuperación disponible",
+            tr!("Recovery available", "Recuperación disponible"),
             overlay::dialog_width(ctx, 440.0),
             |ui| {
                 let mut choice = None;
 
-                ui.label(
-                    "Se ha encontrado una copia de recuperación \
-             con cambios recientes.",
-                );
+                ui.label(tr!(
+                    "A recovery copy with recent changes was found.",
+                    "Se ha encontrado una copia de recuperación con cambios recientes."
+                ));
 
                 ui.add_space(spacing::SP_MD);
 
                 let (recover, discard, secondary) = layout::dialog_action_bar(
                     ui,
-                    "Recuperar copia",
-                    Some("Descartar copia"),
-                    &["Decidir más tarde"],
+                    tr!("Recover copy", "Recuperar copia"),
+                    Some(tr!("Discard copy", "Descartar copia")),
+                    &[tr!("Decide later", "Decidir más tarde")],
                 );
 
                 if recover {
@@ -285,7 +290,13 @@ impl GenoTools {
 
                 self.active = active_document.map(|index| index + 1).unwrap_or(1);
 
-                self.notice = Some("Copia de recuperación restaurada.".to_owned());
+                self.notice = Some(
+                    tr!(
+                        "Recovery copy restored.",
+                        "Copia de recuperación restaurada."
+                    )
+                    .to_owned(),
+                );
             }
 
             Err(error) => {
@@ -332,7 +343,13 @@ impl GenoTools {
                 ..
             }) => {
                 if documents.is_empty() {
-                    self.error = Some("La sesión no contiene documentos.".to_owned());
+                    self.error = Some(
+                        tr!(
+                            "The session contains no documents.",
+                            "La sesión no contiene documentos."
+                        )
+                        .to_owned(),
+                    );
 
                     return;
                 }
@@ -351,9 +368,13 @@ impl GenoTools {
 
                 self.active = active_document.map(|index| index + 1).unwrap_or(1);
 
-                self.notice = Some(format!(
-                    "Sesión abierta: {} documento(s).",
+                self.notice = Some(trn!(
                     self.tabs.len() - 1,
+                    "Session opened: {} document.",
+                    "Session opened: {} documents.",
+                    "Sesión abierta: {} documento.",
+                    "Sesión abierta: {} documentos.",
+                    self.tabs.len() - 1
                 ));
                 self.remember_session(&path);
             }
@@ -430,8 +451,8 @@ impl GenoTools {
         }
 
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Guardar sesión")
-            .add_filter("GenoTools session", &["grsx"]);
+            .set_title(tr!("Save session", "Guardar sesión"))
+            .add_filter(tr!("GenoTools session", "Sesión de GenoTools"), &["grsx"]);
 
         let default_name = document
             .map(|document| format!("{}.grsx", document.data.sequence.name,))
@@ -465,7 +486,11 @@ impl GenoTools {
         if documents.is_empty() {
             return Err(SessionSaveError::InvalidSession {
                 path: None,
-                message: "No hay documentos que guardar.".to_owned(),
+                message: tr!(
+                    "There are no documents to save.",
+                    "No hay documentos que guardar."
+                )
+                .to_owned(),
             });
         }
 
@@ -492,7 +517,7 @@ impl GenoTools {
         let Some(mut path) = target else {
             return Err(SessionSaveError::InvalidSession {
                 path: None,
-                message: "Guardado cancelado.".to_owned(),
+                message: tr!("Save cancelled.", "Guardado cancelado.").to_owned(),
             });
         };
 
@@ -510,7 +535,11 @@ impl GenoTools {
 
         self.error = None;
 
-        self.notice = Some(format!("Sesión guardada en {}.", path.display(),));
+        self.notice = Some(trf!(
+            "Session saved at {}.",
+            "Sesión guardada en {}.",
+            path.display(),
+        ));
 
         Ok(())
     }
@@ -578,7 +607,13 @@ impl GenoTools {
 
         if dirty_indices.is_empty() {
             self.error = None;
-            self.notice = Some("Todos los documentos ya están guardados.".to_owned());
+            self.notice = Some(
+                tr!(
+                    "All documents are already saved.",
+                    "Todos los documentos ya están guardados."
+                )
+                .to_owned(),
+            );
             return;
         }
 
@@ -688,21 +723,30 @@ impl GenoTools {
         self.error = None;
         if failures.is_empty() {
             if cancelled_count == 0 {
-                self.notice =
-                    Some("Todos los documentos modificados se guardaron correctamente.".to_owned());
+                self.notice = Some(
+                    tr!(
+                        "All modified documents were saved.",
+                        "Todos los documentos modificados se guardaron correctamente."
+                    )
+                    .to_owned(),
+                );
             } else if saved_count == 0 {
-                self.notice = Some("Guardado cancelado.".to_owned());
+                self.notice = Some(tr!("Save cancelled.", "Guardado cancelado.").to_owned());
             } else {
-                self.notice = Some(format!(
-                    "Se guardaron {saved_count} documento(s); se canceló el guardado de \
-                     {cancelled_count}."
+                self.notice = Some(trn!(
+                    saved_count,
+                    "{saved_count} document saved; {cancelled_count} cancelled.",
+                    "{saved_count} documents saved; {cancelled_count} cancelled.",
+                    "Se guardó {saved_count} documento; se canceló el guardado de {cancelled_count}.",
+                    "Se guardaron {saved_count} documentos; se canceló el guardado de {cancelled_count}."
                 ));
             }
         } else {
             let details = failures
                 .iter()
                 .map(|failure| {
-                    format!(
+                    trf!(
+                        "“{}” at {}: {}",
                         "«{}» en {}: {}",
                         failure.name,
                         failure.path.display(),
@@ -712,13 +756,21 @@ impl GenoTools {
                 .collect::<Vec<_>>()
                 .join("\n");
             if saved_count > 0 {
-                self.notice = Some(format!(
-                    "Guardado parcial. Fallaron {} documento(s):\n{}",
+                self.notice = Some(trn!(
+                    failures.len(),
+                    "Partial save. {} document failed:\n{}",
+                    "Partial save. {} documents failed:\n{}",
+                    "Guardado parcial. Falló {} documento:\n{}",
+                    "Guardado parcial. Fallaron {} documentos:\n{}",
                     failures.len(),
                     details
                 ));
             } else {
-                self.error = Some(format!("No se pudo guardar ningún documento:\n{}", details));
+                self.error = Some(trf!(
+                    "No document could be saved:\n{}",
+                    "No se pudo guardar ningún documento:\n{}",
+                    details
+                ));
                 self.notice = None;
             }
         }

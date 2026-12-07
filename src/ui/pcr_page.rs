@@ -154,6 +154,7 @@ struct PcrCache {
     options: PcrOptions,
     reaction: TmParams,
     revision: Option<u64>,
+    lang: crate::i18n::Lang,
     results: Arc<PcrResult>,
 }
 
@@ -224,6 +225,7 @@ impl PcrDerived {
                 && cache.reverse == reverse
                 && cache.options == state.options
                 && cache.reaction == *reaction
+                && cache.lang == crate::i18n::lang()
             {
                 return Arc::clone(&cache.results);
             }
@@ -259,6 +261,7 @@ impl PcrDerived {
             options: state.options.clone(),
             reaction: *reaction,
             revision,
+            lang: crate::i18n::lang(),
             results: Arc::clone(&results),
         });
 
@@ -276,7 +279,10 @@ pub(crate) fn show(
     template_source: Option<PathBuf>,
 ) -> Option<Document> {
     if data.sequence.kind != SeqKind::Dna {
-        ui.weak("La PCR solo está disponible para secuencias de ADN.");
+        ui.weak(tr!(
+            "PCR is only available for DNA sequences.",
+            "La PCR solo está disponible para secuencias de ADN."
+        ));
 
         return None;
     }
@@ -292,8 +298,12 @@ pub(crate) fn show(
             ui.add_space(spacing::SP_XS);
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("PCR clásica").family(crate::ui::fonts::bold()));
-                ui.weak(format!(
+                ui.label(
+                    egui::RichText::new(tr!("Standard PCR", "PCR clásica"))
+                        .family(crate::ui::fonts::bold()),
+                );
+                ui.weak(trf!(
+                    "· Template: {} · {} · {} bp",
                     "· Plantilla: {} · {} · {} pb",
                     data.sequence.name,
                     data.sequence.topology.label(),
@@ -306,9 +316,15 @@ pub(crate) fn show(
             if primer_count < 2 {
                 ui.add_space(spacing::SP_SM);
 
-                ui.weak("Se necesitan al menos dos primers guardados en el documento.");
+                ui.weak(tr!(
+                    "At least two primers saved in the document are required.",
+                    "Se necesitan al menos dos primers guardados en el documento."
+                ));
 
-                if ui.link("Ir a la pestaña Primers").clicked() {
+                if ui
+                    .link(tr!("Go to the Primers tab", "Ir a la pestaña Primers"))
+                    .clicked()
+                {
                     view.request_tab = Some(DocTab::Primers);
                 }
 
@@ -336,16 +352,17 @@ pub(crate) fn show(
             let forward_caption = if compact_primers {
                 "F:"
             } else {
-                "Primer directo:"
+                tr!("Forward primer:", "Primer directo:")
             };
             let reverse_caption = if compact_primers {
                 "R:"
             } else {
-                "Primer inverso:"
+                tr!("Reverse primer:", "Primer inverso:")
             };
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(forward_caption).on_hover_text("Primer directo");
+                ui.label(forward_caption)
+                    .on_hover_text(tr!("Forward primer", "Primer directo"));
 
                 egui::ComboBox::from_id_salt("pcr_forward_primer")
                     .selected_text(primer_label(&data.primers[forward_index]))
@@ -361,7 +378,8 @@ pub(crate) fn show(
                         }
                     });
 
-                ui.label(reverse_caption).on_hover_text("Primer inverso");
+                ui.label(reverse_caption)
+                    .on_hover_text(tr!("Reverse primer", "Primer inverso"));
 
                 egui::ComboBox::from_id_salt("pcr_reverse_primer")
                     .selected_text(primer_label(&data.primers[reverse_index]))
@@ -379,7 +397,10 @@ pub(crate) fn show(
             });
 
             if forward_index == reverse_index {
-                ui.weak("Se ha elegido el mismo oligo como directo e inverso.");
+                ui.weak(tr!(
+                    "The same oligo is selected as forward and reverse.",
+                    "Se ha elegido el mismo oligo como directo e inverso."
+                ));
             }
 
             ui.add_space(spacing::SP_XS);
@@ -387,7 +408,7 @@ pub(crate) fn show(
             if ui.available_width() < 430.0 {
                 layout::collapsing_header(
                     ui,
-                    "Opciones de reacción",
+                    tr!("Reaction options", "Opciones de reacción"),
                     "pcr_options_open",
                     false,
                     |ui| options_ui(ui, &mut derived.pcr_state),
@@ -426,7 +447,10 @@ pub(crate) fn show(
 
             if results.products.is_empty() {
                 ui.add_space(spacing::SP_SM);
-                ui.weak("No hay parejas de sitios compatibles con estos primers.");
+                ui.weak(tr!(
+                    "No compatible site pairs for these primers.",
+                    "No hay parejas de sitios compatibles con estos primers."
+                ));
 
                 return;
             }
@@ -440,9 +464,23 @@ pub(crate) fn show(
             ui.add_space(spacing::SP_XS);
 
             ui.weak(format!(
-                "{} pareja(s) de sitios; {} aceptada(s)",
-                results.products.len(),
-                accepted,
+                "{}; {}",
+                trn!(
+                    results.products.len(),
+                    "{} site pair",
+                    "{} site pairs",
+                    "{} pareja de sitios",
+                    "{} parejas de sitios",
+                    results.products.len()
+                ),
+                trn!(
+                    accepted,
+                    "{} accepted",
+                    "{} accepted",
+                    "{} aceptada",
+                    "{} aceptadas",
+                    accepted
+                )
             ));
 
             let selected = derived
@@ -480,8 +518,14 @@ pub(crate) fn show(
                         .striped(true)
                         .show(ui, |ui| {
                             for title in [
-                                "#", "Directo", "Inverso", "Longitud", "Dif.", "3′", "Tm (Δ)",
-                                "Estado",
+                                "#",
+                                tr!("Forward", "Directo"),
+                                tr!("Reverse", "Inverso"),
+                                tr!("Length", "Longitud"),
+                                tr!("Mism.", "Dif."),
+                                "3′",
+                                "Tm (Δ)",
+                                tr!("Status", "Estado"),
                             ] {
                                 ui.label(
                                     egui::RichText::new(title).family(crate::ui::fonts::bold()),
@@ -507,7 +551,7 @@ pub(crate) fn show(
 
                                 ui.monospace(format!("{}", product.forward_site.start + 1));
                                 ui.monospace(format!("{}", product.reverse_site.start + 1));
-                                ui.monospace(format!("{} pb", product.product_len()));
+                                ui.monospace(trf!("{} bp", "{} pb", product.product_len()));
 
                                 ui.monospace(format!(
                                     "{}/{}",
@@ -543,13 +587,13 @@ pub(crate) fn show(
                                 ui.monospace(tm);
 
                                 if product.accepted() {
-                                    ui.colored_label(p.success, "Aceptado");
+                                    ui.colored_label(p.success, tr!("Accepted", "Aceptado"));
                                 } else {
                                     let reason = product
                                         .rejection
                                         .as_ref()
                                         .map(|reason| reason.to_string())
-                                        .unwrap_or_else(|| "rechazado".to_owned());
+                                        .unwrap_or_else(|| tr!("rejected", "rechazado").to_owned());
 
                                     ui.weak(reason);
                                 }
@@ -560,7 +604,8 @@ pub(crate) fn show(
                 });
 
             if total_visible > visible.len() {
-                ui.weak(format!(
+                ui.weak(trf!(
+                    "Showing the first {} of {} pairs.",
                     "Mostrando las primeras {} de {} parejas.",
                     visible.len(),
                     total_visible,
@@ -625,23 +670,32 @@ pub(crate) fn show(
     let can_add_lane = can_open && derived.pcr_state.lanes().len() < MAX_PCR_LANES;
 
     let disabled_reason = if !product.accepted() {
-        "Solo se pueden añadir productos aceptados."
+        tr!(
+            "Only accepted products can be added.",
+            "Solo se pueden añadir productos aceptados."
+        )
     } else if !can_open {
-        "El producto no tiene una secuencia válida."
+        tr!(
+            "The product has no valid sequence.",
+            "El producto no tiene una secuencia válida."
+        )
     } else {
-        "Máximo de carriles PCR alcanzado."
+        tr!(
+            "Maximum number of PCR lanes reached.",
+            "Máximo de carriles PCR alcanzado."
+        )
     };
 
     let compact_actions = ui.available_width() < 430.0;
     let open_label = if compact_actions {
-        "Abrir producto"
+        tr!("Open product", "Abrir producto")
     } else {
-        "Abrir producto como documento"
+        tr!("Open product as document", "Abrir producto como documento")
     };
     let lane_label = if compact_actions {
-        "Añadir al gel"
+        tr!("Add to gel", "Añadir al gel")
     } else {
-        "Añadir carril al gel"
+        add_lane_label()
     };
 
     ui.separator();
@@ -649,7 +703,10 @@ pub(crate) fn show(
         ui.spacing_mut().item_spacing.x = spacing::SP_SM;
 
         if layout::action_button(ui, open_label, layout::ActionKind::Primary, can_open)
-            .on_disabled_hover_text("Solo se pueden abrir productos aceptados.")
+            .on_disabled_hover_text(tr!(
+                "Only accepted products can be opened.",
+                "Solo se pueden abrir productos aceptados."
+            ))
             .clicked()
         {
             match PcrProvenance::from_product(
@@ -664,8 +721,11 @@ pub(crate) fn show(
                     new_document = product_document(data, product, provenance);
 
                     if new_document.is_none() {
-                        derived.pending_message =
-                            Some(Err("El producto no tiene una secuencia válida.".to_owned()));
+                        derived.pending_message = Some(Err(tr!(
+                            "The product has no valid sequence.",
+                            "El producto no tiene una secuencia válida."
+                        )
+                        .to_owned()));
                     }
                 }
 
@@ -684,18 +744,30 @@ pub(crate) fn show(
             );
 
             derived.pending_message = Some(if derived.pcr_state.add_lane(lane) {
-                Ok("Carril PCR añadido al gel.".to_owned())
+                Ok(tr!("PCR lane added to the gel.", "Carril PCR añadido al gel.").to_owned())
             } else {
-                Err("Ese producto ya está en el gel.".to_owned())
+                Err(tr!(
+                    "That product is already on the gel.",
+                    "Ese producto ya está en el gel."
+                )
+                .to_owned())
             });
         }
 
-        if !derived.pcr_state.lanes().is_empty() && ui.link("Ver gel").clicked() {
+        if !derived.pcr_state.lanes().is_empty() && ui.link(view_gel_label()).clicked() {
             view.request_tab = Some(DocTab::Digest);
         }
     });
 
     new_document
+}
+
+fn add_lane_label() -> &'static str {
+    tr!("Add lane to gel", "Añadir carril al gel")
+}
+
+fn view_gel_label() -> &'static str {
+    tr!("View gel", "Ver gel")
 }
 
 fn primer_label(primer: &Primer) -> String {
@@ -705,8 +777,10 @@ fn primer_label(primer: &Primer) -> String {
 fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-        ui.label("Dif. máx.")
-            .on_hover_text("Diferencias máximas en cada región de unión.");
+        ui.label(tr!("Max. mism.", "Dif. máx.")).on_hover_text(tr!(
+            "Maximum mismatches in each binding region.",
+            "Diferencias máximas en cada región de unión."
+        ));
         ui.add(
             egui::DragValue::new(&mut state.options.max_mismatches)
                 .range(0..=3)
@@ -716,8 +790,11 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
         let mut protect = state.options.max_three_prime_mismatches == Some(0);
 
         if ui
-            .checkbox(&mut protect, "Proteger zona 3′")
-            .on_hover_text("No admite diferencias en la ventana 3′.")
+            .checkbox(&mut protect, tr!("Protect 3′ end", "Proteger zona 3′"))
+            .on_hover_text(tr!(
+                "No mismatches allowed in the 3′ window.",
+                "No admite diferencias en la ventana 3′."
+            ))
             .changed()
         {
             state.options.max_three_prime_mismatches = protect.then_some(0);
@@ -725,10 +802,10 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
 
         ui.checkbox(
             &mut state.options.require_exact_three_prime_end,
-            "Base 3′ exacta",
+            tr!("Exact 3′ base", "Base 3′ exacta"),
         );
 
-        ui.label("Ventana 3′");
+        ui.label(tr!("3′ window", "Ventana 3′"));
         ui.add(
             egui::DragValue::new(&mut state.options.three_prime_window)
                 .range(0..=10)
@@ -738,7 +815,7 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-        ui.label("Producto:");
+        ui.label(tr!("Product:", "Producto:"));
         ui.add(
             egui::DragValue::new(&mut state.options.min_product)
                 .range(1..=100_000)
@@ -750,13 +827,22 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
                 .range(1..=100_000)
                 .speed(1.0),
         );
-        ui.label("pb");
+        ui.label(tr!("bp", "pb"));
 
-        ui.checkbox(&mut state.options.circular_products, "Cruzar origen")
-            .on_hover_text("Permite productos que cruzan el origen de la plantilla circular.");
+        ui.checkbox(
+            &mut state.options.circular_products,
+            tr!("Cross origin", "Cruzar origen"),
+        )
+        .on_hover_text(tr!(
+            "Allows products that cross the origin of a circular template.",
+            "Permite productos que cruzan el origen de la plantilla circular."
+        ));
 
-        ui.checkbox(&mut state.show_rejected, "Rechazadas")
-            .on_hover_text("Muestra también las parejas rechazadas y su motivo.");
+        ui.checkbox(&mut state.show_rejected, tr!("Rejected", "Rechazadas"))
+            .on_hover_text(tr!(
+                "Also shows rejected pairs and the reason.",
+                "Muestra también las parejas rechazadas y su motivo."
+            ));
     });
 }
 
@@ -770,7 +856,8 @@ fn product_details(
 ) {
     let p = palette(ui);
     ui.label(
-        egui::RichText::new(format!(
+        egui::RichText::new(trf!(
+            "Selected pair: {} bp, {} bp from template and {} bp from tails",
             "Pareja seleccionada: {} pb, {} pb de plantilla y {} pb de colas",
             product.product_len(),
             product.span_len,
@@ -780,21 +867,24 @@ fn product_details(
     );
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(format!(
+        ui.label(trf!(
+            "Forward: {} at {} ({})",
             "Directo: {} en {} ({})",
             forward.name,
             product.forward_site.start + 1,
             product.forward_site.direction.symbol(),
         ));
 
-        ui.label(format!(
+        ui.label(trf!(
+            "Reverse: {} at {} ({})",
             "Inverso: {} en {} ({})",
             reverse.name,
             product.reverse_site.start + 1,
             product.reverse_site.direction.symbol(),
         ));
 
-        ui.label(format!(
+        ui.label(trf!(
+            "3′ mismatches: {}/{}",
             "Diferencias 3′: {}/{}",
             product.forward_three_prime_mismatches(three_prime_window),
             product.reverse_three_prime_mismatches(three_prime_window),
@@ -802,38 +892,62 @@ fn product_details(
     });
 
     if let (Some(forward_tm), Some(reverse_tm)) = (product.tm_forward, product.tm_reverse) {
-        ui.label(format!(
+        ui.label(trf!(
+            "Tm: {forward_tm:.1} °C and {reverse_tm:.1} °C (Δ {:.1} °C)",
             "Tm: {forward_tm:.1} °C y {reverse_tm:.1} °C (Δ {:.1} °C)",
             (forward_tm - reverse_tm).abs(),
         ));
     }
 
     if product.wraps {
-        ui.weak("El producto cruza el origen de la plantilla circular.");
+        ui.weak(tr!(
+            "The product crosses the origin of the circular template.",
+            "El producto cruza el origen de la plantilla circular."
+        ));
     }
 
     if let Some(reason) = &product.rejection {
-        ui.colored_label(p.danger, format!("No aceptado: {reason}."));
+        ui.colored_label(
+            p.danger,
+            trf!("Not accepted: {reason}.", "No aceptado: {reason}."),
+        );
     }
 
     if let Some(sequence) = &product.sequence {
         ui.monospace(sequence_ends(sequence));
     }
 
-    mismatch_details(ui, "Directo", &product.forward_mismatches, forward);
-    mismatch_details(ui, "Inverso", &product.reverse_mismatches, reverse);
+    mismatch_details(
+        ui,
+        tr!("Forward", "Directo"),
+        &product.forward_mismatches,
+        forward,
+    );
+    mismatch_details(
+        ui,
+        tr!("Reverse", "Inverso"),
+        &product.reverse_mismatches,
+        reverse,
+    );
 
     if product.features.is_empty() {
-        ui.weak("El producto no contiene anotaciones de la plantilla.");
+        ui.weak(tr!(
+            "The product contains no template features.",
+            "El producto no contiene anotaciones de la plantilla."
+        ));
     } else {
-        ui.weak(format!(
+        ui.weak(trf!(
+            "Features transferred: {}",
             "Anotaciones trasladadas: {}",
             product.features.len(),
         ));
     }
 
     if data.provenance.is_some() {
-        ui.weak("La plantilla ya tiene procedencia registrada; no se copia al producto.");
+        ui.weak(tr!(
+            "The template already has recorded history; it is not copied to the product.",
+            "La plantilla ya tiene procedencia registrada; no se copia al producto."
+        ));
     }
 
     for warning in &product.warnings {
@@ -846,14 +960,19 @@ fn mismatch_details(ui: &mut egui::Ui, label: &str, mismatches: &[Mismatch], pri
         return;
     }
 
-    ui.label(format!(
-        "{label} «{}»: {} diferencia(s) en la región de unión.",
-        primer.name,
+    ui.label(trn!(
         mismatches.len(),
+        "{label} “{}”: {} mismatch in the binding region.",
+        "{label} “{}”: {} mismatches in the binding region.",
+        "{label} «{}»: {} diferencia en la región de unión.",
+        "{label} «{}»: {} diferencias en la región de unión.",
+        primer.name,
+        mismatches.len()
     ));
 
     for mismatch in mismatches {
-        ui.monospace(format!(
+        ui.monospace(trf!(
+            "  primer position {}, template base {}: {} → {}",
             "  posición {} del primer, base {} de la plantilla: {} → {}",
             mismatch.primer_index + 1,
             mismatch.reference_pos + 1,
@@ -879,8 +998,12 @@ pub(crate) fn product_document(
     let residues = product.sequence.clone()?;
 
     let sequence = Sequence {
-        name: format!("amplicón de {}", data.sequence.name),
-        description: format!("Producto de PCR de «{}»", data.sequence.name),
+        name: trf!("amplicon of {}", "amplicón de {}", data.sequence.name),
+        description: trf!(
+            "PCR product of “{}”",
+            "Producto de PCR de «{}»",
+            data.sequence.name
+        ),
         kind: SeqKind::Dna,
         topology: Topology::Linear,
         residues,
@@ -967,19 +1090,19 @@ mod tests {
             );
         harness.run();
 
-        harness.get_by_label("Añadir carril al gel").click();
+        harness.get_by_label(add_lane_label()).click();
         harness.run();
         assert_eq!(
             harness.state_mut().derived.pending_message.take(),
-            Some(Ok("Carril PCR añadido al gel.".to_owned())),
+            Some(Ok("PCR lane added to the gel.".to_owned())),
         );
-        harness.get_by_label("Ver gel");
+        harness.get_by_label(view_gel_label());
 
-        harness.get_by_label("Añadir carril al gel").click();
+        harness.get_by_label(add_lane_label()).click();
         harness.run();
         assert_eq!(
             harness.state().derived.pending_message,
-            Some(Err("Ese producto ya está en el gel.".to_owned())),
+            Some(Err("That product is already on the gel.".to_owned())),
         );
     }
 
@@ -1058,7 +1181,7 @@ mod tests {
 
         assert_eq!(document.data.sequence.residues, "CCCCGGGG");
         assert_eq!(document.data.sequence.topology, Topology::Linear);
-        assert!(document.data.sequence.name.contains("amplicón"));
+        assert!(document.data.sequence.name.contains("amplicon"));
         assert_eq!(document.data.sequence.features, product.features);
         match &document.data.provenance {
             Some(Provenance::Pcr(provenance)) => {
@@ -1076,6 +1199,20 @@ mod tests {
         assert!(document.storage.save_path.is_none());
         assert!(document.storage.export_path.is_none());
         assert!(document.storage.source.is_none());
+    }
+
+    #[test]
+    fn pcr_switches_to_spanish() {
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(add_lane_label(), "Añadir carril al gel");
+        let reason = crate::analysis::pcr::RejectReason::TooManyMismatches {
+            found: 1,
+            allowed: 0,
+        };
+        assert_eq!(
+            reason.to_string(),
+            "hay 1 diferencia en la unión y se admiten 0"
+        );
     }
 
     #[test]
@@ -1159,7 +1296,7 @@ mod tests {
                 .data
                 .sequence
                 .name
-                .starts_with("amplicón de Template")
+                .starts_with("amplicon of Template")
         );
     }
 

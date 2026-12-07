@@ -101,14 +101,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut SequenceEditorState) {
         ui.add_space(10.0);
 
         if state.chromatogram_viewer.is_some() {
-            ui.checkbox(&mut state.show_chromatogram, "Mostrar cromatograma");
+            ui.checkbox(
+                &mut state.show_chromatogram,
+                tr!("Show chromatogram", "Mostrar cromatograma"),
+            );
         } else {
-            ui.weak("Sin electroferograma");
+            ui.weak(tr!("No electropherogram", "Sin electroferograma"));
         }
 
         if state.show_chromatogram && state.chromatogram_viewer.is_some() {
             ui.separator();
-            ui.weak("Traces: A=Verde, C=Azul, G=Negro, T=Rojo");
+            ui.weak(tr!(
+                "Traces: A=Green, C=Blue, G=Black, T=Red",
+                "Traces: A=Verde, C=Azul, G=Negro, T=Rojo"
+            ));
         }
     });
 

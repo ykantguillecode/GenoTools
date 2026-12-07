@@ -69,7 +69,8 @@ pub(crate) fn show(
     let command = edit_input::read(ui, &data.sequence, view);
 
     if data.sequence.is_empty() {
-        ui.weak(format!(
+        ui.weak(trf!(
+            "Empty sequence · type bases or paste a sequence ({}).",
             "Secuencia vacía · escribe bases o pega una secuencia ({}).",
             ui.ctx().format_shortcut(&shortcuts::PASTE),
         ));
@@ -87,21 +88,26 @@ pub(crate) fn show(
     let unit = if seq.kind == SeqKind::Protein {
         "aa"
     } else {
-        "pb"
+        tr!("bp", "pb")
     };
 
     ui.horizontal_wrapped(|ui| {
-        ui.weak(format!("Coordenadas: 1–{} {}", seq.len(), unit,));
+        ui.weak(trf!(
+            "Coordinates: 1–{} {}",
+            "Coordenadas: 1–{} {}",
+            seq.len(),
+            unit
+        ));
 
         if seq.kind != SeqKind::Protein {
             ui.separator();
 
-            ui.weak(format!("Topología: {}", seq.topology.label(),));
+            ui.weak(trf!("Topology: {}", "Topología: {}", seq.topology.label()));
         }
 
         ui.separator();
 
-        ui.weak("Numeración base 1");
+        ui.weak(tr!("1-based numbering", "Numeración base 1"));
     });
 
     if seq.kind == SeqKind::Dna && !data.primers.is_empty() {
@@ -378,7 +384,8 @@ pub(crate) fn show(
                             position,
                         )
                     {
-                        let info = format!(
+                        let info = trf!(
+                            "Position: {} | Base: {} | Quality: {} | Traces: A={} C={} G={} T={}",
                             "Posición: {} | Base: {} | Calidad: {} | Traces: A={} C={} G={} T={}",
                             hit.base_index + 1,
                             hit.called_base
@@ -678,11 +685,17 @@ pub(crate) fn show(
                     }
 
                     let action = if wraps {
-                        "\nClic para ir al inicio del sitio. \
-                             La selección circular aún \
-                             no está habilitada."
+                        tr!(
+                            "\nClick to go to the start of the site. \
+                             Circular selection is not available yet.",
+                            "\nClic para ir al inicio del sitio. \
+                             La selección circular aún no está habilitada."
+                        )
                     } else {
-                        "\nClic para seleccionar el sitio."
+                        tr!(
+                            "\nClick to select the site.",
+                            "\nClic para seleccionar el sitio."
+                        )
                     };
 
                     let _ = response.on_hover_text(format!(

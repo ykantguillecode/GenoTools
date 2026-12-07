@@ -37,9 +37,10 @@ impl SessionContainer {
         if !extension.eq_ignore_ascii_case(SESSION_EXTENSION) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!(
+                trf!(
+                    "The session must have the “.{SESSION_EXTENSION}” extension.",
                     "La sesión debe tener extensión \
-                     «.{SESSION_EXTENSION}».",
+                     «.{SESSION_EXTENSION}»."
                 ),
             ));
         }
@@ -111,13 +112,15 @@ pub enum SessionReadError {
 impl std::fmt::Display for SessionReadError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingEntry { entry, .. } => {
-                write!(formatter, "La sesión no contiene «{entry}».",)
-            }
+            Self::MissingEntry { entry, .. } => formatter.write_str(&trf!(
+                "The session does not contain “{entry}”.",
+                "La sesión no contiene «{entry}»."
+            )),
 
-            Self::Io { entry, source } => {
-                write!(formatter, "No se pudo leer «{entry}»: {source}.",)
-            }
+            Self::Io { entry, source } => formatter.write_str(&trf!(
+                "Could not read “{entry}”: {source}.",
+                "No se pudo leer «{entry}»: {source}."
+            )),
         }
     }
 }
@@ -143,7 +146,10 @@ pub fn validate_entry_name(entry: &str) -> Result<(), SessionReadError> {
     if invalid {
         return Err(SessionReadError::Io {
             entry: entry.to_owned(),
-            source: io::Error::new(io::ErrorKind::InvalidInput, "Ruta de entrada no permitida."),
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr!("Entry path not allowed.", "Ruta de entrada no permitida."),
+            ),
         });
     }
 

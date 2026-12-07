@@ -97,7 +97,7 @@ impl SequencingAccumulator {
             total_bytes,
             files_completed: 0,
             total_files: paths.len(),
-            current_phase: "Leyendo".to_string(),
+            current_phase: tr!("Reading", "Leyendo").to_string(),
         }
     }
 
@@ -116,7 +116,10 @@ impl SequencingAccumulator {
         match ext.as_str() {
             "fastq" | "fq" | "gz" => self.process_file(path, cancel, progress),
             "ab1" | "abi" => self.process_abi_file(path, cancel, progress),
-            _ => Err(format!("Formato no soportado: .{ext}")),
+            _ => Err(trf!(
+                "Unsupported format: .{ext}",
+                "Formato no soportado: .{ext}"
+            )),
         }
     }
 
@@ -127,10 +130,16 @@ impl SequencingAccumulator {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
-        self.current_phase = "Leyendo".to_string();
+        self.current_phase = tr!("Reading", "Leyendo").to_string();
 
-        let reader =
-            open_fastq(path).map_err(|e| format!("No se pudo abrir {}: {}", path.display(), e))?;
+        let reader = open_fastq(path).map_err(|e| {
+            trf!(
+                "Could not open {}: {}",
+                "No se pudo abrir {}: {}",
+                path.display(),
+                e
+            )
+        })?;
         let mut fastq_reader = FastqReader::new(reader, self.options.quality_encoding);
         fastq_reader.set_path(path);
 
@@ -145,7 +154,7 @@ impl SequencingAccumulator {
             .map_err(|e| e.to_string())?
         {
             if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled".to_string());
+                return Err(tr!("Cancelled", "Cancelado").to_string());
             }
 
             self.process_record(&record);
@@ -214,16 +223,27 @@ impl SequencingAccumulator {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
-        self.current_phase = "Leyendo (ABI)".to_string();
+        self.current_phase = tr!("Reading (ABI)", "Leyendo (ABI)").to_string();
 
-        let mut dataset =
-            open_abi(path).map_err(|e| format!("No se pudo abrir {}: {}", path.display(), e))?;
+        let mut dataset = open_abi(path).map_err(|e| {
+            trf!(
+                "Could not open {}: {}",
+                "No se pudo abrir {}: {}",
+                path.display(),
+                e
+            )
+        })?;
 
-        let (sequence, qualities, chromatogram) = read_base_calls(&mut *dataset, path)
-            .map_err(|e| format!("Error leyendo base calls: {e}"))?;
+        let (sequence, qualities, chromatogram) =
+            read_base_calls(&mut *dataset, path).map_err(|e| {
+                trf!(
+                    "Error reading base calls: {e}",
+                    "Error leyendo base calls: {e}"
+                )
+            })?;
 
         if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_string());
+            return Err(tr!("Cancelled", "Cancelado").to_string());
         }
 
         // Process the single ABI record
@@ -371,7 +391,7 @@ impl SequencingAccumulator {
 
     /// Build the final report.
     pub fn finalize(mut self) -> SequencingReport {
-        self.current_phase = "Calculando".to_string();
+        self.current_phase = tr!("Computing", "Calculando").to_string();
         self.check_cycle_limit();
 
         let cycles: Vec<CycleMetrics> = (0..MAX_TRACKED_CYCLES)
@@ -453,7 +473,7 @@ impl SequencingAccumulator {
             estimated_errors,
         };
 
-        // Dataset name from first file or "Secuenciación"
+        // Dataset name from first file or tr!("Sequencing", "Secuenciación")
         let dataset_name = self
             .file_summaries
             .first()
@@ -461,9 +481,9 @@ impl SequencingAccumulator {
                 f.path
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("Secuenciación")
+                    .unwrap_or(tr!("Sequencing", "Secuenciación"))
             })
-            .unwrap_or("Secuenciación")
+            .unwrap_or(tr!("Sequencing", "Secuenciación"))
             .to_string();
 
         // Compute consensus sequence
@@ -632,13 +652,13 @@ pub fn analyze_paths(
             bytes_processed: accumulator.bytes_processed,
             total_bytes: accumulator.total_bytes,
             reads_processed: accumulator.reads,
-            phase: "Leyendo".to_string(),
+            phase: tr!("Reading", "Leyendo").to_string(),
         });
 
         accumulator.process_any(path, cancel, progress)?;
 
         if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_string());
+            return Err(tr!("Cancelled", "Cancelado").to_string());
         }
     }
 
@@ -648,7 +668,7 @@ pub fn analyze_paths(
         bytes_processed: accumulator.total_bytes,
         total_bytes: accumulator.total_bytes,
         reads_processed: accumulator.reads,
-        phase: "Finalizando".to_string(),
+        phase: tr!("Finishing", "Finalizando").to_string(),
     });
 
     Ok(accumulator.finalize())
@@ -684,7 +704,9 @@ pub fn analyze_paired_paths(
         {
             match process_paired_files(&pair.forward, reverse_path, options, cancel) {
                 Ok(paired_consensus) => paired_consensuses.push(paired_consensus),
-                Err(_) if cancel.load(Ordering::Relaxed) => return Err("Cancelled".to_string()),
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    return Err(tr!("Cancelled", "Cancelado").to_string());
+                }
                 Err(reason) => report.warnings.push(SequencingWarning::PairFailed {
                     forward: pair.forward.clone(),
                     reverse: reverse_path.clone(),
@@ -721,8 +743,12 @@ fn process_paired_files(
     let forward_report = forward_accumulator.finalize();
     let reverse_report = reverse_accumulator.finalize();
 
-    let forward_consensus = forward_report.consensus.ok_or("No forward consensus")?;
-    let reverse_consensus = reverse_report.consensus.ok_or("No reverse consensus")?;
+    let forward_consensus = forward_report
+        .consensus
+        .ok_or(tr!("No forward consensus", "No hay consenso forward"))?;
+    let reverse_consensus = reverse_report
+        .consensus
+        .ok_or(tr!("No reverse consensus", "No hay consenso reverse"))?;
 
     // Reverse complement the reverse consensus
     let reverse_complement_seq = reverse_complement(&reverse_consensus.sequence, false);
@@ -739,7 +765,7 @@ fn process_paired_files(
         &config,
         cancel,
     )
-    .ok_or("Alignment cancelled")?;
+    .ok_or(tr!("Alignment cancelled", "Alineamiento cancelado"))?;
 
     // Build consensus from alignment
     let (consensus_seq, consensus_qual, consensus_conf, consensus_cov) = build_paired_consensus(

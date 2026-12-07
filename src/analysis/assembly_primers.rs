@@ -42,32 +42,58 @@ pub enum ExternalPrimerError {
 impl std::fmt::Display for ExternalPrimerError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyProduct => write!(formatter, "el producto está vacío"),
+            Self::EmptyProduct => write!(
+                formatter,
+                "{}",
+                trf!("the product is empty", "el producto está vacío")
+            ),
 
             Self::PrimerTooShort { side, binding_len } => write!(
                 formatter,
-                "el primer {side} tiene una región de unión de {binding_len} base(s); \
-                 se requieren al menos 2"
+                "{}",
+                trn!(
+                    *binding_len,
+                    "the {side} primer has a binding region of {binding_len} base; at least 2 are required",
+                    "the {side} primer has a binding region of {binding_len} bases; at least 2 are required",
+                    "el primer {side} tiene una región de unión de {binding_len} base; se requieren al menos 2",
+                    "el primer {side} tiene una región de unión de {binding_len} bases; se requieren al menos 2"
+                )
             ),
 
             Self::InvalidPrimer { side } => write!(
                 formatter,
-                "el primer {side} solo puede contener A, C, G y T en la región de unión"
+                "{}",
+                trf!(
+                    "the {side} primer may only contain A, C, G and T in the binding region",
+                    "el primer {side} solo puede contener A, C, G y T en la región de unión"
+                )
             ),
 
             Self::ForwardNotAtStart => write!(
                 formatter,
-                "el primer forward no coincide exactamente con el inicio del producto"
+                "{}",
+                trf!(
+                    "the forward primer does not match the start of the product exactly",
+                    "el primer forward no coincide exactamente con el inicio del producto"
+                )
             ),
 
             Self::ReverseNotAtEnd => write!(
                 formatter,
-                "el primer reverse no coincide exactamente con el final del producto"
+                "{}",
+                trf!(
+                    "the reverse primer does not match the end of the product exactly",
+                    "el primer reverse no coincide exactamente con el final del producto"
+                )
             ),
 
             Self::OverlappingSites => write!(
                 formatter,
-                "los sitios de los primers externos se solapan en el producto"
+                "{}",
+                trf!(
+                    "the external primer sites overlap in the product",
+                    "los sitios de los primers externos se solapan en el producto"
+                )
             ),
         }
     }
@@ -212,13 +238,21 @@ pub fn design_internal_primers(
     options: &DesignOptions,
 ) -> Result<Vec<InternalPrimer>, String> {
     if fragments.len() < 2 {
-        return Err("Se necesitan al menos dos fragmentos.".to_owned());
+        return Err(tr!(
+            "At least two fragments are needed.",
+            "Se necesitan al menos dos fragmentos."
+        )
+        .to_owned());
     }
 
     if assembly.junctions.len() + 1 != fragments.len()
         || assembly.placements.len() != fragments.len()
     {
-        return Err("El ensamblaje no coincide con los fragmentos.".to_owned());
+        return Err(tr!(
+            "The assembly does not match the fragments.",
+            "El ensamblaje no coincide con los fragmentos."
+        )
+        .to_owned());
     }
 
     validate_design_options(options)?;
@@ -229,25 +263,39 @@ pub fn design_internal_primers(
         let left_index = junction.left;
         let right_index = junction.right;
 
-        let left = oriented_residues(
-            fragments
-                .get(left_index)
-                .ok_or_else(|| "Falta el fragmento izquierdo de una unión.".to_owned())?,
-        );
+        let left = oriented_residues(fragments.get(left_index).ok_or_else(|| {
+            tr!(
+                "The left fragment of a junction is missing.",
+                "Falta el fragmento izquierdo de una unión."
+            )
+            .to_owned()
+        })?);
 
-        let right = oriented_residues(
-            fragments
-                .get(right_index)
-                .ok_or_else(|| "Falta el fragmento derecho de una unión.".to_owned())?,
-        );
+        let right = oriented_residues(fragments.get(right_index).ok_or_else(|| {
+            tr!(
+                "The right fragment of a junction is missing.",
+                "Falta el fragmento derecho de una unión."
+            )
+            .to_owned()
+        })?);
 
         let overlap = assembly
             .residues
             .get(junction.product_start..junction.product_end)
-            .ok_or_else(|| "La unión no tiene coordenadas válidas en el producto.".to_owned())?;
+            .ok_or_else(|| {
+                tr!(
+                    "The junction has no valid coordinates in the product.",
+                    "La unión no tiene coordenadas válidas en el producto."
+                )
+                .to_owned()
+            })?;
 
         if overlap.is_empty() {
-            return Err("Una unión tiene un solapamiento vacío.".to_owned());
+            return Err(tr!(
+                "A junction has an empty overlap.",
+                "Una unión tiene un solapamiento vacío."
+            )
+            .to_owned());
         }
 
         let left_name = &fragments[left_index].sequence.name;
@@ -255,28 +303,41 @@ pub fn design_internal_primers(
 
         let forward_binding = if junction.kind == JunctionKind::Designed {
             best_forward_binding(&right, 0, reaction, options).ok_or_else(|| {
-                format!(
+                trf!(
+                    "There is no valid internal forward primer for fragment {}.",
                     "No hay un primer forward interno válido para el fragmento {}.",
                     right_index + 1,
                 )
             })?
         } else {
-            let left_end = left
-                .len()
-                .checked_sub(overlap.len())
-                .ok_or_else(|| "El solapamiento consume el fragmento izquierdo.".to_owned())?;
+            let left_end = left.len().checked_sub(overlap.len()).ok_or_else(|| {
+                tr!(
+                    "The overlap consumes the left fragment.",
+                    "El solapamiento consume el fragmento izquierdo."
+                )
+                .to_owned()
+            })?;
 
             if left_end == 0 {
-                return Err("El solapamiento consume el fragmento izquierdo.".to_owned());
+                return Err(tr!(
+                    "The overlap consumes the left fragment.",
+                    "El solapamiento consume el fragmento izquierdo."
+                )
+                .to_owned());
             }
 
             if right.len() <= overlap.len() {
-                return Err("El solapamiento consume el fragmento derecho.".to_owned());
+                return Err(tr!(
+                    "The overlap consumes the right fragment.",
+                    "El solapamiento consume el fragmento derecho."
+                )
+                .to_owned());
             }
 
             let reverse_binding = best_reverse_binding(&left, left_end, reaction, options)
                 .ok_or_else(|| {
-                    format!(
+                    trf!(
+                        "There is no valid internal reverse primer for fragment {}.",
                         "No hay un primer reverse interno válido para el fragmento {}.",
                         left_index + 1,
                     )
@@ -300,7 +361,8 @@ pub fn design_internal_primers(
             });
 
             best_forward_binding(&right, overlap.len(), reaction, options).ok_or_else(|| {
-                format!(
+                trf!(
+                    "There is no valid internal forward primer for fragment {}.",
                     "No hay un primer forward interno válido para el fragmento {}.",
                     right_index + 1,
                 )
@@ -447,7 +509,11 @@ fn validate_design_options(options: &DesignOptions) -> Result<(), String> {
         || options.preferred_len < options.min_len
         || options.preferred_len > options.max_len
     {
-        return Err("Revisa las longitudes de los primers internos.".to_owned());
+        return Err(tr!(
+            "Check the internal primer lengths.",
+            "Revisa las longitudes de los primers internos."
+        )
+        .to_owned());
     }
 
     if options.min_tm > options.max_tm
@@ -457,7 +523,11 @@ fn validate_design_options(options: &DesignOptions) -> Result<(), String> {
             .iter()
             .all(|value| value.is_finite())
     {
-        return Err("Revisa los límites de Tm de los primers internos.".to_owned());
+        return Err(tr!(
+            "Check the internal primer Tm limits.",
+            "Revisa los límites de Tm de los primers internos."
+        )
+        .to_owned());
     }
 
     if options.min_gc < 0.0
@@ -467,7 +537,11 @@ fn validate_design_options(options: &DesignOptions) -> Result<(), String> {
             .iter()
             .all(|value| value.is_finite())
     {
-        return Err("Revisa los límites de GC de los primers internos.".to_owned());
+        return Err(tr!(
+            "Check the internal primer GC limits.",
+            "Revisa los límites de GC de los primers internos."
+        )
+        .to_owned());
     }
 
     Ok(())

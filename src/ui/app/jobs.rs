@@ -33,26 +33,30 @@ impl GenoTools {
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::NULL.with("unsaved_modal"),
-            "Cambios pendientes",
+            tr!("Unsaved changes", "Cambios pendientes"),
             overlay::dialog_width(ctx, 430.0),
             |ui| {
                 let mut choice = None;
 
-                ui.label(format!("«{name}» contiene cambios sin guardar.",));
+                ui.label(trf!(
+                    "“{name}” has unsaved changes.",
+                    "«{name}» contiene cambios sin guardar."
+                ));
 
                 ui.weak(
-                    "Guardar conserva la secuencia, las anotaciones, los primers \
-                 y las condiciones de PCR en un archivo .grsx. Exportar a \
-                 FASTA o GenBank no conserva todos esos datos.",
+                    tr!("Save keeps the sequence, annotations, primers and PCR conditions in a .grsx file. Exporting to FASTA or GenBank does not keep all of that data.", "Guardar conserva la secuencia, las anotaciones, los primers y las condiciones de PCR en un archivo .grsx. Exportar a FASTA o GenBank no conserva todos esos datos."),
                 );
 
                 ui.add_space(spacing::SP_MD);
 
                 let (save, discard, secondary) = layout::dialog_action_bar(
                     ui,
-                    "Guardar",
-                    Some("Descartar y cerrar"),
-                    &["Exportar secuencia…", "Cancelar"],
+                    tr!("Save", "Guardar"),
+                    Some(tr!("Discard and close", "Descartar y cerrar")),
+                    &[
+                        tr!("Export sequence…", "Exportar secuencia…"),
+                        tr!("Cancel", "Cancelar"),
+                    ],
                 );
 
                 if save {
@@ -146,12 +150,13 @@ impl GenoTools {
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::NULL.with("open_session_modal"),
-            "Cambios pendientes",
+            tr!("Unsaved changes", "Cambios pendientes"),
             overlay::dialog_width(ctx, 460.0),
             |ui| {
                 let mut choice = None;
 
-                ui.label(format!(
+                ui.label(trf!(
+                    "You are about to open “{}”. These documents have unsaved changes:",
                     "Vas a abrir «{}». Estos documentos contienen cambios sin guardar:",
                     home::file_name(&path),
                 ));
@@ -163,17 +168,16 @@ impl GenoTools {
                 ui.add_space(spacing::SP_SM);
 
                 ui.weak(
-                    "Guardar escribe la sesión completa en un archivo .grsx. \
-                 Descartar perderá los cambios de los documentos actuales.",
+                    tr!("Save writes the whole session to a .grsx file. Discard loses the changes in the current documents.", "Guardar escribe la sesión completa en un archivo .grsx. Descartar perderá los cambios de los documentos actuales."),
                 );
 
                 ui.add_space(spacing::SP_MD);
 
                 let (save, discard, secondary) = layout::dialog_action_bar(
                     ui,
-                    "Guardar y abrir",
-                    Some("Descartar y abrir"),
-                    &["Cancelar"],
+                    tr!("Save and open", "Guardar y abrir"),
+                    Some(tr!("Discard and open", "Descartar y abrir")),
+                    &[tr!("Cancel", "Cancelar")],
                 );
 
                 if save {
@@ -239,8 +243,13 @@ impl GenoTools {
                 self.active = self.tabs.len() - 1;
 
                 self.error = None;
-                self.notice =
-                    Some("Producto de ensamblaje abierto en una pestaña nueva.".to_owned());
+                self.notice = Some(
+                    tr!(
+                        "Assembly product opened in a new tab.",
+                        "Producto de ensamblaje abierto en una pestaña nueva."
+                    )
+                    .to_owned(),
+                );
             }
 
             Some(AssemblyAction::AddPrimer(addition)) => self.add_assembly_primer(addition),
@@ -260,7 +269,13 @@ impl GenoTools {
 
         if let Some(result) = output {
             if self.background_job.is_some() {
-                self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                self.error = Some(
+                    tr!(
+                        "A job is already running. Wait for it or cancel it.",
+                        "Ya hay un trabajo en curso. Espera o cancélalo."
+                    )
+                    .to_owned(),
+                );
                 return;
             }
 
@@ -280,7 +295,13 @@ impl GenoTools {
 
         if let Some(request) = output {
             if self.background_job.is_some() {
-                self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                self.error = Some(
+                    tr!(
+                        "A job is already running. Wait for it or cancel it.",
+                        "Ya hay un trabajo en curso. Espera o cancélalo."
+                    )
+                    .to_owned(),
+                );
                 return;
             }
 
@@ -291,7 +312,13 @@ impl GenoTools {
 
             self.background_job = Some(BackgroundJob::start(JobRequest::Sequencing(job)));
             self.error = None;
-            self.notice = Some("Análisis de secuenciación iniciado en segundo plano.".to_owned());
+            self.notice = Some(
+                tr!(
+                    "Sequencing analysis started in the background.",
+                    "Análisis de secuenciación iniciado en segundo plano."
+                )
+                .to_owned(),
+            );
         }
     }
 
@@ -300,7 +327,7 @@ impl GenoTools {
             self.alignment_dialog
                 .manual_query_name
                 .clone()
-                .unwrap_or_else(|| "Secuencia manual".to_string())
+                .unwrap_or_else(|| tr!("Manual sequence", "Secuencia manual").to_string())
         } else if let Some(idx) = self.alignment_dialog.query_doc {
             self.tabs
                 .get(idx)
@@ -308,9 +335,9 @@ impl GenoTools {
                     Tab::Sequence(doc) => Some(doc.data.sequence.name.clone()),
                     _ => None,
                 })
-                .unwrap_or_else(|| "Desconocido".to_string())
+                .unwrap_or_else(|| tr!("Unknown", "Desconocido").to_string())
         } else {
-            "Desconocido".to_string()
+            tr!("Unknown", "Desconocido").to_string()
         };
 
         let job = PairwiseJob {
@@ -324,7 +351,13 @@ impl GenoTools {
 
         self.background_job = Some(BackgroundJob::start(JobRequest::Pairwise(job)));
         self.error = None;
-        self.notice = Some("Alineamiento iniciado en segundo plano.".to_owned());
+        self.notice = Some(
+            tr!(
+                "Alignment started in the background.",
+                "Alineamiento iniciado en segundo plano."
+            )
+            .to_owned(),
+        );
     }
 
     pub(super) fn start_msa_job(&mut self, request: MsaRequest) {
@@ -335,7 +368,13 @@ impl GenoTools {
 
         self.background_job = Some(BackgroundJob::start(JobRequest::Msa(job)));
         self.error = None;
-        self.notice = Some("Alineamiento múltiple iniciado en segundo plano.".to_owned());
+        self.notice = Some(
+            tr!(
+                "Multiple alignment started in the background.",
+                "Alineamiento múltiple iniciado en segundo plano."
+            )
+            .to_owned(),
+        );
     }
 
     /// Inicia el escaneo pendiente del documento, si no hay otro trabajo.
@@ -361,14 +400,24 @@ impl GenoTools {
         };
 
         if start >= end {
-            document.view.feature_ui.common.message =
-                Some("El rango de búsqueda está vacío.".to_owned());
+            document.view.feature_ui.common.message = Some(
+                tr!(
+                    "The search range is empty.",
+                    "El rango de búsqueda está vacío."
+                )
+                .to_owned(),
+            );
             return;
         }
 
         if document.data.sequence.kind == SeqKind::Protein {
-            document.view.feature_ui.common.message =
-                Some("La biblioteca de features comunes es de nucleótidos.".to_owned());
+            document.view.feature_ui.common.message = Some(
+                tr!(
+                    "The common feature library is for nucleotides.",
+                    "La biblioteca de features comunes es de nucleótidos."
+                )
+                .to_owned(),
+            );
             return;
         }
 
@@ -383,7 +432,13 @@ impl GenoTools {
 
         document.view.feature_ui.common.panel_open = true;
         document.view.feature_ui.common.show_on_map = true;
-        document.view.feature_ui.common.message = Some("Buscando features comunes…".to_owned());
+        document.view.feature_ui.common.message = Some(
+            tr!(
+                "Searching for common features…",
+                "Buscando features comunes…"
+            )
+            .to_owned(),
+        );
         self.background_job = Some(BackgroundJob::start(JobRequest::CommonScan(job)));
         self.error = None;
     }
@@ -479,7 +534,11 @@ impl GenoTools {
                 self.active = self.tabs.len() - 1;
                 self.error = None;
                 self.notice = Some(
-                    "Alineamiento completado. Resultados abiertos en una pestaña nueva.".to_owned(),
+                    tr!(
+                        "Alignment complete. Results opened in a new tab.",
+                        "Alineamiento completado. Resultados abiertos en una pestaña nueva."
+                    )
+                    .to_owned(),
                 );
             }
             JobResult::Msa(Ok(result)) => {
@@ -488,13 +547,16 @@ impl GenoTools {
                 self.active = self.tabs.len() - 1;
                 self.error = None;
                 self.notice = Some(
-                    "Alineamiento múltiple completado. Resultados abiertos en una pestaña nueva."
+                    tr!("Multiple alignment complete. Results opened in a new tab.", "Alineamiento múltiple completado. Resultados abiertos en una pestaña nueva.")
                         .to_owned(),
                 );
             }
             JobResult::Msa(Err(error)) => {
                 self.notice = None;
-                self.error = Some(format!("No se pudo alinear: {error}"));
+                self.error = Some(trf!(
+                    "Could not align: {error}",
+                    "No se pudo alinear: {error}"
+                ));
             }
             JobResult::CommonScan {
                 doc_tab,
@@ -508,8 +570,13 @@ impl GenoTools {
                 };
 
                 if document.history.version != revision {
-                    document.view.feature_ui.common.message =
-                        Some("El documento cambió; descarta el resultado del escaneo.".to_owned());
+                    document.view.feature_ui.common.message = Some(
+                        tr!(
+                            "The document changed; discard the scan result.",
+                            "El documento cambió; descarta el resultado del escaneo."
+                        )
+                        .to_owned(),
+                    );
                     return;
                 }
 
@@ -517,14 +584,22 @@ impl GenoTools {
                 document.derived.common_feature_matches = matches;
                 document.view.feature_ui.common.panel_open = true;
                 document.view.feature_ui.common.show_on_map = true;
-                document.view.feature_ui.common.message = Some(format!(
-                    "{count} coincidencia(s) en el rango {}..{}.",
+                document.view.feature_ui.common.message = Some(trn!(
+                    count,
+                    "{count} match in range {}..{}.",
+                    "{count} matches in range {}..{}.",
+                    "{count} coincidencia en el rango {}..{}.",
+                    "{count} coincidencias en el rango {}..{}.",
                     start + 1,
                     end
                 ));
                 let name = document.data.sequence.name.clone();
-                self.notice = Some(format!(
-                    "{count} coincidencia(s) de features comunes en «{name}»."
+                self.notice = Some(trn!(
+                    count,
+                    "{count} common feature match in “{name}”.",
+                    "{count} common feature matches in “{name}”.",
+                    "{count} coincidencia de features comunes en «{name}».",
+                    "{count} coincidencias de features comunes en «{name}»."
                 ));
                 self.error = None;
             }
@@ -543,7 +618,11 @@ impl GenoTools {
                 if docs_changed || document.history.version != revision {
                     document.view.feature_ui.fail_alignments(
                         &feature,
-                        "El documento cambió; vuelve a calcular los alineamientos.".to_owned(),
+                        tr!(
+                            "The document changed; calculate the alignments again.",
+                            "El documento cambió; vuelve a calcular los alineamientos."
+                        )
+                        .to_owned(),
                     );
                     return;
                 }
@@ -575,14 +654,18 @@ impl GenoTools {
             } => {
                 let Some((alignment, reversed)) = best else {
                     self.notice = None;
-                    self.error = Some(format!(
+                    self.error = Some(trf!(
+                        "No local match for “{name}” was found in “{target_name}”.",
                         "No se encontró una coincidencia local para «{name}» en «{target_name}»."
                     ));
                     return;
                 };
 
                 let label = if reversed {
-                    format!("{name} (reverse complement)")
+                    trf!(
+                        "{name} (reverse complement)",
+                        "{name} (complemento inverso)"
+                    )
                 } else {
                     name.clone()
                 };
@@ -597,7 +680,8 @@ impl GenoTools {
                     ))));
                 self.active = self.tabs.len() - 1;
                 self.error = None;
-                self.notice = Some(format!(
+                self.notice = Some(trf!(
+                    "Best local match of “{name}” in “{target_name}”: {target_start}..{target_end}.",
                     "Mejor coincidencia local de «{name}» en «{target_name}»: {target_start}..{target_end}."
                 ));
             }
@@ -612,7 +696,7 @@ impl GenoTools {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.view.feature_ui.cancel_alignments();
                 }
-                self.notice = Some("Trabajo cancelado.".to_owned());
+                self.notice = Some(tr!("Job cancelled.", "Trabajo cancelado.").to_owned());
             }
             JobResult::Sequencing(result) => match *result {
                 Ok(report) => {
@@ -622,13 +706,16 @@ impl GenoTools {
                     self.active = self.tabs.len() - 1;
                     self.error = None;
                     self.notice = Some(
-                            "Análisis de secuenciación completado. Resultados abiertos en una pestaña nueva."
+                            tr!("Sequencing analysis complete. Results opened in a new tab.", "Análisis de secuenciación completado. Resultados abiertos en una pestaña nueva.")
                                 .to_owned(),
                         );
                 }
                 Err(error) => {
                     self.notice = None;
-                    self.error = Some(format!("No se pudo analizar: {error}"));
+                    self.error = Some(trf!(
+                        "Could not analyze: {error}",
+                        "No se pudo analizar: {error}"
+                    ));
                 }
             },
             JobResult::Autosave { success, error } => {
@@ -641,7 +728,8 @@ impl GenoTools {
                     self.autosave_retry_at = None;
                     self.autosave_backoff = AUTOSAVE_BACKOFF_INITIAL;
                 } else if let Some(error) = error {
-                    self.notice = Some(format!(
+                    self.notice = Some(trf!(
+                        "Could not autosave: {error}. Retrying in {} s.",
                         "No se pudo autoguardar: {error}. Se reintentará en {} s.",
                         self.autosave_backoff.as_secs()
                     ));
@@ -689,7 +777,7 @@ impl GenoTools {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.button("Cancelar").clicked() {
+                                        if ui.button(tr!("Cancel", "Cancelar")).clicked() {
                                             cancel = true;
                                         }
                                     },
@@ -706,7 +794,7 @@ impl GenoTools {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.view.feature_ui.cancel_alignments();
                 }
-                self.notice = Some("Trabajo cancelado.".to_owned());
+                self.notice = Some(tr!("Job cancelled.", "Trabajo cancelado.").to_owned());
                 return;
             }
         }
@@ -743,12 +831,24 @@ impl GenoTools {
                 let target_name = document.data.sequence.name.clone();
 
                 if target.is_empty() {
-                    self.error = Some("El documento no contiene una secuencia.".to_owned());
+                    self.error = Some(
+                        tr!(
+                            "The document has no sequence.",
+                            "El documento no contiene una secuencia."
+                        )
+                        .to_owned(),
+                    );
                     return;
                 }
 
                 if self.background_job.is_some() {
-                    self.error = Some("Ya hay un trabajo en curso. Espera o cancélalo.".to_owned());
+                    self.error = Some(
+                        tr!(
+                            "A job is already running. Wait for it or cancel it.",
+                            "Ya hay un trabajo en curso. Espera o cancélalo."
+                        )
+                        .to_owned(),
+                    );
                     return;
                 }
 
@@ -761,7 +861,13 @@ impl GenoTools {
                 };
                 self.background_job = Some(BackgroundJob::start(JobRequest::FindSimilar(job)));
                 self.error = None;
-                self.notice = Some("Buscando coincidencia en segundo plano…".to_owned());
+                self.notice = Some(
+                    tr!(
+                        "Searching for a match in the background…",
+                        "Buscando coincidencia en segundo plano…"
+                    )
+                    .to_owned(),
+                );
             }
             FeatureRequest::Extract {
                 name,
@@ -776,10 +882,11 @@ impl GenoTools {
                         _ => None,
                     })
                     .unwrap_or_else(|| "document".to_owned());
-                let name = self.available_document_name(&format!("{name} extract"));
+                let name =
+                    self.available_document_name(&trf!("{name} extract", "{name} (extracto)"));
                 let sequence = Sequence {
                     name: name.clone(),
-                    description: format!("Extracted from {source_name}"),
+                    description: trf!("Extracted from {source_name}", "Extraído de {source_name}"),
                     kind,
                     topology: crate::model::Topology::Linear,
                     residues: sequence,
@@ -790,7 +897,10 @@ impl GenoTools {
                 self.tabs.push(Tab::sequence(Document::new(sequence)));
                 self.active = self.tabs.len() - 1;
                 self.error = None;
-                self.notice = Some(format!("Feature extraída en el documento «{name}»."));
+                self.notice = Some(trf!(
+                    "Feature extracted into document “{name}”.",
+                    "Feature extraída en el documento «{name}»."
+                ));
             }
         }
     }
@@ -811,7 +921,8 @@ impl GenoTools {
         let document_name = document.data.sequence.name.clone();
 
         self.error = None;
-        self.notice = Some(format!(
+        self.notice = Some(trf!(
+            "Primer “{name}” added to document “{document_name}”.",
             "Primer «{name}» añadido al documento «{document_name}»."
         ));
     }

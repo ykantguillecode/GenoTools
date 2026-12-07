@@ -11,26 +11,39 @@ pub fn markdown(data: &DocumentData) -> String {
     if !sequence.description.is_empty() {
         output.push_str(&format!("{}\n\n", sequence.description));
     }
-    output.push_str("## Sequence\n\n");
-    output.push_str(&format!("- Type: {}\n", sequence.kind.label()));
-    output.push_str(&format!("- Topology: {}\n", sequence.topology.label()));
-    output.push_str(&format!(
+    output.push_str(tr!("## Sequence\n\n", "## Secuencia\n\n"));
+    output.push_str(&trf!("- Type: {}\n", "- Tipo: {}\n", sequence.kind.label()));
+    output.push_str(&trf!(
+        "- Topology: {}\n",
+        "- Topología: {}\n",
+        sequence.topology.label()
+    ));
+    output.push_str(&trf!(
         "- Length: {} {}\n",
+        "- Longitud: {} {}\n",
         sequence.len(),
         sequence.kind.unit()
     ));
     if matches!(sequence.kind, SeqKind::Dna | SeqKind::Rna) {
-        output.push_str(&format!(
+        output.push_str(&trf!(
             "- GC content: {:.2}%\n",
+            "- Contenido GC: {:.2}%\n",
             gc_content(&sequence.residues)
         ));
     }
-    output.push_str(&format!("- Annotations: {}\n\n", sequence.features.len()));
+    output.push_str(&trf!(
+        "- Annotations: {}\n\n",
+        "- Anotaciones: {}\n\n",
+        sequence.features.len()
+    ));
 
     if sequence.features.is_empty() {
-        output.push_str("## Annotations\n\nNone.\n\n");
+        output.push_str(tr!(
+            "## Annotations\n\nNone.\n\n",
+            "## Anotaciones\n\nNinguna.\n\n"
+        ));
     } else {
-        output.push_str("## Annotations\n\n");
+        output.push_str(tr!("## Annotations\n\n", "## Anotaciones\n\n"));
         for feature in &sequence.features {
             let ranges = feature
                 .ranges
@@ -38,8 +51,9 @@ pub fn markdown(data: &DocumentData) -> String {
                 .map(|range| format!("[{}, {})", range.start, range.end))
                 .collect::<Vec<_>>()
                 .join(", ");
-            output.push_str(&format!(
+            output.push_str(&trf!(
                 "- **{}** ({}, strand {}, coordinates {})\n",
+                "- **{}** ({}, hebra {}, coordenadas {})\n",
                 feature.name,
                 feature.kind,
                 feature.strand.symbol(),
@@ -49,43 +63,57 @@ pub fn markdown(data: &DocumentData) -> String {
         output.push('\n');
     }
 
-    output.push_str("## Primers\n\n");
+    output.push_str(tr!("## Primers\n\n", "## Primers\n\n"));
     if data.primers.is_empty() {
-        output.push_str("None.\n\n");
+        output.push_str(tr!("None.\n\n", "Ninguno.\n\n"));
     } else {
         for primer in &data.primers {
             let color = primer
                 .color
                 .map(|rgb| format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]))
-                .unwrap_or_else(|| "automatic".to_owned());
-            output.push_str(&format!(
+                .unwrap_or_else(|| tr!("automatic", "automático").to_owned());
+            output.push_str(&trf!(
                 "- **{}**: `{}`; tail length {}; color {}\n",
-                primer.name, primer.sequence, primer.tail_len, color
+                "- **{}**: `{}`; longitud de cola {}; color {}\n",
+                primer.name,
+                primer.sequence,
+                primer.tail_len,
+                color
             ));
         }
         output.push('\n');
     }
 
-    output.push_str("## PCR conditions\n\n");
-    output.push_str(&format!(
+    output.push_str(tr!("## PCR conditions\n\n", "## Condiciones de PCR\n\n"));
+    output.push_str(&trf!(
         "- Oligo concentration: {} nM\n",
+        "- Concentración de oligo: {} nM\n",
         data.reaction.oligo_nm
     ));
-    output.push_str(&format!(
+    output.push_str(&trf!(
         "- Monovalent salt: {} mM\n",
+        "- Sal monovalente: {} mM\n",
         data.reaction.mono_mm
     ));
-    output.push_str(&format!("- Magnesium: {} mM\n", data.reaction.mg_mm));
-    output.push_str(&format!("- dNTP: {} mM\n\n", data.reaction.dntp_mm));
+    output.push_str(&trf!(
+        "- Magnesium: {} mM\n",
+        "- Magnesio: {} mM\n",
+        data.reaction.mg_mm
+    ));
+    output.push_str(&trf!(
+        "- dNTP: {} mM\n\n",
+        "- dNTP: {} mM\n\n",
+        data.reaction.dntp_mm
+    ));
 
     if let Some(provenance) = &data.provenance {
         output.push_str(&provenance_markdown(provenance));
     }
 
     if sequence.warnings.is_empty() {
-        output.push_str("## Warnings\n\nNone.\n");
+        output.push_str(tr!("## Warnings\n\nNone.\n", "## Avisos\n\nNinguno.\n"));
     } else {
-        output.push_str("## Warnings\n\n");
+        output.push_str(tr!("## Warnings\n\n", "## Avisos\n\n"));
         for warning in &sequence.warnings {
             output.push_str(&format!("- {warning}\n"));
         }
@@ -94,19 +122,22 @@ pub fn markdown(data: &DocumentData) -> String {
 }
 
 fn provenance_markdown(provenance: &Provenance) -> String {
-    let mut output = String::from("## Provenance\n\n");
+    let mut output = String::from(tr!("## Provenance\n\n", "## Procedencia\n\n"));
 
     match provenance {
         Provenance::Pcr(pcr) => {
-            output.push_str("- Method: PCR\n");
+            output.push_str(tr!("- Method: PCR\n", "- Método: PCR\n"));
 
-            output.push_str(&format!(
+            output.push_str(&trf!(
                 "- Created: {} (GenoTools {})\n",
-                pcr.created_at, pcr.application,
+                "- Creado: {} (GenoTools {})\n",
+                pcr.created_at,
+                pcr.application,
             ));
 
-            output.push_str(&format!(
+            output.push_str(&trf!(
                 "- Template: **{}** ({}, {} bp); fingerprint `{}`\n",
+                "- Plantilla: **{}** ({}, {} pb); huella `{}`\n",
                 pcr.template.name,
                 pcr.template.topology.label(),
                 pcr.template.length,
@@ -114,34 +145,47 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             ));
 
             if let Some(source) = &pcr.template.source {
-                output.push_str(&format!("- Template source: `{}`\n", source.display()));
+                output.push_str(&trf!(
+                    "- Template source: `{}`\n",
+                    "- Origen de la plantilla: `{}`\n",
+                    source.display()
+                ));
             }
 
-            output.push_str(&primer_ref_line("Forward primer", &pcr.forward));
+            output.push_str(&primer_ref_line(
+                tr!("Forward primer", "Primer directo"),
+                &pcr.forward,
+            ));
 
-            output.push_str(&primer_ref_line("Reverse primer", &pcr.reverse));
+            output.push_str(&primer_ref_line(
+                tr!("Reverse primer", "Primer inverso"),
+                &pcr.reverse,
+            ));
 
-            output.push_str(&format!("- Product length: {} bp\n", pcr.product_len));
+            output.push_str(&trf!(
+                "- Product length: {} bp\n",
+                "- Longitud del producto: {} pb\n",
+                pcr.product_len
+            ));
 
-            output.push_str(&format!(
-                "- Parameters: max mismatches {}; 3′ window {}; \
+            output.push_str(&trf!("- Parameters: max mismatches {}; 3′ window {}; \
                  max 3′ mismatches {}; exact 3′ end {}; product {}–{} bp; \
-                 circular products {}\n\n",
+                 circular products {}\n\n", "- Parámetros: diferencias máximas {}; ventana 3′ {}; diferencias 3′ máximas {}; extremo 3′ exacto {}; producto {}–{} pb; productos circulares {}\n\n",
                 pcr.parameters.max_mismatches,
                 pcr.parameters.three_prime_window,
                 pcr.parameters
                     .max_three_prime_mismatches
                     .map(|value| value.to_string())
-                    .unwrap_or_else(|| "none".to_owned()),
+                    .unwrap_or_else(|| tr!("none", "ninguno").to_owned()),
                 if pcr.parameters.require_exact_three_prime_end {
-                    "yes"
+                    tr!("yes", "sí")
                 } else {
                     "no"
                 },
                 pcr.parameters.min_product,
                 pcr.parameters.max_product,
                 if pcr.parameters.circular_products {
-                    "yes"
+                    tr!("yes", "sí")
                 } else {
                     "no"
                 },
@@ -149,26 +193,39 @@ fn provenance_markdown(provenance: &Provenance) -> String {
         }
 
         Provenance::Overlap(overlap) => {
-            output.push_str("- Method: Overlap extension PCR\n");
+            output.push_str(tr!(
+                "- Method: Overlap extension PCR\n",
+                "- Método: PCR por extensión de solapamiento\n"
+            ));
 
-            output.push_str(&format!(
+            output.push_str(&trf!(
                 "- Created: {} (GenoTools {})\n",
-                overlap.created_at, overlap.application,
+                "- Creado: {} (GenoTools {})\n",
+                overlap.created_at,
+                overlap.application,
             ));
 
-            output.push_str(&format!("- Product length: {} bp\n", overlap.product_len));
+            output.push_str(&trf!(
+                "- Product length: {} bp\n",
+                "- Longitud del producto: {} pb\n",
+                overlap.product_len
+            ));
 
-            output.push_str(&format!(
+            output.push_str(&trf!(
                 "- Parameters: overlap {}–{} bp\n",
-                overlap.parameters.min_overlap, overlap.parameters.max_overlap,
+                "- Parámetros: solapamiento {}–{} pb\n",
+                overlap.parameters.min_overlap,
+                overlap.parameters.max_overlap,
             ));
 
-            output.push_str("- Fragments, in assembly order:\n");
+            output.push_str(tr!(
+                "- Fragments, in assembly order:\n",
+                "- Fragmentos, en orden de ensamblaje:\n"
+            ));
 
             for (index, fragment) in overlap.fragments.iter().enumerate() {
-                output.push_str(&format!(
-                    "  {}. **{}** ({}, {} bp, {}, overlap with previous {} bp); \
-                     fingerprint `{}`\n",
+                output.push_str(&trf!("  {}. **{}** ({}, {} bp, {}, overlap with previous {} bp); \
+                     fingerprint `{}`\n", "  {}. **{}** ({}, {} pb, {}, solapamiento con el anterior {} pb); huella `{}`\n",
                     index + 1,
                     fragment.name,
                     fragment.topology.label(),
@@ -179,16 +236,21 @@ fn provenance_markdown(provenance: &Provenance) -> String {
                 ));
 
                 if let Some(source) = &fragment.source {
-                    output.push_str(&format!("     Source: `{}`\n", source.display()));
+                    output.push_str(&trf!(
+                        "     Source: `{}`\n",
+                        "     Origen: `{}`\n",
+                        source.display()
+                    ));
                 }
             }
 
             if !overlap.designed_junctions.is_empty() {
-                output.push_str("- Designed junctions:\n");
+                output.push_str(tr!("- Designed junctions:\n", "- Uniones diseñadas:\n"));
 
                 for junction in &overlap.designed_junctions {
-                    output.push_str(&format!(
+                    output.push_str(&trf!(
                         "  - **{} → {}**: `{}` ({} bp), added by the right forward primer\n",
+                        "  - **{} → {}**: `{}` ({} pb), añadido por el primer forward derecho\n",
                         overlap
                             .fragments
                             .get(junction.left)
@@ -206,14 +268,15 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             }
 
             if let Some(external) = &overlap.external_primers {
-                output.push_str("- External primers:\n");
+                output.push_str(tr!("- External primers:\n", "- Primers externos:\n"));
 
                 for (label, primer) in [
-                    ("Forward", &external.forward),
-                    ("Reverse", &external.reverse),
+                    (tr!("Forward", "Directo"), &external.forward),
+                    (tr!("Reverse", "Inverso"), &external.reverse),
                 ] {
-                    output.push_str(&format!(
+                    output.push_str(&trf!(
                         "  - {}: **{}** `{}` (tail {} nt, document «{}», site {} {})\n",
+                        "  - {}: **{}** `{}` (cola {} nt, documento «{}», sitio {} {})\n",
                         label,
                         primer.name,
                         primer.sequence,
@@ -224,7 +287,11 @@ fn provenance_markdown(provenance: &Provenance) -> String {
                     ));
 
                     if let Some(source) = &primer.source {
-                        output.push_str(&format!("     Source: `{}`\n", source.display()));
+                        output.push_str(&trf!(
+                            "     Source: `{}`\n",
+                            "     Origen: `{}`\n",
+                            source.display()
+                        ));
                     }
                 }
             }
@@ -232,7 +299,9 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             output.push('\n');
         }
 
-        Provenance::Unknown => output.push_str("- Method: unknown\n\n"),
+        Provenance::Unknown => {
+            output.push_str(tr!("- Method: unknown\n\n", "- Método: desconocido\n\n"))
+        }
     }
 
     output
@@ -240,19 +309,27 @@ fn provenance_markdown(provenance: &Provenance) -> String {
 
 fn primer_ref_line(label: &str, primer: &PrimerRef) -> String {
     let site = match (primer.site_start, primer.site_direction) {
-        (Some(start), Some(direction)) => format!(", site {start} ({})", direction.symbol()),
-        (Some(start), None) => format!(", site {start}"),
+        (Some(start), Some(direction)) => trf!(
+            ", site {start} ({})",
+            ", sitio {start} ({})",
+            direction.symbol()
+        ),
+        (Some(start), None) => trf!(", site {start}", ", sitio {start}"),
         _ => String::new(),
     };
 
-    format!(
+    trn!(
+        primer.mismatches.len(),
         "- {}: **{}** `{}` (tail {} nt{}, {} mismatch(es))\n",
+        "- {}: **{}** `{}` (tail {} nt{}, {} mismatch(es))\n",
+        "- {}: **{}** `{}` (cola {} nt{}, {} diferencia)\n",
+        "- {}: **{}** `{}` (cola {} nt{}, {} diferencias)\n",
         label,
         primer.name,
         primer.sequence,
         primer.tail_len,
         site,
-        primer.mismatches.len(),
+        primer.mismatches.len()
     )
 }
 

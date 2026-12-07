@@ -31,7 +31,7 @@ pub(crate) fn show_pcr_panel(
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("PCR").family(crate::ui::fonts::bold()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Abrir PCR").clicked() {
+                    if ui.button(tr!("Open PCR", "Abrir PCR")).clicked() {
                         view.pcr_page_open = true;
                     }
                 });
@@ -40,15 +40,21 @@ pub(crate) fn show_pcr_panel(
             ui.add_space(spacing::SP_XS);
 
             if seq.kind != SeqKind::Dna {
-                ui.weak("La PCR solo está disponible para secuencias de ADN.");
+                ui.weak(tr!(
+                    "PCR is only available for DNA sequences.",
+                    "La PCR solo está disponible para secuencias de ADN."
+                ));
                 return;
             }
 
             let primer_count = primers.len();
 
             if primer_count < 2 {
-                ui.weak("Se necesitan al menos dos primers guardados.");
-                if ui.link("Ir a Primers").clicked() {
+                ui.weak(tr!(
+                    "At least two saved primers are required.",
+                    "Se necesitan al menos dos primers guardados."
+                ));
+                if ui.link(tr!("Go to Primers", "Ir a Primers")).clicked() {
                     view.request_tab = Some(crate::ui::doc_tabs::DocTab::Primers);
                 }
                 return;
@@ -95,18 +101,36 @@ pub(crate) fn show_pcr_panel(
 
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
-                    "{} pareja(s) · {} aceptada(s)",
-                    result.products.len(),
-                    accepted.len()
+                    "{} · {}",
+                    trn!(
+                        result.products.len(),
+                        "{} pair",
+                        "{} pairs",
+                        "{} pareja",
+                        "{} parejas",
+                        result.products.len()
+                    ),
+                    trn!(
+                        accepted.len(),
+                        "{} accepted",
+                        "{} accepted",
+                        "{} aceptada",
+                        "{} aceptadas",
+                        accepted.len()
+                    )
                 ));
             });
 
             let Some(product) = accepted.first() else {
-                ui.weak("Sin producto aceptado con la pareja actual.");
+                ui.weak(tr!(
+                    "No accepted product with the current pair.",
+                    "Sin producto aceptado con la pareja actual."
+                ));
                 return;
             };
 
-            ui.weak(format!(
+            ui.weak(trf!(
+                "Product: {} bp · {}..{}",
                 "Producto: {} pb · {}..{}",
                 product.product_len(),
                 product.template_start + 1,
@@ -115,7 +139,13 @@ pub(crate) fn show_pcr_panel(
 
             let lane_count = derived.pcr_state.lanes().len();
             if lane_count > 0 {
-                ui.weak(format!("{lane_count} carril(es) PCR en el gel."));
+                ui.weak(trn!(
+                    lane_count,
+                    "{lane_count} PCR lane on the gel.",
+                    "{lane_count} PCR lanes on the gel.",
+                    "{lane_count} carril PCR en el gel.",
+                    "{lane_count} carriles PCR en el gel."
+                ));
             }
         });
 }
@@ -138,14 +168,17 @@ pub(crate) fn show_gel_panel(
             ui.set_min_height(300.0);
 
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Gel de agarosa").family(crate::ui::fonts::bold()));
+                ui.label(
+                    egui::RichText::new(tr!("Agarose gel", "Gel de agarosa"))
+                        .family(crate::ui::fonts::bold()),
+                );
             });
 
             ui.separator();
 
             // Ladder and agarose selection
             ui.horizontal_wrapped(|ui| {
-                ui.label("Marcador:");
+                ui.label(tr!("Ladder:", "Marcador:"));
 
                 egui::ComboBox::from_id_salt("gel_ladder_combo")
                     .selected_text(view.ladder.label())
@@ -155,7 +188,7 @@ pub(crate) fn show_gel_panel(
                         }
                     });
 
-                ui.label("Agarosa:");
+                ui.label(tr!("Agarose:", "Agarosa:"));
 
                 egui::ComboBox::from_id_salt("gel_agarose_combo")
                     .selected_text(view.agarose.label())
@@ -166,7 +199,10 @@ pub(crate) fn show_gel_panel(
                     });
             });
 
-            ui.checkbox(&mut view.show_uncut, "Carril sin digerir");
+            ui.checkbox(
+                &mut view.show_uncut,
+                tr!("Uncut lane", "Carril sin digerir"),
+            );
 
             ui.separator();
 
@@ -185,7 +221,12 @@ pub(crate) fn show_gel_panel(
             let mut lanes = build_lanes(seq, &selected, &derived.digest.sites);
 
             if view.show_uncut {
-                let mut lane = make_lane("Sin digerir".to_owned(), n, circular, Vec::new());
+                let mut lane = make_lane(
+                    tr!("Uncut", "Sin digerir").to_owned(),
+                    n,
+                    circular,
+                    Vec::new(),
+                );
                 lane.kind = LaneKind::Uncut;
                 lanes.insert(0, lane);
             }
@@ -204,7 +245,7 @@ pub(crate) fn show_gel_panel(
             }
 
             if lanes.is_empty() {
-                ui.weak("No hay carriles para mostrar");
+                ui.weak(tr!("No lanes to show", "No hay carriles para mostrar"));
                 return;
             }
 
@@ -306,7 +347,7 @@ fn render_gel(ui: &mut egui::Ui, lanes: &[Lane], ladder: Ladder, agarose: Agaros
     painter.text(
         egui::Pos2::new(lane_x(0) + lane_width / 2.0, rect.bottom() - 10.0),
         egui::Align2::CENTER_CENTER,
-        "Marcador",
+        tr!("Ladder", "Marcador"),
         small.clone(),
         dim,
     );

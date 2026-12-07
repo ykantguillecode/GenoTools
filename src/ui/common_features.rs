@@ -42,15 +42,24 @@ pub(crate) fn placement_for_add(
     entry_len: usize,
 ) -> Result<AddPlacement, String> {
     if entry_len == 0 {
-        return Err("La entrada de la biblioteca no tiene secuencia.".to_owned());
+        return Err(tr!(
+            "The library entry has no sequence.",
+            "La entrada de la biblioteca no tiene secuencia."
+        )
+        .to_owned());
     }
 
     if sequence_len == 0 {
-        return Err("La secuencia del documento está vacía.".to_owned());
+        return Err(tr!(
+            "The document sequence is empty.",
+            "La secuencia del documento está vacía."
+        )
+        .to_owned());
     }
 
     if entry_len > sequence_len {
-        return Err(format!(
+        return Err(trf!(
+            "The entry is {entry_len} bp long, but the sequence is only {sequence_len} bp.",
             "La entrada mide {entry_len} pb, pero la secuencia solo tiene {sequence_len} pb."
         ));
     }
@@ -65,7 +74,8 @@ pub(crate) fn placement_for_add(
             } else {
                 (
                     start,
-                    Some(format!(
+                    Some(trf!(
+                        "The selection was {selected_len} bp and the entry is {entry_len} bp; the whole entry was annotated at {}..{}.",
                         "La selección medía {selected_len} pb y la entrada mide {entry_len} pb; se anotó la entrada completa en {}..{}.",
                         start + 1,
                         start + entry_len
@@ -82,7 +92,8 @@ pub(crate) fn placement_for_add(
                 let start = sequence_len - entry_len;
                 (
                     start,
-                    Some(format!(
+                    Some(trf!(
+                        "There were not {entry_len} bp from the cursor; the whole entry was annotated at {}..{}.",
                         "No había {entry_len} pb desde el cursor; se anotó la entrada completa en {}..{}.",
                         start + 1,
                         start + entry_len
@@ -176,19 +187,26 @@ pub(crate) fn panel(ui: &mut egui::Ui, view: &mut SeqViewState, derived: &Docume
 
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!(
+                    egui::RichText::new(trf!(
+                        "Common features ({})",
                         "Features comunes ({})",
                         derived.common_feature_matches.len()
                     ))
                     .family(crate::ui::fonts::bold()),
                 );
-                ui.checkbox(&mut common.show_on_map, "Mostrar en el mapa");
+                ui.checkbox(
+                    &mut common.show_on_map,
+                    tr!("Show on map", "Mostrar en el mapa"),
+                );
 
-                if ui.button("Escanear documento").clicked() {
+                if ui
+                    .button(tr!("Scan document", "Escanear documento"))
+                    .clicked()
+                {
                     scan = Some(ScanScope::Document);
                 }
 
-                if ui.button("Biblioteca…").clicked() {
+                if ui.button(tr!("Library…", "Biblioteca…")).clicked() {
                     common.browser_open = true;
                 }
             });
@@ -200,7 +218,10 @@ pub(crate) fn panel(ui: &mut egui::Ui, view: &mut SeqViewState, derived: &Docume
             ui.separator();
 
             if derived.common_feature_matches.is_empty() {
-                ui.weak("No hay resultados. Escanea la secuencia para buscar features conocidas.");
+                ui.weak(tr!(
+                    "No results. Scan the sequence to look for known features.",
+                    "No hay resultados. Escanea la secuencia para buscar features conocidas."
+                ));
                 return;
             }
 
@@ -213,11 +234,11 @@ pub(crate) fn panel(ui: &mut egui::Ui, view: &mut SeqViewState, derived: &Docume
                         .num_columns(6)
                         .spacing([12.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Nombre").weak());
-                            ui.label(RichText::new("Tipo").weak());
-                            ui.label(RichText::new("Posición").weak());
-                            ui.label(RichText::new("Identidad").weak());
-                            ui.label(RichText::new("Hebra").weak());
+                            ui.label(RichText::new(tr!("Name", "Nombre")).weak());
+                            ui.label(RichText::new(tr!("Type", "Tipo")).weak());
+                            ui.label(RichText::new(tr!("Position", "Posición")).weak());
+                            ui.label(RichText::new(tr!("Identity", "Identidad")).weak());
+                            ui.label(RichText::new(tr!("Strand", "Hebra")).weak());
                             ui.label("");
                             ui.end_row();
 
@@ -234,7 +255,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, view: &mut SeqViewState, derived: &Docume
                                 ui.label(format!("{:.1} %", hit.identity));
                                 ui.label(hit.strand.symbol());
 
-                                if ui.small_button("Anotar").clicked() {
+                                if ui.small_button(tr!("Annotate", "Anotar")).clicked() {
                                     annotate = Some(derived.common_feature_matches[index].clone());
                                 }
 
@@ -275,7 +296,7 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
     WindowFrame::show_window(
         ctx,
         egui::Id::unique("common_features_library"),
-        "Biblioteca de features",
+        tr!("Feature library", "Biblioteca de features"),
         width,
         Some(height),
         true,
@@ -284,17 +305,29 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
             let search_width = (ui.available_width() * 0.35).clamp(140.0, 280.0);
             let list_width = (ui.available_width() * 0.38).clamp(160.0, 300.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label("Buscar");
+                ui.label(tr!("Search", "Buscar"));
                 ui.add(
                     egui::TextEdit::singleline(&mut common.browser_query)
-                        .hint_text("nombre, descripción, etiqueta u organismo")
+                        .hint_text(tr!(
+                            "name, description, tag or organism",
+                            "nombre, descripción, etiqueta u organismo"
+                        ))
                         .desired_width(search_width),
                 );
 
                 egui::ComboBox::from_id_salt("common_features_type_filter")
-                    .selected_text(common.browser_type.as_deref().unwrap_or("Todos los tipos"))
+                    .selected_text(
+                        common
+                            .browser_type
+                            .as_deref()
+                            .unwrap_or(tr!("All types", "Todos los tipos")),
+                    )
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut common.browser_type, None, "Todos los tipos");
+                        ui.selectable_value(
+                            &mut common.browser_type,
+                            None,
+                            tr!("All types", "Todos los tipos"),
+                        );
                         for kind in library.types() {
                             ui.selectable_value(&mut common.browser_type, Some(kind.clone()), kind);
                         }
@@ -305,10 +338,14 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                         common
                             .browser_tag
                             .as_deref()
-                            .unwrap_or("Todas las etiquetas"),
+                            .unwrap_or(tr!("All tags", "Todas las etiquetas")),
                     )
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut common.browser_tag, None, "Todas las etiquetas");
+                        ui.selectable_value(
+                            &mut common.browser_tag,
+                            None,
+                            tr!("All tags", "Todas las etiquetas"),
+                        );
                         for tag in library.tags() {
                             ui.selectable_value(&mut common.browser_tag, Some(tag.clone()), tag);
                         }
@@ -369,11 +406,14 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                     if let Some(entry) = library.entries().get(selected)
                         && layout::action_button(
                             ui,
-                            "Añadir al documento",
+                            tr!("Add to document", "Añadir al documento"),
                             layout::ActionKind::Primary,
                             can_add,
                         )
-                        .on_hover_text("Añade la feature en el cursor o en la selección actual")
+                        .on_hover_text(tr!(
+                            "Adds the feature at the cursor or the current selection",
+                            "Añade la feature en el cursor o en la selección actual"
+                        ))
                         .clicked()
                     {
                         match placement_for_add(
@@ -401,7 +441,10 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(list_width);
-                    ui.label(egui::RichText::new("Biblioteca").family(crate::ui::fonts::bold()));
+                    ui.label(
+                        egui::RichText::new(tr!("Library", "Biblioteca"))
+                            .family(crate::ui::fonts::bold()),
+                    );
 
                     egui::ScrollArea::vertical()
                         .id_salt("common_features_library_list")
@@ -440,12 +483,18 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             if !filtered.contains(&selected) {
-                                ui.weak("Ninguna feature seleccionada.");
+                                ui.weak(tr!(
+                                    "No feature selected.",
+                                    "Ninguna feature seleccionada."
+                                ));
                                 return;
                             }
 
                             let Some(entry) = library.entries().get(selected) else {
-                                ui.weak("Ninguna feature seleccionada.");
+                                ui.weak(tr!(
+                                    "No feature selected.",
+                                    "Ninguna feature seleccionada."
+                                ));
                                 return;
                             };
 
@@ -528,6 +577,6 @@ mod tests {
     fn placement_rejects_entry_longer_than_sequence() {
         let error = placement_for_add(5, None, 0, 6).unwrap_err();
 
-        assert!(error.contains("6 pb"));
+        assert!(error.contains("6 bp"));
     }
 }

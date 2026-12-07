@@ -50,45 +50,39 @@ pub enum SessionLoadError {
 impl std::fmt::Display for SessionLoadError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Open { path, source } => {
-                write!(
-                    formatter,
-                    "No se pudo abrir «{}»: {source}.",
-                    path.display(),
-                )
-            }
+            Self::Open { path, source } => formatter.write_str(&trf!(
+                "Could not open “{}”: {source}.",
+                "No se pudo abrir «{}»: {source}.",
+                path.display()
+            )),
 
-            Self::Read { path, source } => {
-                write!(formatter, "No se pudo leer «{}»: {source}.", path.display(),)
-            }
+            Self::Read { path, source } => formatter.write_str(&trf!(
+                "Could not read “{}”: {source}.",
+                "No se pudo leer «{}»: {source}.",
+                path.display()
+            )),
 
-            Self::Manifest { path, source } => {
-                write!(
-                    formatter,
-                    "El manifiesto de «{}» no es válido: {source}.",
-                    path.display(),
-                )
-            }
+            Self::Manifest { path, source } => formatter.write_str(&trf!(
+                "The manifest of “{}” is not valid: {source}.",
+                "El manifiesto de «{}» no es válido: {source}.",
+                path.display()
+            )),
 
             Self::Document {
                 path,
                 entry,
                 source,
-            } => {
-                write!(
-                    formatter,
-                    "El documento «{entry}» de «{}» no es válido: {source}.",
-                    path.display(),
-                )
-            }
+            } => formatter.write_str(&trf!(
+                "The document “{entry}” in “{}” is not valid: {source}.",
+                "El documento «{entry}» de «{}» no es válido: {source}.",
+                path.display()
+            )),
 
-            Self::Invalid { path, message } => {
-                write!(
-                    formatter,
-                    "La sesión «{}» no es válida: {message}.",
-                    path.display(),
-                )
-            }
+            Self::Invalid { path, message } => formatter.write_str(&trf!(
+                "The session “{}” is not valid: {message}.",
+                "La sesión «{}» no es válida: {message}.",
+                path.display()
+            )),
         }
     }
 }
@@ -163,7 +157,10 @@ fn read_manifest<R: std::io::Read + std::io::Seek>(
     if !reader.contains(MANIFEST_ENTRY) {
         return Err(SessionLoadError::Invalid {
             path: path.to_path_buf(),
-            message: format!("Falta «{MANIFEST_ENTRY}».",),
+            message: trf!(
+                "“{MANIFEST_ENTRY}” is missing.",
+                "Falta «{MANIFEST_ENTRY}»."
+            ),
         });
     }
 
@@ -188,7 +185,10 @@ fn read_document<R: std::io::Read + std::io::Seek>(
     if !reader.contains(entry) {
         return Err(SessionLoadError::Invalid {
             path: path.to_path_buf(),
-            message: format!("Falta el documento «{entry}».",),
+            message: trf!(
+                "The document “{entry}” is missing.",
+                "Falta el documento «{entry}»."
+            ),
         });
     }
 

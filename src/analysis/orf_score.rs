@@ -17,8 +17,8 @@ impl Organism {
 
     pub fn label(self) -> &'static str {
         match self {
-            Organism::Bacterial => "Bacterial (Shine-Dalgarno)",
-            Organism::Eukaryotic => "Eukaryotic (Kozak)",
+            Organism::Bacterial => tr!("Bacterial (Shine-Dalgarno)", "Bacteriana (Shine-Dalgarno)"),
+            Organism::Eukaryotic => tr!("Eukaryotic (Kozak)", "Eucariota (Kozak)"),
         }
     }
 }

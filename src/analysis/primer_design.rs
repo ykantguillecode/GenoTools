@@ -127,12 +127,12 @@ pub fn design_pairs(
     let comparisons = forward
         .len()
         .checked_mul(reverse.len())
-        .ok_or_else(|| "Demasiados candidatos.".to_owned())?;
+        .ok_or_else(|| tr!("Too many candidates.", "Demasiados candidatos.").to_owned())?;
 
     if comparisons > MAX_PAIR_COMPARISONS {
-        return Err(format!(
-            "La búsqueda produciría {} combinaciones. \
-             Reduce el flanco o estrecha los filtros de longitud, Tm o GC.",
+        return Err(trf!(
+            "The search would produce {} combinations. Reduce the flank or narrow the length, Tm or GC filters.",
+            "La búsqueda produciría {} combinaciones. Reduce el flanco o estrecha los filtros de longitud, Tm o GC.",
             comparisons,
         ));
     }
@@ -268,15 +268,27 @@ fn validate(
     options: &DesignOptions,
 ) -> Result<(), String> {
     if seq.kind != SeqKind::Dna {
-        return Err("El diseño está disponible para ADN.".to_owned());
+        return Err(tr!(
+            "Primer design is available for DNA.",
+            "El diseño está disponible para ADN."
+        )
+        .to_owned());
     }
 
     if !seq.residues.is_ascii() {
-        return Err("La referencia contiene caracteres no ASCII.".to_owned());
+        return Err(tr!(
+            "The reference contains non-ASCII characters.",
+            "La referencia contiene caracteres no ASCII."
+        )
+        .to_owned());
     }
 
     if target.start >= target.end || target.end > seq.len() {
-        return Err("Selecciona una región objetivo válida.".to_owned());
+        return Err(tr!(
+            "Select a valid target region.",
+            "Selecciona una región objetivo válida."
+        )
+        .to_owned());
     }
 
     if options.min_len < 2
@@ -285,7 +297,11 @@ fn validate(
         || options.preferred_len < options.min_len
         || options.preferred_len > options.max_len
     {
-        return Err("Revisa las longitudes mínima, preferida y máxima.".to_owned());
+        return Err(tr!(
+            "Check the minimum, optimal and maximum lengths.",
+            "Revisa las longitudes mínima, preferida y máxima."
+        )
+        .to_owned());
     }
 
     let temperatures = [
@@ -301,7 +317,7 @@ fn validate(
         || options.preferred_tm > options.max_tm
         || options.max_tm_difference < 0.0
     {
-        return Err("Revisa los límites de Tm.".to_owned());
+        return Err(tr!("Check the Tm limits.", "Revisa los límites de Tm.").to_owned());
     }
 
     if !options.min_gc.is_finite()
@@ -310,17 +326,23 @@ fn validate(
         || options.max_gc > 100.0
         || options.min_gc > options.max_gc
     {
-        return Err("Revisa los límites de GC.".to_owned());
+        return Err(tr!("Check the GC limits.", "Revisa los límites de GC.").to_owned());
     }
 
     if options.min_product == 0 || options.min_product > options.max_product {
-        return Err("Revisa el tamaño mínimo y máximo del producto.".to_owned());
+        return Err(tr!(
+            "Check the minimum and maximum product size.",
+            "Revisa el tamaño mínimo y máximo del producto."
+        )
+        .to_owned());
     }
 
     if options.flank == 0 || options.max_results == 0 || options.max_results > 100 {
-        return Err("El flanco debe ser positivo y los resultados deben \
-             estar entre 1 y 100."
-            .to_owned());
+        return Err(tr!(
+            "The flank must be positive and the number of results between 1 and 100.",
+            "El flanco debe ser positivo y los resultados deben estar entre 1 y 100."
+        )
+        .to_owned());
     }
 
     let concentrations = [
@@ -337,7 +359,11 @@ fn validate(
         || reaction.dntp_mm < 0.0
         || (reaction.mono_mm == 0.0 && reaction.mg_mm <= reaction.dntp_mm)
     {
-        return Err("Las condiciones de reacción no permiten calcular la Tm.".to_owned());
+        return Err(tr!(
+            "Tm cannot be calculated with these reaction conditions.",
+            "Las condiciones de reacción no permiten calcular la Tm."
+        )
+        .to_owned());
     }
 
     let available_left = target.start.min(options.flank);
@@ -345,9 +371,7 @@ fn validate(
     let available_right = (seq.len() - target.end).min(options.flank);
 
     if available_left < options.min_len || available_right < options.min_len {
-        return Err("No hay suficientes bases a ambos lados del objetivo. \
-             Los primers se colocan fuera de la selección y esta \
-             versión no cruza el origen."
+        return Err(tr!("There are not enough bases on both sides of the target. Primers are placed outside the selection and this version does not cross the origin.", "No hay suficientes bases a ambos lados del objetivo. Los primers se colocan fuera de la selección y esta versión no cruza el origen.")
             .to_owned());
     }
 

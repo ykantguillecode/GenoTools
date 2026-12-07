@@ -78,9 +78,9 @@ impl PrimerEditor {
         reaction: &TmParams,
     ) -> Option<EditorResult> {
         let title = if self.index.is_some() {
-            "Editar primer"
+            tr!("Edit primer", "Editar primer")
         } else {
-            "Añadir primer"
+            add_primer_label()
         };
 
         let mut enter = false;
@@ -146,12 +146,12 @@ impl PrimerEditor {
         }
 
         let label = if self.index.is_some() {
-            "Guardar cambios"
+            tr!("Save changes", "Guardar cambios")
         } else {
-            "Añadir primer"
+            add_primer_label()
         };
 
-        let (clicked, secondary) = layout::action_bar(ui, label, error, &["Cancelar"]);
+        let (clicked, secondary) = layout::action_bar(ui, label, error, &[cancel_label()]);
         let cancel = secondary.first().copied().unwrap_or(false);
 
         (validation.ok().filter(|_| clicked || enter), cancel)
@@ -164,7 +164,7 @@ impl PrimerEditor {
         ui.spacing_mut().item_spacing.y = spacing::SP_XS;
 
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Nombre");
+            let label = ui.label(name_label());
 
             let name = ui
                 .add(
@@ -183,16 +183,14 @@ impl PrimerEditor {
         ui.add_space(spacing::SP_XS);
 
         ui.columns(2, |columns| {
-            let tail_label = columns[0].label("Cola 5′ — opcional").on_hover_text(
-                "Los paneles insertan en el cursor o sustituyen \
-                     las bases seleccionadas de la cola.",
+            let tail_label = columns[0].label(tr!("5′ tail (optional)", "Cola 5′ — opcional")).on_hover_text(
+                tr!("The panels insert at the cursor or replace the selected tail bases.", "Los paneles insertan en el cursor o sustituyen las bases seleccionadas de la cola."),
             );
 
             enter |= self.tail_field(&mut columns[0], tail_label.id);
 
-            let binding_label = columns[1].label("Región de unión 5′→3′").on_hover_text(
-                "Región utilizada para calcular la Tm \
-                     y buscar los sitios de unión.",
+            let binding_label = columns[1].label(binding_label_text()).on_hover_text(
+                tr!("Region used to calculate Tm and find binding sites.", "Región utilizada para calcular la Tm y buscar los sitios de unión."),
             );
 
             let binding = columns[1]
@@ -201,7 +199,7 @@ impl PrimerEditor {
                         .id_salt("primer_editor_binding")
                         .font(egui::TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
-                        .hint_text("A, C, G y T"),
+                        .hint_text(tr!("A, C, G and T", "A, C, G y T")),
                 )
                 .labelled_by(binding_label.id);
             self.touched |= binding.changed();
@@ -234,7 +232,7 @@ impl PrimerEditor {
         let before = self.color;
         let mut custom = self.color.is_some();
 
-        if ui.checkbox(&mut custom, "Color personalizado").changed() {
+        if ui.checkbox(&mut custom, custom_color_label()).changed() {
             self.color = if custom {
                 Some(INITIAL_CUSTOM_COLOR)
             } else {
@@ -243,17 +241,21 @@ impl PrimerEditor {
         }
 
         if let Some(color) = self.color.as_mut() {
-            ui.color_edit_button_srgb(color)
-                .on_hover_text("Color del nombre, las bases y el contorno.");
+            ui.color_edit_button_srgb(color).on_hover_text(tr!(
+                "Color of the name, bases and outline.",
+                "Color del nombre, las bases y el contorno."
+            ));
         }
 
         if self.color.is_some() {
-            if ui.small_button("Restablecer").clicked() {
+            if ui.small_button(tr!("Reset", "Restablecer")).clicked() {
                 self.color = None;
             }
         } else {
-            ui.weak("Automático")
-                .on_hover_text("Azul para forward y rosa para reverse.");
+            ui.weak(tr!("Automatic", "Automático")).on_hover_text(tr!(
+                "Blue for forward, pink for reverse.",
+                "Azul para forward y rosa para reverse."
+            ));
         }
 
         self.touched |= self.color != before;
@@ -264,7 +266,10 @@ impl PrimerEditor {
             .id_salt("primer_editor_tail")
             .font(egui::TextStyle::Monospace)
             .desired_width(f32::INFINITY)
-            .hint_text("Sitios de restricción, tags, adaptadores…")
+            .hint_text(tr!(
+                "Restriction sites, tags, adapters…",
+                "Sitios de restricción, tags, adaptadores…"
+            ))
             .show(ui);
 
         let response = output.response.response.clone().labelled_by(label);
@@ -312,11 +317,15 @@ impl PrimerEditor {
         let name = self.name.trim();
 
         if name.is_empty() {
-            return Err("Escribe un nombre para el primer.".to_owned());
+            return Err(missing_name_error().to_owned());
         }
 
         if self.index.is_some_and(|index| index >= items.len()) {
-            return Err("El primer que estabas editando ya no existe.".to_owned());
+            return Err(tr!(
+                "The primer you were editing no longer exists.",
+                "El primer que estabas editando ya no existe."
+            )
+            .to_owned());
         }
 
         if items
@@ -324,24 +333,34 @@ impl PrimerEditor {
             .enumerate()
             .any(|(index, primer)| Some(index) != self.index && primer.name == name)
         {
-            return Err("Ya existe otro primer con ese nombre.".to_owned());
+            return Err(tr!(
+                "Another primer already has that name.",
+                "Ya existe otro primer con ese nombre."
+            )
+            .to_owned());
         }
 
         let tail = normalize(&self.tail);
         let binding = normalize(&self.binding);
 
         if !valid_dna(&tail) {
-            return Err("La cola solo admite A, C, G y T. \
-                 Concreta las bases ambiguas antes de guardar."
-                .to_owned());
+            return Err(tr!(
+                "The tail only accepts A, C, G and T. Resolve ambiguous bases before saving.",
+                "La cola solo admite A, C, G y T. Concreta las bases ambiguas antes de guardar."
+            )
+            .to_owned());
         }
 
         if !valid_dna(&binding) {
-            return Err("La región de unión solo admite A, C, G y T.".to_owned());
+            return Err(binding_bases_error().to_owned());
         }
 
         if binding.len() < 2 {
-            return Err("La región de unión debe tener al menos 2 bases.".to_owned());
+            return Err(tr!(
+                "The binding region must have at least 2 bases.",
+                "La región de unión debe tener al menos 2 bases."
+            )
+            .to_owned());
         }
 
         Ok(Primer {
@@ -351,6 +370,40 @@ impl PrimerEditor {
             color: self.color,
         })
     }
+}
+
+fn name_label() -> &'static str {
+    tr!("Name", "Nombre")
+}
+
+pub(crate) fn binding_label_text() -> &'static str {
+    tr!("Binding region 5′→3′", "Región de unión 5′→3′")
+}
+
+fn add_primer_label() -> &'static str {
+    tr!("Add primer", "Añadir primer")
+}
+
+fn custom_color_label() -> &'static str {
+    tr!("Custom color", "Color personalizado")
+}
+
+fn cancel_label() -> &'static str {
+    tr!("Cancel", "Cancelar")
+}
+
+fn missing_name_error() -> &'static str {
+    tr!(
+        "Enter a name for the primer.",
+        "Escribe un nombre para el primer."
+    )
+}
+
+fn binding_bases_error() -> &'static str {
+    tr!(
+        "The binding region only accepts A, C, G and T.",
+        "La región de unión solo admite A, C, G y T."
+    )
 }
 
 fn submitted(response: &egui::Response) -> bool {
@@ -383,7 +436,6 @@ mod tests {
 
     type State = (PrimerEditor, Option<EditorResult>);
 
-    const BINDING: &str = "Región de unión 5′→3′";
     const SCREEN: egui::Vec2 = egui::vec2(600.0, 400.0);
 
     fn harness() -> Harness<'static, State> {
@@ -426,7 +478,7 @@ mod tests {
 
     fn add_is_disabled(harness: &Harness<'static, State>) -> bool {
         harness
-            .get_by_label("Añadir primer")
+            .get_by_label(add_primer_label())
             .accesskit_node()
             .is_disabled()
     }
@@ -434,10 +486,10 @@ mod tests {
     #[test]
     fn invalid_binding_is_reported_and_enter_does_not_save() {
         let mut harness = harness();
-        type_into(&mut harness, "Nombre", "F1");
-        type_into(&mut harness, BINDING, "ACGX");
+        type_into(&mut harness, name_label(), "F1");
+        type_into(&mut harness, binding_label_text(), "ACGX");
 
-        harness.get_by_label("La región de unión solo admite A, C, G y T.");
+        harness.get_by_label(binding_bases_error());
         assert!(add_is_disabled(&harness));
 
         harness.key_press(egui::Key::Enter);
@@ -449,8 +501,8 @@ mod tests {
     #[test]
     fn enter_in_binding_saves() {
         let mut harness = harness();
-        type_into(&mut harness, "Nombre", "F1");
-        type_into(&mut harness, BINDING, "ACGTACGT");
+        type_into(&mut harness, name_label(), "F1");
+        type_into(&mut harness, binding_label_text(), "ACGTACGT");
 
         harness.key_press(egui::Key::Enter);
         harness.run();
@@ -465,7 +517,7 @@ mod tests {
     fn escape_with_a_focused_field_cancels() {
         let mut harness = harness();
         harness
-            .get_by_role_and_label(Role::TextInput, "Nombre")
+            .get_by_role_and_label(Role::TextInput, name_label())
             .focus();
         harness.run();
 
@@ -497,7 +549,7 @@ mod tests {
         assert!(harness.state().1.is_none());
 
         // El clic que cierra el selector de color tampoco.
-        harness.get_by_label("Color personalizado").click();
+        harness.get_by_label(custom_color_label()).click();
         harness.run();
         harness.get_by_role(Role::ColorWell).click();
         harness.run();
@@ -506,7 +558,7 @@ mod tests {
         assert!(!egui::Popup::is_any_open(&harness.ctx));
         assert!(harness.state().1.is_none());
 
-        harness.get_by_label("Cancelar").click();
+        harness.get_by_label(cancel_label()).click();
         harness.run();
         assert!(matches!(harness.state().1, Some(EditorResult::Cancel)));
     }
@@ -516,11 +568,7 @@ mod tests {
         let harness = harness();
 
         assert!(add_is_disabled(&harness));
-        assert!(
-            harness
-                .query_by_label("Escribe un nombre para el primer.")
-                .is_none()
-        );
+        assert!(harness.query_by_label(missing_name_error()).is_none());
     }
 
     #[test]
@@ -533,7 +581,7 @@ mod tests {
             .ctx
             .memory(|memory| memory.area_rect(egui::Id::unique("primer_editor")))
             .expect("modal area");
-        let button = harness.get_by_label("Añadir primer").rect();
+        let button = harness.get_by_label(add_primer_label()).rect();
 
         assert!(screen.contains_rect(modal), "{modal:?}");
         assert!(screen.contains_rect(button), "{button:?}");
@@ -546,6 +594,14 @@ mod tests {
             tail_len: 4,
             color: None,
         }
+    }
+
+    #[test]
+    fn primer_dialogs_switch_to_spanish() {
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let harness = harness();
+        harness.get_by_label("Añadir primer");
+        harness.get_by_label("Color personalizado");
     }
 
     #[test]

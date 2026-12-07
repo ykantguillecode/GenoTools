@@ -87,14 +87,26 @@ pub(crate) enum JobRequest {
 impl JobRequest {
     fn label(&self) -> String {
         match self {
-            Self::Pairwise(job) => format!("Alineando «{}»…", job.query_doc_name),
-            Self::Msa(job) => format!("Alineando {} secuencias…", job.inputs.len()),
+            Self::Pairwise(job) => trf!("Aligning “{}”…", "Alineando «{}»…", job.query_doc_name),
+            Self::Msa(job) => trf!(
+                "Aligning {} sequences…",
+                "Alineando {} secuencias…",
+                job.inputs.len()
+            ),
             Self::CommonScan(job) => {
-                format!("Buscando features comunes ({})…", job.end - job.start)
+                trf!(
+                    "Searching for common features ({})…",
+                    "Buscando features comunes ({})…",
+                    job.end - job.start
+                )
             }
-            Self::FindSimilar(job) => format!("Buscando «{}»…", job.name),
+            Self::FindSimilar(job) => trf!("Searching for “{}”…", "Buscando «{}»…", job.name),
             Self::FeatureAlignments(job) => {
-                format!("Alineando la feature «{}»…", job.feature.name)
+                trf!(
+                    "Aligning feature “{}”…",
+                    "Alineando la feature «{}»…",
+                    job.feature.name
+                )
             }
             Self::Sequencing(job) => {
                 let total_files: usize = job
@@ -102,9 +114,16 @@ impl JobRequest {
                     .iter()
                     .map(|p| if p.is_paired { 2 } else { 1 })
                     .sum();
-                format!("Analizando {} archivo(s) de secuenciación…", total_files)
+                trn!(
+                    total_files,
+                    "Analyzing {} sequencing file…",
+                    "Analyzing {} sequencing files…",
+                    "Analizando {} archivo de secuenciación…",
+                    "Analizando {} archivos de secuenciación…",
+                    total_files
+                )
             }
-            Self::Autosave(_) => "Autoguardando sesión…".to_owned(),
+            Self::Autosave(_) => tr!("Autosaving session…", "Autoguardando sesión…").to_owned(),
         }
     }
 }
@@ -202,7 +221,11 @@ impl BackgroundJob {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(JobResult::Failed(
-                "El trabajo terminó sin resultado.".to_owned(),
+                tr!(
+                    "The job finished without a result.",
+                    "El trabajo terminó sin resultado."
+                )
+                .to_owned(),
             )),
         }
     }
@@ -256,8 +279,9 @@ fn run(request: JobRequest, cancel: &AtomicBool, progress: Arc<AtomicU32>) -> Jo
 fn run_pairwise(job: PairwiseJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobResult {
     let cells = job.query.len().checked_mul(job.target.len());
     if cells.is_none_or(|cells| cells > MAX_DP_CELLS) {
-        return JobResult::Failed(format!(
-            "El alineamiento es demasiado grande ({ } × { } residuos; límite de {} celdas). Reduce la selección o alinea secuencias más cortas.",
+        return JobResult::Failed(trf!(
+            "The alignment is too large ({} × {} residues; limit of {} cells). Reduce the selection or align shorter sequences.",
+            "El alineamiento es demasiado grande ({} × {} residuos; límite de {} celdas). Reduce la selección o alinea secuencias más cortas.",
             job.query.len(),
             job.target.len(),
             MAX_DP_CELLS
@@ -282,7 +306,8 @@ fn run_pairwise(job: PairwiseJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>
 
 fn run_msa(job: MsaJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobResult {
     if job.inputs.len() > MAX_MSA_SEQUENCES {
-        return JobResult::Failed(format!(
+        return JobResult::Failed(trf!(
+            "The MSA has {} sequences; the limit is {}.",
             "El MSA tiene {} secuencias; el límite es {}.",
             job.inputs.len(),
             MAX_MSA_SEQUENCES
@@ -306,12 +331,22 @@ fn run_common_scan(
     progress: &Arc<AtomicU32>,
 ) -> JobResult {
     if job.start >= job.end || job.sequence.len() < job.end {
-        return JobResult::Failed("El rango de búsqueda está vacío.".to_owned());
+        return JobResult::Failed(
+            tr!(
+                "The search range is empty.",
+                "El rango de búsqueda está vacío."
+            )
+            .to_owned(),
+        );
     }
 
     if job.kind == SeqKind::Protein {
         return JobResult::Failed(
-            "La biblioteca de features comunes es de nucleótidos.".to_owned(),
+            tr!(
+                "The common feature library is for nucleotides.",
+                "La biblioteca de features comunes es de nucleótidos."
+            )
+            .to_owned(),
         );
     }
 
@@ -487,7 +522,7 @@ mod tests {
         }));
 
         match wait_for_result(&job) {
-            JobResult::Failed(message) => assert!(message.contains("límite")),
+            JobResult::Failed(message) => assert!(message.contains("limit")),
             _ => panic!("expected a limit failure"),
         }
     }
@@ -535,7 +570,7 @@ mod tests {
         }));
 
         match wait_for_result(&job) {
-            JobResult::Failed(message) => assert!(message.contains("límite")),
+            JobResult::Failed(message) => assert!(message.contains("limit")),
             _ => panic!("expected a sequence-count limit failure"),
         }
     }

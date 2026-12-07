@@ -62,7 +62,7 @@ pub fn show(
         let p = palette(ui);
         ui.add_space(spacing::SP_XL);
         ui.label(
-            RichText::new("Sin datos de alineamiento")
+            RichText::new(tr!("No alignment data", "Sin datos de alineamiento"))
                 .size(18.0)
                 .color(p.fg_muted),
         );
@@ -81,13 +81,13 @@ fn show_alignment_result(
     // === Encabezado ===
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Alineamiento pareado")
+            RichText::new(tr!("Pairwise alignment", "Alineamiento pareado"))
                 .size(16.0)
                 .family(crate::ui::fonts::bold()),
         );
         ui.add_space(spacing::SP_SM);
         ui.label(
-            RichText::new(format!("Consulta: {}", state.query_doc_name))
+            RichText::new(trf!("Query: {}", "Consulta: {}", state.query_doc_name))
                 .size(12.0)
                 .color(p.fg_muted),
         );
@@ -108,19 +108,39 @@ fn show_alignment_result(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = spacing::SP_MD;
 
-                stat_item(ui, "Puntuación", alignment.score.to_string());
-                stat_item(ui, "Identidad", format!("{:.1}%", alignment.identity));
-                if alignment.has_distinct_similarity() {
-                    stat_item(ui, "Similitud", format!("{:.1}%", alignment.similarity));
-                }
-                stat_item(ui, "Longitud", format!("{} pb", alignment.aligned_len()));
+                stat_item(ui, tr!("Score", "Puntuación"), alignment.score.to_string());
                 stat_item(
                     ui,
-                    "Rango objetivo",
+                    tr!("Identity", "Identidad"),
+                    format!("{:.1}%", alignment.identity),
+                );
+                if alignment.has_distinct_similarity() {
+                    stat_item(
+                        ui,
+                        tr!("Similarity", "Similitud"),
+                        format!("{:.1}%", alignment.similarity),
+                    );
+                }
+                stat_item(
+                    ui,
+                    tr!("Length", "Longitud"),
+                    trf!("{} bp", "{} pb", alignment.aligned_len()),
+                );
+                stat_item(
+                    ui,
+                    tr!("Target range", "Rango objetivo"),
                     format!("{}..{}", alignment.target_start + 1, alignment.target_end),
                 );
-                stat_item(ui, "Coincidencias", alignment.matches().to_string());
-                stat_item(ui, "Diferencias", alignment.mismatches().to_string());
+                stat_item(
+                    ui,
+                    tr!("Matches", "Coincidencias"),
+                    alignment.matches().to_string(),
+                );
+                stat_item(
+                    ui,
+                    tr!("Mismatches", "Diferencias"),
+                    alignment.mismatches().to_string(),
+                );
                 stat_item(ui, "Gaps", alignment.gaps().to_string());
             });
         });
@@ -131,21 +151,36 @@ fn show_alignment_result(
     ui.horizontal_wrapped(|ui| {
         let can_save = state.query_doc_tab.is_some();
         if ui
-            .add_enabled(can_save, egui::Button::new("Guardar como feature"))
-            .on_disabled_hover_text("Usa un documento como consulta para crear una feature.")
+            .add_enabled(
+                can_save,
+                egui::Button::new(tr!("Save as feature", "Guardar como feature")),
+            )
+            .on_disabled_hover_text(tr!(
+                "Use a document as the query to create a feature.",
+                "Usa un documento como consulta para crear una feature."
+            ))
             .clicked()
         {
             on_save_feature(alignment, &state.query_doc_name);
         }
-        if ui.add(egui::Button::new("Exportar FASTA…")).clicked() {
+        if ui
+            .add(egui::Button::new(tr!("Export FASTA…", "Exportar FASTA…")))
+            .clicked()
+        {
             export_alignment(state, alignment, AlignmentExport::Fasta);
         }
-        if ui.add(egui::Button::new("Exportar Clustal…")).clicked() {
+        if ui
+            .add(egui::Button::new(tr!(
+                "Export Clustal…",
+                "Exportar Clustal…"
+            )))
+            .clicked()
+        {
             export_alignment(state, alignment, AlignmentExport::Clustal);
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new("Cerrar")).clicked() {
+            if ui.add(egui::Button::new(tr!("Close", "Cerrar"))).clicked() {
                 on_close();
             }
         });
@@ -189,14 +224,32 @@ fn show_alignment_viewer(ui: &mut Ui, alignment: &Alignment, query_offset: usize
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("Secuencias alineadas")
+                    RichText::new(tr!("Aligned sequences", "Secuencias alineadas"))
                         .size(13.0)
                         .family(crate::ui::fonts::bold()),
                 );
                 ui.add_space(spacing::SP_MD);
-                legend_item(ui, "|", "coincidencia", colors.matches, p.fg_muted);
-                legend_item(ui, ":", "conservada", colors.conservative, p.fg_muted);
-                legend_item(ui, ".", "diferencia", colors.mismatch, p.fg_muted);
+                legend_item(
+                    ui,
+                    "|",
+                    tr!("match", "coincidencia"),
+                    colors.matches,
+                    p.fg_muted,
+                );
+                legend_item(
+                    ui,
+                    ":",
+                    tr!("conserved", "conservada"),
+                    colors.conservative,
+                    p.fg_muted,
+                );
+                legend_item(
+                    ui,
+                    ".",
+                    tr!("mismatch", "diferencia"),
+                    colors.mismatch,
+                    p.fg_muted,
+                );
                 legend_item(ui, "-", "gap", colors.gap, p.fg_muted);
             });
 
@@ -205,7 +258,10 @@ fn show_alignment_viewer(ui: &mut Ui, alignment: &Alignment, query_offset: usize
             ui.add_space(spacing::SP_XS);
 
             if total == 0 {
-                ui.weak("El alineamiento no contiene columnas.");
+                ui.weak(tr!(
+                    "The alignment has no columns.",
+                    "El alineamiento no contiene columnas."
+                ));
                 return;
             }
 
@@ -291,7 +347,7 @@ fn draw_alignment_block(
     painter.text(
         egui::pos2(rect.left() + 54.0, y + 1.0),
         Align2::LEFT_TOP,
-        "Consulta",
+        tr!("Query", "Consulta"),
         label_font.clone(),
         p.fg_muted,
     );
@@ -306,7 +362,7 @@ fn draw_alignment_block(
     painter.text(
         egui::pos2(rect.left() + 54.0, y + VIEWER_LINE_HEIGHT * 2.0 + 1.0),
         Align2::LEFT_TOP,
-        "Objetivo",
+        tr!("Target", "Objetivo"),
         label_font,
         p.fg_muted,
     );
@@ -543,7 +599,7 @@ fn export_alignment(
     let stem = if stem.is_empty() { "alignment" } else { &stem };
 
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Exportar alineamiento")
+        .set_title(tr!("Export alignment", "Exportar alineamiento"))
         .set_file_name(format!("{stem}.{extension}"))
         .add_filter(filter_name, filters)
         .save_file()
@@ -554,11 +610,15 @@ fn export_alignment(
     match crate::export::write_atomically(&path, contents.as_bytes()) {
         Ok(()) => {
             state.error = None;
-            state.status = Some(format!("Exportado a {}.", path.display()));
+            state.status = Some(trf!("Exported to {}.", "Exportado a {}.", path.display()));
         }
         Err(error) => {
             state.status = None;
-            state.error = Some(format!("No se pudo exportar {}: {error}", path.display()));
+            state.error = Some(trf!(
+                "Could not export {}: {error}",
+                "No se pudo exportar {}: {error}",
+                path.display()
+            ));
         }
     }
 }

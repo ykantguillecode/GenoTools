@@ -101,7 +101,7 @@ pub fn line_chart(
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Sin datos",
+            tr!("No data", "Sin datos"),
             egui::FontId::proportional(14.0),
             p.fg_muted,
         );
@@ -383,7 +383,7 @@ pub fn multi_line_chart(
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Sin datos",
+            tr!("No data", "Sin datos"),
             egui::FontId::proportional(14.0),
             p.fg_muted,
         );
@@ -637,7 +637,7 @@ pub fn bar_chart(
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Sin datos",
+            tr!("No data", "Sin datos"),
             egui::FontId::proportional(14.0),
             p.fg_muted,
         );
@@ -748,7 +748,7 @@ pub fn stacked_bar_chart(
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Sin datos",
+            tr!("No data", "Sin datos"),
             egui::FontId::proportional(14.0),
             p.fg_muted,
         );

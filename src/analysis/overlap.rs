@@ -150,49 +150,105 @@ impl std::fmt::Display for AssemblyError {
             Self::TooFewFragments => {
                 write!(
                     formatter,
-                    "se necesitan al menos dos fragmentos para ensamblar"
+                    "{}",
+                    trf!(
+                        "at least two fragments are needed to assemble",
+                        "se necesitan al menos dos fragmentos para ensamblar"
+                    )
                 )
             }
 
             Self::NotDna { index } => {
-                write!(formatter, "el fragmento {} no es ADN", index + 1)
+                write!(
+                    formatter,
+                    "{}",
+                    trf!(
+                        "fragment {} is not DNA",
+                        "el fragmento {} no es ADN",
+                        index + 1
+                    )
+                )
             }
 
             Self::NotLinear { index } => write!(
                 formatter,
-                "el fragmento {} es circular; el ensamblaje por solapamiento requiere fragmentos lineales",
-                index + 1,
+                "{}",
+                trf!(
+                    "fragment {} is circular; overlap assembly requires linear fragments",
+                    "el fragmento {} es circular; el ensamblaje por solapamiento requiere fragmentos lineales",
+                    index + 1
+                )
             ),
 
             Self::EmptyFragment { index } => {
-                write!(formatter, "el fragmento {} está vacío", index + 1)
+                write!(
+                    formatter,
+                    "{}",
+                    trf!(
+                        "fragment {} is empty",
+                        "el fragmento {} está vacío",
+                        index + 1
+                    )
+                )
             }
 
             Self::NonAsciiFragment { index } => write!(
                 formatter,
-                "el fragmento {} contiene caracteres no ASCII",
-                index + 1,
+                "{}",
+                trf!(
+                    "fragment {} contains non-ASCII characters",
+                    "el fragmento {} contiene caracteres no ASCII",
+                    index + 1
+                )
             ),
 
             Self::InvalidOptions { message } => {
-                write!(formatter, "opciones de ensamblaje no válidas: {message}")
+                write!(
+                    formatter,
+                    "{}",
+                    trf!(
+                        "invalid assembly options: {message}",
+                        "opciones de ensamblaje no válidas: {message}"
+                    )
+                )
             }
 
             Self::NoOverlap { left, right, min } => write!(
                 formatter,
-                "no hay un solapamiento de al menos {min} base(s) entre los fragmentos {} y {}",
-                left + 1,
-                right + 1,
+                "{}",
+                trn!(
+                    *min,
+                    "no overlap of at least {min} base between fragments {} and {}",
+                    "no overlap of at least {min} bases between fragments {} and {}",
+                    "no hay un solapamiento de al menos {min} base entre los fragmentos {} y {}",
+                    "no hay un solapamiento de al menos {min} bases entre los fragmentos {} y {}",
+                    left + 1,
+                    right + 1
+                )
             ),
 
             Self::FragmentConsumed { index, overlap_len } => write!(
                 formatter,
-                "el solapamiento de {overlap_len} base(s) consume por completo el fragmento {}",
-                index + 1,
+                "{}",
+                trn!(
+                    *overlap_len,
+                    "the {overlap_len} base overlap consumes fragment {} entirely",
+                    "the {overlap_len} base overlap consumes fragment {} entirely",
+                    "el solapamiento de {overlap_len} base consume por completo el fragmento {}",
+                    "el solapamiento de {overlap_len} bases consume por completo el fragmento {}",
+                    index + 1
+                )
             ),
 
             Self::InvalidDesignedOverlap { message } => {
-                write!(formatter, "unión diseñada no válida: {message}")
+                write!(
+                    formatter,
+                    "{}",
+                    trf!(
+                        "invalid designed junction: {message}",
+                        "unión diseñada no válida: {message}"
+                    )
+                )
             }
 
             Self::DesignedOverlapAlreadyPresent {
@@ -201,10 +257,16 @@ impl std::fmt::Display for AssemblyError {
                 overlap_len,
             } => write!(
                 formatter,
-                "el fragmento {} ya empieza por el solapamiento de {overlap_len} base(s) \
-                 tomado del fragmento {}; usa el modo automático para consumirlo",
-                right + 1,
-                left + 1,
+                "{}",
+                trn!(
+                    *overlap_len,
+                    "fragment {} already starts with the {overlap_len} base overlap taken from fragment {}; use automatic mode to consume it",
+                    "fragment {} already starts with the {overlap_len} base overlap taken from fragment {}; use automatic mode to consume it",
+                    "el fragmento {} ya empieza por el solapamiento de {overlap_len} base tomado del fragmento {}; usa el modo automático para consumirlo",
+                    "el fragmento {} ya empieza por el solapamiento de {overlap_len} bases tomado del fragmento {}; usa el modo automático para consumirlo",
+                    right + 1,
+                    left + 1
+                )
             ),
         }
     }
@@ -227,8 +289,8 @@ pub enum JunctionKind {
 impl JunctionKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Detected => "Detectada",
-            Self::Designed => "Diseñada",
+            Self::Detected => tr!("Detected", "Detectada"),
+            Self::Designed => tr!("Designed", "Diseñada"),
         }
     }
 }
@@ -410,13 +472,21 @@ pub fn assemble(
 fn validate_options(options: &AssemblyOptions) -> Result<(), AssemblyError> {
     if options.min_overlap == 0 {
         return Err(AssemblyError::InvalidOptions {
-            message: "el solapamiento mínimo debe ser al menos 1 base".to_owned(),
+            message: tr!(
+                "the minimum overlap must be at least 1 base",
+                "el solapamiento mínimo debe ser al menos 1 base"
+            )
+            .to_owned(),
         });
     }
 
     if options.max_overlap < options.min_overlap {
         return Err(AssemblyError::InvalidOptions {
-            message: "el solapamiento máximo no puede ser menor que el mínimo".to_owned(),
+            message: tr!(
+                "the maximum overlap cannot be smaller than the minimum",
+                "el solapamiento máximo no puede ser menor que el mínimo"
+            )
+            .to_owned(),
         });
     }
 
@@ -435,7 +505,11 @@ pub fn assemble_designed(
 
     if overlap_len == 0 {
         return Err(AssemblyError::InvalidDesignedOverlap {
-            message: "la longitud del solapamiento debe ser al menos 1 base".to_owned(),
+            message: tr!(
+                "the overlap length must be at least 1 base",
+                "la longitud del solapamiento debe ser al menos 1 base"
+            )
+            .to_owned(),
         });
     }
 
@@ -473,7 +547,8 @@ pub fn assemble_designed(
             .all(|base| matches!(base.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T'))
         {
             return Err(AssemblyError::InvalidDesignedOverlap {
-                message: format!(
+                message: trf!(
+                    "the overlap taken from fragment {} contains bases other than A, C, G and T",
                     "el solapamiento tomado del fragmento {} contiene bases distintas de A, C, G y T",
                     left_index + 1,
                 ),
@@ -603,7 +678,10 @@ pub(crate) fn product_document(
     let sequence = Sequence {
         name,
 
-        description: format!("Ensamblaje por solapamiento de {fragment_count} fragmentos"),
+        description: trf!(
+            "Overlap assembly of {fragment_count} fragments",
+            "Ensamblaje por solapamiento de {fragment_count} fragmentos"
+        ),
 
         kind: SeqKind::Dna,
 
@@ -874,7 +952,11 @@ mod tests {
                 0,
             ),
             Err(AssemblyError::InvalidDesignedOverlap {
-                message: "la longitud del solapamiento debe ser al menos 1 base".to_owned(),
+                message: tr!(
+                    "the overlap length must be at least 1 base",
+                    "la longitud del solapamiento debe ser al menos 1 base"
+                )
+                .to_owned(),
             }),
         );
 
@@ -1097,7 +1179,11 @@ mod tests {
                 },
             ),
             Err(AssemblyError::InvalidOptions {
-                message: "el solapamiento mínimo debe ser al menos 1 base".to_owned(),
+                message: tr!(
+                    "the minimum overlap must be at least 1 base",
+                    "el solapamiento mínimo debe ser al menos 1 base"
+                )
+                .to_owned(),
             }),
         );
 
@@ -1113,7 +1199,11 @@ mod tests {
                 },
             ),
             Err(AssemblyError::InvalidOptions {
-                message: "el solapamiento máximo no puede ser menor que el mínimo".to_owned(),
+                message: tr!(
+                    "the maximum overlap cannot be smaller than the minimum",
+                    "el solapamiento máximo no puede ser menor que el mínimo"
+                )
+                .to_owned(),
             }),
         );
 
@@ -1239,6 +1329,6 @@ mod tests {
         assert_eq!(data.provenance, Some(Provenance::Overlap(provenance)));
         assert!(data.primers.is_empty());
         assert_eq!(data.reaction, crate::analysis::tm::TmParams::default());
-        assert!(data.sequence.description.contains("2 fragmentos"));
+        assert!(data.sequence.description.contains("2 fragments"));
     }
 }

@@ -34,10 +34,11 @@ pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!(
+                trf!(
+                    "Unrecognized export format: “{}”. Use GenBank or FASTA.",
                     "Formato de exportación no reconocido: \
                          «{}». Utiliza GenBank o FASTA.",
-                    extension,
+                    extension
                 ),
             ));
         }

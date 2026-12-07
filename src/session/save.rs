@@ -36,29 +36,25 @@ pub enum SessionSaveError {
 impl std::fmt::Display for SessionSaveError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io { path, source } => {
-                write!(
-                    formatter,
-                    "No se pudo escribir «{}»: {source}.",
-                    path.display(),
-                )
-            }
+            Self::Io { path, source } => formatter.write_str(&trf!(
+                "Could not write “{}”: {source}.",
+                "No se pudo escribir «{}»: {source}.",
+                path.display()
+            )),
 
-            Self::Serialization { path, source } => {
-                write!(
-                    formatter,
-                    "No se pudo serializar la sesión «{}»: {source}.",
-                    path.display(),
-                )
-            }
+            Self::Serialization { path, source } => formatter.write_str(&trf!(
+                "Could not serialize the session “{}”: {source}.",
+                "No se pudo serializar la sesión «{}»: {source}.",
+                path.display()
+            )),
 
             Self::InvalidSession { path, message } => {
                 if let Some(path) = path {
-                    write!(
-                        formatter,
+                    formatter.write_str(&trf!(
+                        "Could not save “{}”: {message}.",
                         "No se pudo guardar «{}»: {message}.",
-                        path.display(),
-                    )
+                        path.display()
+                    ))
                 } else {
                     write!(formatter, "{message}.")
                 }
@@ -106,7 +102,11 @@ pub fn save_session_snapshots(
     if documents.is_empty() {
         return Err(SessionSaveError::InvalidSession {
             path: Some(path),
-            message: "No hay documentos que guardar.".to_owned(),
+            message: tr!(
+                "There are no documents to save.",
+                "No hay documentos que guardar."
+            )
+            .to_owned(),
         });
     }
 
@@ -115,7 +115,10 @@ pub fn save_session_snapshots(
     {
         return Err(SessionSaveError::InvalidSession {
             path: Some(path),
-            message: format!("El documento activo {active} no existe.",),
+            message: trf!(
+                "The active document {active} does not exist.",
+                "El documento activo {active} no existe."
+            ),
         });
     }
 

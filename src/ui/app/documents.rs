@@ -4,15 +4,23 @@ use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::window_frame::WindowFrame;
 
+pub(crate) fn export_sequences_label() -> &'static str {
+    tr!("Export sequences…", "Exportar secuencias…")
+}
+
+pub(crate) fn continue_label() -> &'static str {
+    tr!("Continue", "Continuar")
+}
+
 impl GenoTools {
     pub(super) fn unique_document_name(&self, base: &str) -> String {
         let candidate = |suffix: &str| format!("{base} ({suffix})");
-        let mut name = candidate("copia");
+        let mut name = candidate(tr!("copy", "copia"));
         let mut number = 2;
         while self.tabs.iter().any(
             |tab| matches!(tab, Tab::Sequence(document) if document.data.sequence.name == name),
         ) {
-            name = candidate(&format!("copia {number}"));
+            name = candidate(&trf!("copy {number}", "copia {number}"));
             number += 1;
         }
         name
@@ -46,8 +54,11 @@ impl GenoTools {
         let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
             return;
         };
-        let name =
-            self.unique_document_name(&format!("{} (selección)", document.data.sequence.name));
+        let name = self.unique_document_name(&trf!(
+            "{} (selection)",
+            "{} (selección)",
+            document.data.sequence.name
+        ));
         let Some(selection) = document.selection_copy(name) else {
             return;
         };
@@ -85,7 +96,7 @@ impl GenoTools {
         };
         let default_name = format!("{}.md", document.data.sequence.name);
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Generar informe")
+            .set_title(tr!("Generate report", "Generar informe"))
             .set_file_name(default_name)
             .add_filter("Markdown", &["md", "markdown"])
             .save_file()
@@ -95,10 +106,15 @@ impl GenoTools {
         match report::write_path(&document.data, &path) {
             Ok(destination) => {
                 self.error = None;
-                self.notice = Some(format!("Informe generado en {}.", destination.display()));
+                self.notice = Some(trf!(
+                    "Report generated at {}.",
+                    "Informe generado en {}.",
+                    destination.display()
+                ));
             }
             Err(error) => {
-                self.error = Some(format!(
+                self.error = Some(trf!(
+                    "Could not write the report “{}”: {error}.",
                     "No se pudo escribir el informe «{}»: {error}.",
                     path.display()
                 ));
@@ -111,19 +127,25 @@ impl GenoTools {
             Tab::Sequence(document) => document.storage.save_path.clone(),
             _ => None,
         }) else {
-            self.error = Some("La sesión activa no tiene una ruta de guardado válida.".to_owned());
+            self.error = Some(
+                tr!(
+                    "The active session has no valid save path.",
+                    "La sesión activa no tiene una ruta de guardado válida."
+                )
+                .to_owned(),
+            );
             return;
         };
         let default_path = next_versioned_path(&source);
         let Some(selected) = rfd::FileDialog::new()
-            .set_title("Guardar copia versionada")
+            .set_title(tr!("Save versioned copy", "Guardar copia versionada"))
             .set_file_name(
                 default_path
                     .file_name()
                     .and_then(|value| value.to_str())
                     .unwrap_or("session-v2.grsx"),
             )
-            .add_filter("GenoTools session", &["grsx"])
+            .add_filter(tr!("GenoTools session", "Sesión de GenoTools"), &["grsx"])
             .save_file()
         else {
             return;
@@ -142,7 +164,8 @@ impl GenoTools {
         match session::save_session(&destination, &references, self.active_session_index()) {
             Ok(()) => {
                 self.error = None;
-                self.notice = Some(format!(
+                self.notice = Some(trf!(
+                    "Versioned copy saved at {}.",
                     "Copia versionada guardada en {}.",
                     destination.display()
                 ));
@@ -236,11 +259,15 @@ impl GenoTools {
 
             if start >= end {
                 self.error = Some(
-                    "El alineamiento no cubre una región válida del documento query.".to_owned(),
+                    tr!(
+                        "The alignment does not cover a valid region of the query document.",
+                        "El alineamiento no cubre una región válida del documento query."
+                    )
+                    .to_owned(),
                 );
             } else {
                 let feature = crate::model::Feature {
-                    name: format!("Alineamiento: {}", alignment.target),
+                    name: trf!("Alignment: {}", "Alineamiento: {}", alignment.target),
                     kind: "alignment".to_owned(),
                     strand: crate::model::Strand::Forward,
                     ranges: crate::model::single_range(start..end),
@@ -251,13 +278,22 @@ impl GenoTools {
                     ],
                 };
                 self.notice = Some(if doc.add_annotation(feature) {
-                    "Feature añadida al documento query.".to_owned()
+                    tr!(
+                        "Feature added to the query document.",
+                        "Feature añadida al documento query."
+                    )
+                    .to_owned()
                 } else {
-                    "La feature ya estaba anotada en el documento query.".to_owned()
+                    tr!(
+                        "The feature was already annotated in the query document.",
+                        "La feature ya estaba anotada en el documento query."
+                    )
+                    .to_owned()
                 });
             }
         } else {
-            self.error = Some(format!(
+            self.error = Some(trf!(
+                "Feature not added: the query document “{query_name}” is no longer in its tab.",
                 "No se añadió la feature: el documento query «{query_name}» ya no está en su pestaña."
             ));
         }
@@ -349,10 +385,9 @@ impl GenoTools {
             Ok(()) => {
                 self.error = None;
 
-                self.notice = Some(format!(
-                    "Secuencia exportada a {}. \
-                     Esta operación no guarda primers, \
-                     condiciones de PCR ni el estado de trabajo.",
+                self.notice = Some(trf!(
+                    "Sequence exported to {}. This does not save primers, PCR conditions or the working state.",
+                    "Secuencia exportada a {}. Esta operación no guarda primers, condiciones de PCR ni el estado de trabajo.",
                     path.display(),
                 ));
 
@@ -374,15 +409,22 @@ impl GenoTools {
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::NULL.with("export_warning"),
-            "Información que no se exportará",
+            tr!(
+                "Information that will not be exported",
+                "Información que no se exportará"
+            ),
             overlay::dialog_width(ctx, 460.0),
             |ui| {
                 let mut choice = None;
                 ui.label(warning);
 
                 ui.add_space(spacing::SP_MD);
-                let (continue_clicked, _, secondary) =
-                    layout::dialog_action_bar(ui, "Continuar", None, &["Cancelar"]);
+                let (continue_clicked, _, secondary) = layout::dialog_action_bar(
+                    ui,
+                    continue_label(),
+                    None,
+                    &[tr!("Cancel", "Cancelar")],
+                );
 
                 if continue_clicked {
                     choice = Some(true);
@@ -415,7 +457,13 @@ impl GenoTools {
         };
         let path = file.path().to_path_buf();
         if path.as_os_str().is_empty() {
-            self.error = Some("El archivo arrastrado no tiene una ruta válida.".to_owned());
+            self.error = Some(
+                tr!(
+                    "The dropped file has no valid path.",
+                    "El archivo arrastrado no tiene una ruta válida."
+                )
+                .to_owned(),
+            );
             return;
         }
         let extension = path
@@ -429,14 +477,21 @@ impl GenoTools {
                 self.open_sequence(path)
             }
             _ => {
-                self.error = Some(format!(
+                self.error = Some(trf!(
+                    "Unsupported file type: {}.",
                     "Tipo de archivo no compatible: {}.",
                     home::file_name(&path)
                 ));
             }
         }
         if dropped.len() > 1 {
-            self.notice = Some("Solo se abrió el primer archivo arrastrado.".to_owned());
+            self.notice = Some(
+                tr!(
+                    "Only the first dropped file was opened.",
+                    "Solo se abrió el primer archivo arrastrado."
+                )
+                .to_owned(),
+            );
         }
     }
 
@@ -455,18 +510,30 @@ impl GenoTools {
             "GenBank"
         };
         let mut lost = vec![
-            "primers, sus colores y colas 5′".to_owned(),
-            "condiciones de PCR".to_owned(),
-            "estado de trabajo".to_owned(),
-            "procedencia completa del documento".to_owned(),
+            tr!(
+                "primers, their colors and 5′ tails",
+                "primers, sus colores y colas 5′"
+            )
+            .to_owned(),
+            tr!("PCR conditions", "condiciones de PCR").to_owned(),
+            tr!("working state", "estado de trabajo").to_owned(),
+            tr!(
+                "full document provenance",
+                "procedencia completa del documento"
+            )
+            .to_owned(),
         ];
         let preserved = if format == "FASTA" {
-            lost.push("anotaciones".to_owned());
-            "la secuencia"
+            lost.push(tr!("annotations", "anotaciones").to_owned());
+            tr!("the sequence", "la secuencia")
         } else {
-            "la secuencia y las anotaciones compatibles"
+            tr!(
+                "the sequence and compatible annotations",
+                "la secuencia y las anotaciones compatibles"
+            )
         };
-        Some(format!(
+        Some(trf!(
+            "Exporting to {format} will keep {preserved}, but not {}.\n\nContinue?",
             "Exportar a {format} conservará {preserved}, pero no conservará {}.\n\n¿Continuar?",
             lost.join(", ")
         ))
@@ -474,7 +541,7 @@ impl GenoTools {
 
     pub(super) fn export_dialog(&self, document: &Document) -> Option<PathBuf> {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Exportar secuencia")
+            .set_title(tr!("Export sequence", "Exportar secuencia"))
             .set_file_name(format!("{}.gb", document.data.sequence.name,))
             .add_filter("GenBank", &["gb", "gbk"])
             .add_filter("FASTA", &["fa", "fasta"]);
@@ -530,12 +597,15 @@ impl GenoTools {
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::NULL.with("quit_modal"),
-            "Cambios pendientes",
+            tr!("Unsaved changes", "Cambios pendientes"),
             overlay::dialog_width(ctx, 460.0),
             |ui| {
                 let mut choice = None;
 
-                ui.label("Estos documentos contienen cambios sin guardar:");
+                ui.label(tr!(
+                    "These documents have unsaved changes:",
+                    "Estos documentos contienen cambios sin guardar:"
+                ));
 
                 for name in &names {
                     ui.label(format!("• {name}",));
@@ -544,18 +614,16 @@ impl GenoTools {
                 ui.add_space(spacing::SP_SM);
 
                 ui.weak(
-                    "Guardar escribe la sesión completa en un archivo .grsx, \
-                 incluyendo anotaciones, primers y condiciones de PCR. \
-                 Exportar las secuencias no conserva todos esos datos.",
+                    tr!("Save writes the whole session to a .grsx file, including annotations, primers and PCR conditions. Exporting the sequences does not keep all of that data.", "Guardar escribe la sesión completa en un archivo .grsx, incluyendo anotaciones, primers y condiciones de PCR. Exportar las secuencias no conserva todos esos datos."),
                 );
 
                 ui.add_space(spacing::SP_MD);
 
                 let (save, discard, secondary) = layout::dialog_action_bar(
                     ui,
-                    "Guardar",
-                    Some("Descartar y salir"),
-                    &["Exportar secuencias…", "Cancelar"],
+                    tr!("Save", "Guardar"),
+                    Some(tr!("Discard and quit", "Descartar y salir")),
+                    &[export_sequences_label(), tr!("Cancel", "Cancelar")],
                 );
 
                 if save {

@@ -178,7 +178,7 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
     let response = WindowFrame::show_modal(
         ctx,
         egui::Id::unique("sequencing_dialog"),
-        "Analizar secuenciación",
+        tr!("Analyze sequencing data", "Analizar secuenciación"),
         600.0,
         |ui| {
             ui.set_min_height(350.0);
@@ -187,7 +187,10 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
             help_text(
                 ui,
-                "Selecciona archivos FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) o Sanger (.ab1, .abi). Los archivos pareados (forward/reverse) se detectan automáticamente o se pueden emparejar manualmente.",
+                tr!(
+                    "Select FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) or Sanger (.ab1, .abi) files. Paired files (forward/reverse) are detected automatically or can be paired manually.",
+                    "Selecciona archivos FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) o Sanger (.ab1, .abi). Los archivos pareados (forward/reverse) se detectan automáticamente o se pueden emparejar manualmente."
+                ),
             );
             ui.add_space(spacing::SP_MD);
 
@@ -203,7 +206,10 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
                     if state.pairs.is_empty() {
                         ui.centered_and_justified(|ui| {
-                            ui.weak("Ningún archivo seleccionado. Usa \"Añadir archivos…\"");
+                            ui.weak(tr!(
+                                "No files selected. Use \"Add files…\"",
+                                "Ningún archivo seleccionado. Usa \"Añadir archivos…\""
+                            ));
                         });
                     } else {
                         let (to_unpair, to_remove) = {
@@ -216,14 +222,18 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                                         // Pair indicator
                                         if pair.is_paired {
                                             ui.label(RichText::new("⟷").size(14.0).color(p.accent))
-                                                .on_hover_text(
-                                                    "Lecturas pareadas (forward/reverse)",
-                                                );
+                                                .on_hover_text(tr!(
+                                                    "Paired reads (forward/reverse)",
+                                                    "Lecturas pareadas (forward/reverse)"
+                                                ));
                                         } else {
                                             ui.label(
                                                 RichText::new("→").size(14.0).color(p.fg_muted),
                                             )
-                                            .on_hover_text("Lectura simple (single-end)");
+                                            .on_hover_text(tr!(
+                                                "Single-end read",
+                                                "Lectura simple (single-end)"
+                                            ));
                                         }
 
                                         // Forward file
@@ -253,19 +263,25 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                                             ui.label(RichText::new(rev_name).size(13.0));
                                             ui.weak(format!("({rev_size})"));
                                         } else {
-                                            ui.weak("(sin reverse)");
+                                            ui.weak(tr!("(no reverse)", "(sin reverse)"));
                                         }
 
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 if pair.is_paired
-                                                    && icon_button(ui, "⟳", "Desemparejar")
-                                                        .clicked()
+                                                    && icon_button(
+                                                        ui,
+                                                        "⟳",
+                                                        tr!("Unpair", "Desemparejar"),
+                                                    )
+                                                    .clicked()
                                                 {
                                                     to_unpair = Some(idx);
                                                 }
-                                                if icon_button(ui, "×", "Eliminar").clicked() {
+                                                if icon_button(ui, "×", tr!("Remove", "Eliminar"))
+                                                    .clicked()
+                                                {
                                                     to_remove = Some(idx);
                                                 }
                                             },
@@ -291,9 +307,12 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
             // Add file buttons
             ui.horizontal(|ui| {
-                if primary_action(ui, "Añadir archivos…")
+                if primary_action(ui, tr!("Add files…", "Añadir archivos…"))
                     && let Some(paths) = rfd::FileDialog::new()
-                        .add_filter("Secuenciación", &["fastq", "fq", "gz", "ab1", "abi"])
+                        .add_filter(
+                            tr!("Sequencing", "Secuenciación"),
+                            &["fastq", "fq", "gz", "ab1", "abi"],
+                        )
                         .add_filter("FASTQ", &["fastq", "fq", "gz"])
                         .add_filter("Sanger (ABI)", &["ab1", "abi"])
                         .pick_files()
@@ -301,13 +320,16 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                     state.add_single_files(paths);
                 }
 
-                if ui.button("Auto-emparejar").clicked() {
+                if ui.button(tr!("Auto-pair", "Auto-emparejar")).clicked() {
                     state.auto_pair();
                 }
 
-                if ui.button("Añadir pareado…").clicked()
+                if ui.button(tr!("Add pair…", "Añadir pareado…")).clicked()
                     && let Some(paths) = rfd::FileDialog::new()
-                        .add_filter("Secuenciación", &["fastq", "fq", "gz", "ab1", "abi"])
+                        .add_filter(
+                            tr!("Sequencing", "Secuenciación"),
+                            &["fastq", "fq", "gz", "ab1", "abi"],
+                        )
                         .pick_files()
                     && paths.len() >= 2
                 {
@@ -323,20 +345,26 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
             // Quality encoding selector (only relevant for FASTQ)
             if only_abi {
                 ui.horizontal(|ui| {
-                    ui.label("Codificación de calidad:");
+                    ui.label(tr!("Quality encoding:", "Codificación de calidad:"));
                     ui.add_enabled(
                         false,
-                        egui::Label::new("Usa calidad interna del archivo (.ab1/.abi)"),
+                        egui::Label::new(tr!(
+                            "Uses the file's own quality (.ab1/.abi)",
+                            "Usa calidad interna del archivo (.ab1/.abi)"
+                        )),
                     );
                 });
                 ui.add_space(spacing::SP_SM);
                 help_text(
                     ui,
-                    "Archivos Sanger (.ab1/.abi) usan su codificación de calidad interna. La opción se ignora.",
+                    tr!(
+                        "Sanger files (.ab1/.abi) use their internal quality encoding. This option is ignored.",
+                        "Archivos Sanger (.ab1/.abi) usan su codificación de calidad interna. La opción se ignora."
+                    ),
                 );
             } else {
                 ui.horizontal(|ui| {
-                    ui.label("Codificación de calidad:");
+                    ui.label(tr!("Quality encoding:", "Codificación de calidad:"));
                     egui::ComboBox::from_id_salt("quality_encoding")
                         .selected_text(format!("{:?}", state.quality_encoding))
                         .show_ui(ui, |ui| {
@@ -355,7 +383,10 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                 ui.add_space(spacing::SP_SM);
                 help_text(
                     ui,
-                    "La codificación por defecto es Phred+33. Cambia a Phred+64 solo si tus datos son de Illumina 1.3–1.7.",
+                    tr!(
+                        "The default encoding is Phred+33. Switch to Phred+64 only for Illumina 1.3–1.7 data.",
+                        "La codificación por defecto es Phred+33. Cambia a Phred+64 solo si tus datos son de Illumina 1.3–1.7."
+                    ),
                 );
             }
 
@@ -371,13 +402,21 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
             ui.add_space(spacing::SP_MD);
 
             // Action bar
-            let (analyze, cancel, _) = dialog_action_bar(ui, "Analizar", Some("Cancelar"), &[]);
+            let (analyze, cancel, _) = dialog_action_bar(
+                ui,
+                tr!("Analyze", "Analizar"),
+                Some(tr!("Cancel", "Cancelar")),
+                &[],
+            );
 
             if analyze {
                 if state.pairs.is_empty() {
                     state.error = Some(
-                        "Selecciona al menos un archivo de secuenciación (FASTQ o Sanger)."
-                            .to_string(),
+                        tr!(
+                            "Select at least one sequencing file (FASTQ or Sanger).",
+                            "Selecciona al menos un archivo de secuenciación (FASTQ o Sanger)."
+                        )
+                        .to_string(),
                     );
                 } else {
                     let options = SequencingOptions {

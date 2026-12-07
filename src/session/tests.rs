@@ -425,7 +425,7 @@ fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
 
     assert_eq!(
         product_document.data.sequence.name,
-        "amplicón de PCR template"
+        "amplicon of PCR template"
     );
     assert_eq!(product_document.data.sequence.topology, Topology::Linear);
     assert_eq!(

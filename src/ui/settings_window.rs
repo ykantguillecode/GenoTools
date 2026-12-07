@@ -298,7 +298,7 @@ fn new_sequences(ui: &mut Ui, settings: &mut Settings) {
             CODES
                 .iter()
                 .find(|code| code.id == id)
-                .map_or_else(|| id.to_string(), |code| code.name.to_owned())
+                .map_or_else(|| id.to_string(), |code| code.label().to_owned())
         },
     );
 }

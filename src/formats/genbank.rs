@@ -50,7 +50,7 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
             }
             return Err(ParseError::Format {
                 line: n,
-                msg: "se esperaba una línea LOCUS".into(),
+                msg: tr!("expected a LOCUS line", "se esperaba una línea LOCUS").into(),
             });
         };
 
@@ -97,7 +97,11 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
     if out.is_empty() {
         return Err(ParseError::Format {
             line: 1,
-            msg: "no se encontró ningún registro GenBank (falta LOCUS)".into(),
+            msg: tr!(
+                "no GenBank record found (LOCUS is missing)",
+                "no se encontró ningún registro GenBank (falta LOCUS)"
+            )
+            .into(),
         });
     }
     Ok(out)
@@ -107,7 +111,7 @@ fn parse_locus(line: &str, n: usize) -> Result<Builder, ParseError> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let name = tokens.get(1).ok_or_else(|| ParseError::Format {
         line: n,
-        msg: "LOCUS sin nombre".into(),
+        msg: tr!("LOCUS without a name", "LOCUS sin nombre").into(),
     })?;
 
     // Longitud: primer token numérico tras el nombre; la unidad es el siguiente.
@@ -155,7 +159,11 @@ fn finish(b: Builder) -> Result<Sequence, ParseError> {
     if b.residues.is_empty() {
         return Err(ParseError::Format {
             line: b.locus_line,
-            msg: format!("el registro '{}' no tiene secuencia (ORIGIN vacío)", b.name),
+            msg: trf!(
+                "record '{}' has no sequence (empty ORIGIN)",
+                "el registro '{}' no tiene secuencia (ORIGIN vacío)",
+                b.name
+            ),
         });
     }
 
@@ -163,7 +171,8 @@ fn finish(b: Builder) -> Result<Sequence, ParseError> {
     if let Some(d) = b.declared_len
         && d != b.residues.len()
     {
-        warnings.push(format!(
+        warnings.push(trf!(
+            "LOCUS declares {d} but the sequence has {}",
             "LOCUS declara {d} pero la secuencia tiene {}",
             b.residues.len()
         ));
@@ -231,9 +240,11 @@ fn parse_features(
         match parse_location(&raw.location) {
             Ok((ranges, strand)) => {
                 if ranges.iter().any(|r| r.end > seq_len) {
-                    warnings.push(format!(
+                    warnings.push(trf!(
+                        "line {}: feature {} extends past the sequence",
                         "línea {}: la feature {} sale fuera de la secuencia",
-                        raw.line, raw.key
+                        raw.line,
+                        raw.key
                     ));
                     continue;
                 }
@@ -250,9 +261,11 @@ fn parse_features(
                     qualifiers,
                 });
             }
-            Err(e) => warnings.push(format!(
+            Err(e) => warnings.push(trf!(
+                "line {}: feature {} skipped ({e})",
                 "línea {}: feature {} omitida ({e})",
-                raw.line, raw.key
+                raw.line,
+                raw.key
             )),
         }
     }
@@ -278,7 +291,7 @@ pub(crate) fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), S
     let mut reverse = false;
     parse_expr(&s, &mut ranges, &mut reverse)?;
     if ranges.is_empty() {
-        return Err("localización vacía".into());
+        return Err(tr!("empty location", "localización vacía").into());
     }
     let strand = if reverse {
         Strand::Reverse
@@ -357,7 +370,7 @@ fn parse_span(s: &str) -> Result<Range<usize>, String> {
     let num = |t: &str| -> Result<usize, String> {
         t.trim_start_matches(['<', '>'])
             .parse::<usize>()
-            .map_err(|_| format!("posición no válida '{t}'"))
+            .map_err(|_| trf!("invalid position '{t}'", "posición no válida '{t}'"))
     };
 
     // Entre dos bases (a^b): inserción de longitud cero.
@@ -377,7 +390,7 @@ fn parse_span(s: &str) -> Result<Range<usize>, String> {
     };
 
     if a == 0 || a > b {
-        return Err(format!("rango no válido '{s}'"));
+        return Err(trf!("invalid range '{s}'", "rango no válido '{s}'"));
     }
     Ok(a - 1..b)
 }

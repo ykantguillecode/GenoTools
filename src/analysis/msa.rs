@@ -136,18 +136,47 @@ pub enum MsaError {
 impl fmt::Display for MsaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooFewSequences => write!(f, "An MSA needs at least two sequences."),
-            Self::EmptySequence(name) => write!(f, "The sequence «{name}» is empty."),
+            Self::TooFewSequences => write!(
+                f,
+                "{}",
+                trf!(
+                    "An MSA needs at least two sequences.",
+                    "Un MSA necesita al menos dos secuencias."
+                )
+            ),
+            Self::EmptySequence(name) => write!(
+                f,
+                "{}",
+                trf!(
+                    "The sequence “{name}” is empty.",
+                    "La secuencia «{name}» está vacía."
+                )
+            ),
             Self::InvalidSequence(name) => {
-                write!(f, "The sequence «{name}» contains invalid characters.")
+                write!(
+                    f,
+                    "{}",
+                    trf!(
+                        "The sequence “{name}” contains invalid characters.",
+                        "La secuencia «{name}» contiene caracteres no válidos."
+                    )
+                )
             }
             Self::MixedKinds => write!(
                 f,
-                "All sequences in a multiple alignment must be of the same type."
+                "{}",
+                trf!(
+                    "All sequences in a multiple alignment must be of the same type.",
+                    "Todas las secuencias de un alineamiento múltiple deben ser del mismo tipo."
+                )
             ),
             Self::TooLarge { cells, limit } => write!(
                 f,
-                "The MSA needs {cells} DP cells, above the limit of {limit}."
+                "{}",
+                trf!(
+                    "The MSA needs {cells} DP cells, above the limit of {limit}.",
+                    "El MSA necesita {cells} celdas de DP, por encima del límite de {limit}."
+                )
             ),
         }
     }

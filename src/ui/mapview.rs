@@ -40,7 +40,7 @@ pub(crate) fn show(
     reaction: &crate::analysis::tm::TmParams,
 ) {
     if seq.is_empty() {
-        ui.weak("Secuencia vacía.");
+        ui.weak(tr!("Empty sequence.", "Secuencia vacía."));
         return;
     }
 
@@ -112,13 +112,7 @@ fn show_linear(
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
 
     // Accessibility: clickable map for pan/zoom
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Canvas,
-            true,
-            "Mapa de secuencia (arrastrar para navegar, rueda para zoom)",
-        )
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_label()));
 
     let painter = ui.painter_at(rect);
 
@@ -1093,13 +1087,7 @@ fn show_circular(
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
 
     // Accessibility: clickable map for pan/zoom
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Canvas,
-            true,
-            "Mapa de secuencia (arrastrar para navegar, rueda para zoom)",
-        )
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_label()));
 
     let painter = ui.painter_at(rect);
 
@@ -1558,6 +1546,13 @@ fn show_circular(
                 .open_menu(&selection_feature(lo, hi), position);
         }
     }
+}
+
+fn map_label() -> &'static str {
+    tr!(
+        "Sequence map (drag to pan, scroll to zoom)",
+        "Mapa de secuencia (arrastrar para navegar, rueda para zoom)"
+    )
 }
 
 #[cfg(test)]

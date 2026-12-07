@@ -68,9 +68,11 @@ impl PcrProvenance {
         options: &PcrOptions,
     ) -> Result<Self, String> {
         if !product.accepted() {
-            return Err(
-                "No se puede registrar la procedencia de un producto no aceptado.".to_owned(),
-            );
+            return Err(tr!(
+                "The history of a rejected product cannot be recorded.",
+                "No se puede registrar la procedencia de un producto no aceptado."
+            )
+            .to_owned());
         }
 
         Ok(Self {
@@ -255,39 +257,48 @@ impl OverlapProvenance {
         options: &AssemblyOptions,
     ) -> Result<Self, String> {
         if fragments.len() < 2 {
-            return Err(
+            return Err(tr!(
+                "An assembly needs at least two fragments to record its history.",
                 "Un ensamblaje necesita al menos dos fragmentos para registrar su procedencia."
-                    .to_owned(),
-            );
+            )
+            .to_owned());
         }
 
         if fragments.len() != sources.len() {
-            return Err(
-                "Cada fragmento necesita una referencia de origen, aunque sea vacía.".to_owned(),
-            );
+            return Err(tr!(
+                "Each fragment needs a source reference, even an empty one.",
+                "Cada fragmento necesita una referencia de origen, aunque sea vacía."
+            )
+            .to_owned());
         }
 
         if assembly.placements.len() != fragments.len()
             || assembly.junctions.len() + 1 != fragments.len()
         {
-            return Err(
-                "El ensamblaje no coincide con la lista de fragmentos proporcionada.".to_owned(),
-            );
+            return Err(tr!(
+                "The assembly does not match the list of fragments provided.",
+                "El ensamblaje no coincide con la lista de fragmentos proporcionada."
+            )
+            .to_owned());
         }
 
         let mut references = Vec::with_capacity(fragments.len());
 
         for (index, fragment) in fragments.iter().enumerate() {
-            let placement = assembly
-                .placements
-                .get(index)
-                .ok_or_else(|| "Falta la posición de un fragmento en el ensamblaje.".to_owned())?;
+            let placement = assembly.placements.get(index).ok_or_else(|| {
+                tr!(
+                    "A fragment position is missing from the assembly.",
+                    "Falta la posición de un fragmento en el ensamblaje."
+                )
+                .to_owned()
+            })?;
 
             if placement.input != index || placement.orientation != fragment.orientation {
-                return Err(
+                return Err(tr!(
+                    "The assembly does not match the order or orientation of the fragments.",
                     "El ensamblaje no coincide con el orden o la orientación de los fragmentos."
-                        .to_owned(),
-                );
+                )
+                .to_owned());
             }
 
             references.push(OverlapFragmentRef {
@@ -311,7 +322,13 @@ impl OverlapProvenance {
             let sequence = assembly
                 .residues
                 .get(junction.product_start..junction.product_end)
-                .ok_or_else(|| "Una unión diseñada no tiene coordenadas válidas.".to_owned())?
+                .ok_or_else(|| {
+                    tr!(
+                        "A designed junction has no valid coordinates.",
+                        "Una unión diseñada no tiene coordenadas válidas."
+                    )
+                    .to_owned()
+                })?
                 .to_owned();
 
             designed_junctions.push(OverlapDesignedJunction {

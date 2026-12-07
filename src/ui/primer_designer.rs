@@ -107,7 +107,7 @@ impl PrimerDesigner {
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::NULL.with("primer_designer"),
-            "Diseñar pareja de primers",
+            tr!("Design primer pair", "Diseñar pareja de primers"),
             dialog_width,
             |ui| {
                 egui::ScrollArea::vertical()
@@ -157,8 +157,7 @@ impl PrimerDesigner {
         ui.spacing_mut().item_spacing.y = 5.0;
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "Objetivo: {}–{} pb",
+            ui.label(trf!("Target: {}–{} bp", "Objetivo: {}–{} pb",
                 self.target.start + 1,
                 self.target.end,
             ));
@@ -171,18 +170,16 @@ impl PrimerDesigner {
             ));
 
             ui.separator();
-            ui.weak("Primers externos a la selección");
+            ui.weak(tr!("Primers outside the selection", "Primers externos a la selección"));
 
-            ui.label("Limitaciones").on_hover_text(
-                "No diseña productos que crucen el origen. \
-                 No evalúa horquillas, dímeros ni \
-                 especificidad de la pareja.",
+            ui.label(tr!("Limitations", "Limitaciones")).on_hover_text(
+                tr!("Does not design products that cross the origin. Does not check hairpins, dimers or pair specificity.", "No diseña productos que crucen el origen. No evalúa horquillas, dímeros ni especificidad de la pareja."),
             );
         });
 
         collapsing_header(
             ui,
-            "Parámetros de diseño",
+            tr!("Design parameters", "Parámetros de diseño"),
             "primer_designer_parameters_open_v2",
             true,
             |ui| self.options_ui(ui),
@@ -191,12 +188,15 @@ impl PrimerDesigner {
         self.invalidate_if_changed(seq, reaction);
 
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Generar parejas").clicked() {
+            if ui
+                .button(tr!("Generate pairs", "Generar parejas"))
+                .clicked()
+            {
                 self.generate(seq, reaction);
             }
 
             ui.add_space(10.0);
-            ui.label("Prefijo");
+            ui.label(tr!("Prefix", "Prefijo"));
 
             ui.add(
                 egui::TextEdit::singleline(&mut self.prefix)
@@ -207,9 +207,12 @@ impl PrimerDesigner {
             if let Some(report) = &self.report {
                 ui.separator();
 
-                ui.weak(format!(
+                ui.weak(trf!(
+                    "{} F / {} R · {} combinations",
                     "{} F / {} R · {} combinaciones",
-                    report.forward_candidates, report.reverse_candidates, report.evaluated_pairs,
+                    report.forward_candidates,
+                    report.reverse_candidates,
+                    report.evaluated_pairs,
                 ));
             }
         });
@@ -273,10 +276,16 @@ impl PrimerDesigner {
         let count = self.report.as_ref().map_or(0, |report| report.pairs.len());
 
         ui.horizontal(|ui| {
-            ui.label(format!("Parejas candidatas ({count})"));
+            ui.label(trf!(
+                "Candidate pairs ({count})",
+                "Parejas candidatas ({count})"
+            ));
 
-            ui.weak("Menor score primero")
-                .on_hover_text("Orden heurístico, no probabilidad de éxito.");
+            ui.weak(tr!("Lowest score first", "Menor score primero"))
+                .on_hover_text(tr!(
+                    "Heuristic ranking, not a probability of success.",
+                    "Orden heurístico, no probabilidad de éxito."
+                ));
         });
 
         ui.separator();
@@ -287,13 +296,22 @@ impl PrimerDesigner {
             .max_height((height - 40.0).max(0.0))
             .show(ui, |ui| {
                 let Some(report) = &self.report else {
-                    ui.weak("Pulsa «Generar parejas» para obtener candidatos.");
+                    ui.weak(tr!(
+                        "Click “Generate pairs” to get candidates.",
+                        "Pulsa «Generar parejas» para obtener candidatos."
+                    ));
                     return;
                 };
 
                 if report.pairs.is_empty() {
-                    ui.label("No hay parejas compatibles con todos los límites.");
-                    ui.weak("Revisa los parámetros de diseño.");
+                    ui.label(tr!(
+                        "No pairs satisfy all the limits.",
+                        "No hay parejas compatibles con todos los límites."
+                    ));
+                    ui.weak(tr!(
+                        "Check the design parameters.",
+                        "Revisa los parámetros de diseño."
+                    ));
                     return;
                 }
 
@@ -304,7 +322,14 @@ impl PrimerDesigner {
                     .striped(true)
                     .spacing([10.0, 7.0])
                     .show(ui, |ui| {
-                        for title in ["Pareja", "Tm F", "Tm R", "ΔTm", "Producto", "Score"] {
+                        for title in [
+                            tr!("Pair", "Pareja"),
+                            "Tm F",
+                            "Tm R",
+                            "ΔTm",
+                            tr!("Product", "Producto"),
+                            "Score",
+                        ] {
                             ui.label(title);
                         }
 
@@ -321,7 +346,7 @@ impl PrimerDesigner {
                             ui.label(format!("{:.1}", pair.forward.tm));
                             ui.label(format!("{:.1}", pair.reverse.tm));
                             ui.label(format!("{:.1}", pair.tm_difference));
-                            ui.label(format!("{} pb", pair.product_len()));
+                            ui.label(trf!("{} bp", "{} pb", pair.product_len()));
                             ui.label(format!("{:.2}", pair.score));
                             ui.end_row();
                         }
@@ -334,12 +359,20 @@ impl PrimerDesigner {
             ui.selectable_value(
                 &mut self.detail_tab,
                 DetailTab::Product,
-                "Pareja y producto",
+                tr!("Pair and product", "Pareja y producto"),
             );
 
-            ui.selectable_value(&mut self.detail_tab, DetailTab::Forward, "Sitios forward");
+            ui.selectable_value(
+                &mut self.detail_tab,
+                DetailTab::Forward,
+                tr!("Forward sites", "Sitios forward"),
+            );
 
-            ui.selectable_value(&mut self.detail_tab, DetailTab::Reverse, "Sitios reverse");
+            ui.selectable_value(
+                &mut self.detail_tab,
+                DetailTab::Reverse,
+                tr!("Reverse sites", "Sitios reverse"),
+            );
         });
 
         ui.separator();
@@ -354,7 +387,7 @@ impl PrimerDesigner {
                     .as_ref()
                     .and_then(|report| report.pairs.get(self.selected))
                 else {
-                    ui.weak("El detalle de la pareja aparecerá aquí.");
+                    ui.weak(tr!("Pair details will appear here.", "El detalle de la pareja aparecerá aquí."));
                     return;
                 };
 
@@ -374,23 +407,23 @@ impl PrimerDesigner {
                             &pair.reverse
                         };
 
-                        ui.label(format!(
-                            "{} de la pareja {}",
-                            if forward { "Directo" } else { "Inverso" },
+                        ui.label(trf!("{} primer of pair {}", "{} de la pareja {}",
+                            if forward {
+                                tr!("Forward", "Directo")
+                            } else {
+                                tr!("Reverse", "Inverso")
+                            },
                             self.selected + 1,
                         ));
 
                         ui.monospace(&candidate.sequence);
 
-                        ui.weak(format!(
-                            "Sitio diseñado: {} pb",
+                        ui.weak(trf!("Designed site: {} bp", "Sitio diseñado: {} pb",
                             coordinates(&candidate.range),
                         ));
 
                         ui.weak(
-                            "Exploración individual del oligo. \
-                             La pareja diseñada se muestra en \
-                             «Pareja y producto».",
+                            tr!("Individual oligo exploration. The designed pair is shown under “Pair and product”.", "Exploración individual del oligo. La pareja diseñada se muestra en «Pareja y producto»."),
                         );
 
                         ui.separator();
@@ -431,17 +464,20 @@ impl PrimerDesigner {
             .is_some_and(|report| !report.pairs.is_empty());
 
         ui.horizontal(|ui| {
-            ui.weak("Selecciona una pareja para ver su detalle.");
+            ui.weak(tr!(
+                "Select a pair to see its details.",
+                "Selecciona una pareja para ver su detalle."
+            ));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(can_add, egui::Button::new("Añadir pareja"))
+                    .add_enabled(can_add, egui::Button::new(tr!("Add pair", "Añadir pareja")))
                     .clicked()
                 {
                     *add = true;
                 }
 
-                if ui.button("Cancelar").clicked() {
+                if ui.button(cancel_label()).clicked() {
                     *cancel = true;
                 }
             });
@@ -473,29 +509,29 @@ impl PrimerDesigner {
 
     fn length_options_ui(&mut self, ui: &mut egui::Ui) {
         ui.group(|ui| {
-            ui.label("Longitud y búsqueda");
+            ui.label(tr!("Length and search", "Longitud y búsqueda"));
 
             egui::Grid::new("designer_length_options")
                 .num_columns(2)
                 .spacing([10.0, 5.0])
                 .show(ui, |ui| {
-                    ui.label("Mínima");
+                    ui.label(tr!("Minimum", "Mínima"));
                     ui.add(egui::DragValue::new(&mut self.options.min_len).range(2..=100));
                     ui.end_row();
 
-                    ui.label("Preferida");
+                    ui.label(tr!("Optimal", "Preferida"));
                     ui.add(egui::DragValue::new(&mut self.options.preferred_len).range(2..=100));
                     ui.end_row();
 
-                    ui.label("Máxima");
+                    ui.label(tr!("Maximum", "Máxima"));
                     ui.add(egui::DragValue::new(&mut self.options.max_len).range(2..=100));
                     ui.end_row();
 
-                    ui.label("Flanco por lado");
+                    ui.label(tr!("Flank per side", "Flanco por lado"));
                     ui.add(
                         egui::DragValue::new(&mut self.options.flank)
                             .range(1..=500)
-                            .suffix(" pb"),
+                            .suffix(tr!(" bp", " pb")),
                     );
                     ui.end_row();
                 });
@@ -504,25 +540,25 @@ impl PrimerDesigner {
 
     fn temperature_options_ui(&mut self, ui: &mut egui::Ui) {
         ui.group(|ui| {
-            ui.label("Temperatura");
+            ui.label(tr!("Temperature", "Temperatura"));
 
             egui::Grid::new("designer_temperature_options")
                 .num_columns(2)
                 .spacing([10.0, 5.0])
                 .show(ui, |ui| {
-                    ui.label("Tm mínima");
+                    ui.label(tr!("Minimum Tm", "Tm mínima"));
                     temperature(ui, &mut self.options.min_tm);
                     ui.end_row();
 
-                    ui.label("Tm preferida");
+                    ui.label(tr!("Optimal Tm", "Tm preferida"));
                     temperature(ui, &mut self.options.preferred_tm);
                     ui.end_row();
 
-                    ui.label("Tm máxima");
+                    ui.label(tr!("Maximum Tm", "Tm máxima"));
                     temperature(ui, &mut self.options.max_tm);
                     ui.end_row();
 
-                    ui.label("ΔTm máxima");
+                    ui.label(tr!("Maximum ΔTm", "ΔTm máxima"));
                     ui.add(
                         egui::DragValue::new(&mut self.options.max_tm_difference)
                             .range(0.0..=30.0)
@@ -536,33 +572,33 @@ impl PrimerDesigner {
 
     fn product_options_ui(&mut self, ui: &mut egui::Ui) {
         ui.group(|ui| {
-            ui.label("GC y producto");
+            ui.label(tr!("GC and product", "GC y producto"));
 
             egui::Grid::new("designer_product_options")
                 .num_columns(2)
                 .spacing([10.0, 5.0])
                 .show(ui, |ui| {
-                    ui.label("GC mínimo");
+                    ui.label(tr!("Minimum GC", "GC mínimo"));
                     percentage(ui, &mut self.options.min_gc);
                     ui.end_row();
 
-                    ui.label("GC máximo");
+                    ui.label(tr!("Maximum GC", "GC máximo"));
                     percentage(ui, &mut self.options.max_gc);
                     ui.end_row();
 
-                    ui.label("Producto mínimo");
+                    ui.label(tr!("Minimum product", "Producto mínimo"));
                     ui.add(
                         egui::DragValue::new(&mut self.options.min_product)
                             .range(1..=1_000_000)
-                            .suffix(" pb"),
+                            .suffix(tr!(" bp", " pb")),
                     );
                     ui.end_row();
 
-                    ui.label("Producto máximo");
+                    ui.label(tr!("Maximum product", "Producto máximo"));
                     ui.add(
                         egui::DragValue::new(&mut self.options.max_product)
                             .range(1..=1_000_000)
-                            .suffix(" pb"),
+                            .suffix(tr!(" bp", " pb")),
                     );
                     ui.end_row();
                 });
@@ -582,9 +618,11 @@ impl PrimerDesigner {
             self.report = None;
             self.generated_for = None;
             self.error = Some(
-                "Los datos han cambiado. Genera de nuevo \
-                 antes de añadir una pareja."
-                    .to_owned(),
+                tr!(
+                    "The data has changed. Generate again before adding a pair.",
+                    "Los datos han cambiado. Genera de nuevo antes de añadir una pareja."
+                )
+                .to_owned(),
             );
         }
     }
@@ -614,7 +652,11 @@ impl PrimerDesigner {
         let prefix = self.prefix.trim();
 
         if prefix.is_empty() {
-            return Err("Escribe un prefijo para la pareja.".to_owned());
+            return Err(tr!(
+                "Enter a prefix for the pair.",
+                "Escribe un prefijo para la pareja."
+            )
+            .to_owned());
         }
 
         let forward_name = format!("{prefix}_F");
@@ -624,14 +666,24 @@ impl PrimerDesigner {
             .iter()
             .any(|primer| primer.name == forward_name || primer.name == reverse_name)
         {
-            return Err("Ya existe uno de esos nombres. Cambia el prefijo.".to_owned());
+            return Err(tr!(
+                "One of those names already exists. Change the prefix.",
+                "Ya existe uno de esos nombres. Cambia el prefijo."
+            )
+            .to_owned());
         }
 
         let pair = self
             .report
             .as_ref()
             .and_then(|report| report.pairs.get(self.selected))
-            .ok_or_else(|| "Genera y selecciona una pareja.".to_owned())?;
+            .ok_or_else(|| {
+                tr!(
+                    "Generate and select a pair.",
+                    "Genera y selecciona una pareja."
+                )
+                .to_owned()
+            })?;
 
         Ok((
             Primer {
@@ -650,24 +702,32 @@ impl PrimerDesigner {
     }
 }
 
+pub(crate) fn cancel_label() -> &'static str {
+    tr!("Cancel", "Cancelar")
+}
+
 fn selected_pair_info(ui: &mut egui::Ui, pair: &PrimerPair, selected: usize) {
     ui.horizontal_wrapped(|ui| {
-        ui.heading(format!("Pareja {}", selected + 1));
+        ui.heading(trf!("Pair {}", "Pareja {}", selected + 1));
         ui.separator();
-        ui.label(format!("{} pb", pair.product_len()));
+        ui.label(trf!("{} bp", "{} pb", pair.product_len()));
         ui.label(format!("ΔTm {:.2} °C", pair.tm_difference));
-        ui.label(format!("Puntuación {:.2}", pair.score));
+        ui.label(trf!("Score {:.2}", "Puntuación {:.2}", pair.score));
     });
 
     ui.add_space(5.0);
 
-    for (label, candidate) in [("Directo", &pair.forward), ("Inverso", &pair.reverse)] {
-        ui.push_id(label, |ui| {
+    for (id, label, candidate) in [
+        ("forward", tr!("Forward", "Directo"), &pair.forward),
+        ("reverse", tr!("Reverse", "Inverso"), &pair.reverse),
+    ] {
+        ui.push_id(id, |ui| {
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(label);
 
-                    ui.weak(format!(
+                    ui.weak(trf!(
+                        "{} bp · {} nt · {:.2} °C · GC {:.1}%",
                         "{} pb · {} nt · {:.2} °C · GC {:.1}%",
                         coordinates(&candidate.range),
                         candidate.sequence.len(),
@@ -675,7 +735,7 @@ fn selected_pair_info(ui: &mut egui::Ui, pair: &PrimerPair, selected: usize) {
                         candidate.gc,
                     ));
 
-                    if ui.small_button("Copiar").clicked() {
+                    if ui.small_button(tr!("Copy", "Copiar")).clicked() {
                         ui.ctx().copy_text(candidate.sequence.clone());
                     }
                 });
@@ -685,10 +745,10 @@ fn selected_pair_info(ui: &mut egui::Ui, pair: &PrimerPair, selected: usize) {
         });
     }
 
-    ui.weak(
-        "Ambos oligos se muestran en 5′→3′. \
-         La Tm corresponde al dúplex perfecto.",
-    );
+    ui.weak(tr!(
+        "Both oligos are shown 5′→3′. Tm is for the perfect duplex.",
+        "Ambos oligos se muestran en 5′→3′. La Tm corresponde al dúplex perfecto."
+    ));
 }
 
 fn reaction_key(reaction: &TmParams) -> [f64; 4] {
@@ -775,7 +835,8 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
         },
     ];
 
-    ui.label(format!(
+    ui.label(trf!(
+        "Product: {}–{} bp",
         "Producto: {}–{} pb",
         pair.product.start + 1,
         pair.product.end,

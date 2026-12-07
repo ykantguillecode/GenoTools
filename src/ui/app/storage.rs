@@ -1,13 +1,19 @@
 use super::*;
 
 pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    let entries = std::fs::read_dir(folder)
-        .map_err(|error| format!("No se pudo leer {}: {error}", folder.display()))?;
+    let entries = std::fs::read_dir(folder).map_err(|error| {
+        trf!(
+            "Could not read {}: {error}",
+            "No se pudo leer {}: {error}",
+            folder.display()
+        )
+    })?;
     let mut files = Vec::new();
 
     for entry in entries {
         let entry = entry.map_err(|error| {
-            format!(
+            trf!(
+                "Could not read an entry of {}: {error}",
                 "No se pudo leer una entrada de {}: {error}",
                 folder.display()
             )

@@ -44,7 +44,7 @@ pub enum Topology {
 impl Topology {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Linear => "linear",
+            Self::Linear => tr!("linear", "lineal"),
             Self::Circular => "circular",
         }
     }
@@ -137,7 +137,7 @@ pub struct Sequence {
 impl Sequence {
     pub fn new_empty(kind: SeqKind) -> Self {
         Self {
-            name: format!("Nuevo archivo de {}", kind.label(),),
+            name: trf!("New {} file", "Nuevo archivo de {}", kind.label()),
             description: String::new(),
             kind,
             topology: Topology::Linear,

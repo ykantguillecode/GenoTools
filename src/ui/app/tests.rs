@@ -18,7 +18,7 @@ fn assembly_product_name_is_preserved_until_a_collision() {
         crate::model::DocumentData::new(sequence),
     )));
 
-    assert_eq!(app.available_document_name("Product"), "Product (copia)");
+    assert_eq!(app.available_document_name("Product"), "Product (copy)");
 
     let mut sequence = Sequence::new_empty(SeqKind::Dna);
 
@@ -29,7 +29,7 @@ fn assembly_product_name_is_preserved_until_a_collision() {
     )));
 
     assert_eq!(app.available_document_name("Free"), "Free");
-    assert_eq!(app.available_document_name("Product"), "Product (copia)");
+    assert_eq!(app.available_document_name("Product"), "Product (copy)");
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn autosave_failure_is_reported_without_setting_an_error() {
         if app
             .notice
             .as_deref()
-            .is_some_and(|notice| notice.contains("No se pudo autoguardar"))
+            .is_some_and(|notice| notice.contains("Could not autosave"))
         {
             break;
         }
@@ -323,7 +323,7 @@ fn autosave_failure_is_reported_without_setting_an_error() {
     assert!(
         app.notice
             .as_deref()
-            .is_some_and(|notice| notice.contains("No se pudo autoguardar"))
+            .is_some_and(|notice| notice.contains("Could not autosave"))
     );
     assert!(app.error.is_none());
 }
@@ -1098,14 +1098,14 @@ fn pending_document_messages_reach_the_app() {
 fn gel_save_result_is_consumed_into_the_notice() {
     let mut harness = frame_harness(GenoTools::for_tests());
     let id = crate::ui::digest_ui::gel_save_id();
-    let message: Option<Result<String, String>> = Some(Ok("Gel guardado en /tmp/g.png".to_owned()));
+    let message: Option<Result<String, String>> = Some(Ok("Gel saved to /tmp/g.png".to_owned()));
 
     harness.ctx.data_mut(|data| data.insert_temp(id, message));
     harness.step();
 
     assert_eq!(
         harness.state().notice.as_deref(),
-        Some("Gel guardado en /tmp/g.png"),
+        Some("Gel saved to /tmp/g.png"),
     );
     assert!(
         harness

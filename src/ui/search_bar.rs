@@ -49,14 +49,14 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
     overlay::popup(&ctx, id, position)
         .width(width)
         .open_bool(&mut open)
-        .accessible_name("Buscar en el documento")
+        .accessible_name(tr!("Search in document", "Buscar en el documento"))
         .show(|ui| {
             ui.set_min_width(width.min(320.0));
 
             ui.horizontal(|ui| {
                 for (mode, label) in [
-                    (Mode::Sequence, "Secuencia"),
-                    (Mode::Enzyme, "Enzima"),
+                    (Mode::Sequence, tr!("Sequence", "Secuencia")),
+                    (Mode::Enzyme, tr!("Enzyme", "Enzima")),
                     (Mode::Feature, "Feature"),
                 ] {
                     if ui
@@ -71,7 +71,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
             ui.horizontal(|ui| {
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut document.search.query)
-                        .hint_text("Buscar…")
+                        .hint_text(tr!("Search…", "Buscar…"))
                         .desired_width(190.0),
                 );
 
@@ -103,11 +103,12 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
                     }
                 }
 
-                if icon_button(ui, "↑", "Coincidencia anterior").clicked() {
+                if icon_button(ui, "↑", tr!("Previous match", "Coincidencia anterior")).clicked()
+                {
                     step = Some(false);
                 }
 
-                if icon_button(ui, "↓", "Coincidencia siguiente").clicked() {
+                if icon_button(ui, "↓", tr!("Next match", "Coincidencia siguiente")).clicked() {
                     step = Some(true);
                 }
 
@@ -124,12 +125,12 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, origin: Pos2) {
 
                     None if document.search.query.trim().is_empty() => String::new(),
 
-                    None => "Sin coincidencias".to_owned(),
+                    None => tr!("No matches", "Sin coincidencias").to_owned(),
                 };
 
                 ui.weak(info);
 
-                if icon_button(ui, "×", "Cerrar búsqueda").clicked() {
+                if icon_button(ui, "×", tr!("Close search", "Cerrar búsqueda")).clicked() {
                     close = true;
                 }
             });

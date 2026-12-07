@@ -385,7 +385,7 @@ impl GenoTools {
     fn sequence_file_dialog() -> Option<PathBuf> {
         rfd::FileDialog::new()
             .add_filter(
-                "Secuencias",
+                tr!("Sequences", "Secuencias"),
                 &[
                     "fa", "fasta", "fna", "faa", "fas", "gb", "gbk", "genbank", "gbff", "dna",
                 ],
