@@ -1,6 +1,6 @@
-//! Editor compacto de primers en ventana independiente.
+//! Editor compacto de primers en diálogo modal.
 
-use crate::ui::theme::palette;
+use crate::ui::theme::{palette, spacing};
 use std::ops::Range;
 
 use eframe::egui;
@@ -8,14 +8,14 @@ use eframe::egui;
 use crate::analysis::tm::TmParams;
 use crate::model::Sequence;
 use crate::model::primer::Primer;
-use crate::titlebar;
+use crate::ui::layout;
+use crate::ui::overlay;
 use crate::ui::primer_insert::{self, InsertState};
 use crate::ui::primer_preview::PrimerPreview;
 use crate::ui::window_frame::WindowFrame;
 
-const WINDOW_WIDTH: f32 = 1040.0;
-const INITIAL_HEIGHT: f32 = 640.0;
-const MIN_HEIGHT: f32 = 360.0;
+/// Separador, línea de error y botones, fuera del scroll.
+const FOOTER_HEIGHT: f32 = 64.0;
 const INITIAL_CUSTOM_COLOR: [u8; 3] = [85, 180, 235];
 
 pub struct PrimerEditor {
@@ -27,9 +27,8 @@ pub struct PrimerEditor {
     tail_selection: Range<usize>,
     pending_tail_cursor: Option<usize>,
     inserts: InsertState,
-    error: Option<String>,
-    auto_fit: bool,
-    window_height: f32,
+    /// El error en línea no se muestra hasta que el usuario toca algo.
+    touched: bool,
 }
 
 pub enum EditorResult {
@@ -55,9 +54,7 @@ impl PrimerEditor {
             tail_selection: cursor..cursor,
             pending_tail_cursor: Some(cursor),
             inserts: InsertState::with_code(code_idx),
-            error: None,
-            auto_fit: true,
-            window_height: INITIAL_HEIGHT,
+            touched: false,
         }
     }
 
@@ -86,127 +83,119 @@ impl PrimerEditor {
             "Añadir primer"
         };
 
-        let mut save = false;
-        let mut cancel = false;
+        let mut enter = false;
 
-        let viewport_id = egui::ViewportId(egui::Id::unique("genotools_primer_editor_native"));
+        let max_height = (overlay::body_max_height(ctx) - FOOTER_HEIGHT).max(120.0);
 
-        let builder = egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size([WINDOW_WIDTH, self.window_height])
-            .with_min_inner_size([WINDOW_WIDTH, MIN_HEIGHT])
-            .with_resizable(false)
-            .with_decorations(false)
-            .with_transparent(true);
-
-        ctx.show_viewport_immediate(viewport_id, builder, |child_ctx, _class| {
-            if child_ctx.input(|input| input.viewport().close_requested()) {
-                cancel = true;
-            }
-
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(child_ctx, |ui| {
-                    let viewport_top = ui.max_rect().top();
-                    let frame = WindowFrame::begin(ui);
-
-                    if titlebar::show_dialog(ui, title) {
-                        cancel = true;
-                    }
-
-                    let content = egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
-                        self.contents(ui, seq, reaction, &mut save, &mut cancel);
+        let response = WindowFrame::show_modal(
+            ctx,
+            egui::Id::unique("primer_editor"),
+            title,
+            overlay::dialog_width(ctx, 1040.0),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(max_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        enter = self.contents(ui, seq, reaction);
                     });
 
-                    if self.auto_fit {
-                        let desired = (content.response.rect.bottom() - viewport_top + 2.0)
-                            .ceil()
-                            .max(MIN_HEIGHT);
+                self.footer(ui, items, enter)
+            },
+        );
 
-                        if (desired - self.window_height).abs() > 2.0 {
-                            self.window_height = desired;
+        let (save, cancel) = response.inner;
 
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                                egui::vec2(WINDOW_WIDTH, desired),
-                            ));
-
-                            ui.ctx().request_repaint();
-                        }
-                    }
-
-                    frame.finish(ui);
-                });
-        });
-
-        if cancel {
+        if cancel || (response.close_requested && !response.backdrop_clicked) {
             ctx.request_repaint();
             return Some(EditorResult::Cancel);
         }
 
-        if save {
-            match self.build(items) {
-                Ok(primer) => {
-                    ctx.request_repaint();
+        let primer = save?;
+        ctx.request_repaint();
 
-                    return Some(EditorResult::Save {
-                        index: self.index,
-                        primer,
-                    });
-                }
-                Err(message) => {
-                    self.error = Some(message);
-                    ctx.request_repaint();
-                }
+        Some(EditorResult::Save {
+            index: self.index,
+            primer,
+        })
+    }
+
+    /// Devuelve `(primer a guardar, cancelar)`.
+    fn footer(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[Primer],
+        enter: bool,
+    ) -> (Option<Primer>, bool) {
+        ui.separator();
+
+        // Se valida después de los campos para usar lo escrito en este frame.
+        let validation = self.build(items);
+        let error = validation.as_ref().err().map(String::as_str);
+        self.touched |= enter;
+
+        match error {
+            Some(error) if self.touched => {
+                let p = palette(ui);
+                ui.add(egui::Label::new(egui::RichText::new(error).color(p.warning)).truncate())
+                    .on_hover_text(error);
+            }
+            _ => {
+                ui.label(" ");
             }
         }
 
-        None
+        let label = if self.index.is_some() {
+            "Guardar cambios"
+        } else {
+            "Añadir primer"
+        };
+
+        let (clicked, secondary) = layout::action_bar(ui, label, error, &["Cancelar"]);
+        let cancel = secondary.first().copied().unwrap_or(false);
+
+        (validation.ok().filter(|_| clicked || enter), cancel)
     }
 
-    fn contents(
-        &mut self,
-        ui: &mut egui::Ui,
-        seq: &Sequence,
-        reaction: &TmParams,
-        save: &mut bool,
-        cancel: &mut bool,
-    ) {
-        ui.spacing_mut().item_spacing.y = 5.0;
+    /// Devuelve true si se pulsó Enter en Nombre, Cola o Región de unión.
+    fn contents(&mut self, ui: &mut egui::Ui, seq: &Sequence, reaction: &TmParams) -> bool {
+        let mut enter = false;
+
+        ui.spacing_mut().item_spacing.y = spacing::SP_XS;
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("Nombre");
+            let label = ui.label("Nombre");
 
-            if ui
+            let name = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.name)
                         .id_salt("primer_editor_name")
                         .desired_width(300.0),
                 )
-                .changed()
-            {
-                self.error = None;
-            }
+                .labelled_by(label.id);
+            self.touched |= name.changed();
+            enter |= submitted(&name);
 
-            ui.add_space(12.0);
+            ui.add_space(spacing::SP_MD);
             self.color_control(ui);
         });
 
-        ui.add_space(3.0);
+        ui.add_space(spacing::SP_XS);
 
         ui.columns(2, |columns| {
-            columns[0].label("Cola 5′ — opcional").on_hover_text(
+            let tail_label = columns[0].label("Cola 5′ — opcional").on_hover_text(
                 "Los paneles insertan en el cursor o sustituyen \
                      las bases seleccionadas de la cola.",
             );
 
-            self.tail_field(&mut columns[0]);
+            enter |= self.tail_field(&mut columns[0], tail_label.id);
 
-            columns[1].label("Región de unión 5′→3′").on_hover_text(
+            let binding_label = columns[1].label("Región de unión 5′→3′").on_hover_text(
                 "Región utilizada para calcular la Tm \
                      y buscar los sitios de unión.",
             );
 
-            if columns[1]
+            let binding = columns[1]
                 .add(
                     egui::TextEdit::singleline(&mut self.binding)
                         .id_salt("primer_editor_binding")
@@ -214,21 +203,20 @@ impl PrimerEditor {
                         .desired_width(f32::INFINITY)
                         .hint_text("A, C, G y T"),
                 )
-                .changed()
-            {
-                self.error = None;
-            }
+                .labelled_by(binding_label.id);
+            self.touched |= binding.changed();
+            enter |= submitted(&binding);
         });
 
         ui.separator();
 
         if let Some(fragment) = primer_insert::show(ui, &mut self.inserts) {
             self.insert_tail(&fragment);
-            self.error = None;
+            self.touched = true;
         }
 
         ui.separator();
-        ui.add_space(3.0);
+        ui.add_space(spacing::SP_XS);
 
         let tail = normalize(&self.tail);
         let binding = normalize(&self.binding);
@@ -237,50 +225,13 @@ impl PrimerEditor {
             .with_color(self.color)
             .show(ui, seq, reaction);
 
-        ui.add_space(6.0);
-        ui.separator();
+        ui.add_space(spacing::SP_SM);
 
-        ui.horizontal(|ui| {
-            if let Some(error) = &self.error {
-                let p = palette(ui);
-                ui.add(egui::Label::new(egui::RichText::new(error).color(p.warning)).truncate())
-                    .on_hover_text(error);
-            } else {
-                ui.label(" ");
-            }
-        });
-
-        ui.horizontal(|ui| {
-            if ui
-                .checkbox(&mut self.auto_fit, "Ajustar altura al contenido")
-                .on_hover_text(
-                    "Ajusta la altura. El ancho permanece fijo; \
-                 las secuencias largas se desplazan en el visor.",
-                )
-                .changed()
-            {
-                ui.ctx().request_repaint();
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.index.is_some() {
-                    "Guardar cambios"
-                } else {
-                    "Añadir primer"
-                };
-
-                if ui.button(label).clicked() {
-                    *save = true;
-                }
-
-                if ui.button("Cancelar").clicked() {
-                    *cancel = true;
-                }
-            });
-        });
+        enter
     }
 
     fn color_control(&mut self, ui: &mut egui::Ui) {
+        let before = self.color;
         let mut custom = self.color.is_some();
 
         if ui.checkbox(&mut custom, "Color personalizado").changed() {
@@ -304,9 +255,11 @@ impl PrimerEditor {
             ui.weak("Automático")
                 .on_hover_text("Azul para forward y rosa para reverse.");
         }
+
+        self.touched |= self.color != before;
     }
 
-    fn tail_field(&mut self, ui: &mut egui::Ui) {
+    fn tail_field(&mut self, ui: &mut egui::Ui, label: egui::Id) -> bool {
         let mut output = egui::TextEdit::singleline(&mut self.tail)
             .id_salt("primer_editor_tail")
             .font(egui::TextStyle::Monospace)
@@ -314,9 +267,9 @@ impl PrimerEditor {
             .hint_text("Sitios de restricción, tags, adaptadores…")
             .show(ui);
 
-        if output.response.changed() {
-            self.error = None;
-        }
+        let response = output.response.response.clone().labelled_by(label);
+        self.touched |= response.changed();
+        let enter = submitted(&response);
 
         if let Some(position) = self.pending_tail_cursor.take() {
             let position = position.min(self.tail.chars().count());
@@ -337,6 +290,8 @@ impl PrimerEditor {
             let second: usize = range.secondary.index.into();
             self.tail_selection = first.min(second)..first.max(second);
         }
+
+        enter
     }
 
     fn insert_tail(&mut self, fragment: &str) {
@@ -398,6 +353,13 @@ impl PrimerEditor {
     }
 }
 
+fn submitted(response: &egui::Response) -> bool {
+    response.lost_focus()
+        && response
+            .ctx
+            .input(|input| input.key_pressed(egui::Key::Enter))
+}
+
 fn normalize(sequence: &str) -> String {
     sequence
         .chars()
@@ -415,6 +377,167 @@ fn valid_dna(sequence: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    type State = (PrimerEditor, Option<EditorResult>);
+
+    const BINDING: &str = "Región de unión 5′→3′";
+    const SCREEN: egui::Vec2 = egui::vec2(600.0, 400.0);
+
+    fn harness() -> Harness<'static, State> {
+        let sequence = Sequence::new_empty(crate::model::SeqKind::Dna);
+        let empty = Primer {
+            name: String::new(),
+            sequence: String::new(),
+            tail_len: 0,
+            color: None,
+        };
+
+        let mut harness = Harness::builder()
+            .with_size(SCREEN)
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, (editor, result): &mut State| {
+                    if let Some(new) = editor.show(ui.ctx(), &[], &sequence, &TmParams::default()) {
+                        *result = Some(new);
+                    }
+                },
+                (PrimerEditor::new(empty, None, 0), None),
+            );
+
+        // El primer frame lleva el foco a la cola.
+        harness.run();
+        harness
+    }
+
+    fn type_into(harness: &mut Harness<'static, State>, field: &str, text: &str) {
+        harness
+            .get_by_role_and_label(Role::TextInput, field)
+            .focus();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::TextInput, field)
+            .type_text(text);
+        harness.run();
+    }
+
+    fn add_is_disabled(harness: &Harness<'static, State>) -> bool {
+        harness
+            .get_by_label("Añadir primer")
+            .accesskit_node()
+            .is_disabled()
+    }
+
+    #[test]
+    fn invalid_binding_is_reported_and_enter_does_not_save() {
+        let mut harness = harness();
+        type_into(&mut harness, "Nombre", "F1");
+        type_into(&mut harness, BINDING, "ACGX");
+
+        harness.get_by_label("La región de unión solo admite A, C, G y T.");
+        assert!(add_is_disabled(&harness));
+
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+
+        assert!(harness.state().1.is_none());
+    }
+
+    #[test]
+    fn enter_in_binding_saves() {
+        let mut harness = harness();
+        type_into(&mut harness, "Nombre", "F1");
+        type_into(&mut harness, BINDING, "ACGTACGT");
+
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+
+        assert!(matches!(
+            &harness.state().1,
+            Some(EditorResult::Save { index: None, primer }) if primer.sequence == "ACGTACGT"
+        ));
+    }
+
+    #[test]
+    fn escape_with_a_focused_field_cancels() {
+        let mut harness = harness();
+        harness
+            .get_by_role_and_label(Role::TextInput, "Nombre")
+            .focus();
+        harness.run();
+
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+
+        assert!(matches!(harness.state().1, Some(EditorResult::Cancel)));
+    }
+
+    fn click_at(harness: &mut Harness<'static, State>, pos: egui::Pos2) {
+        harness.hover_at(pos);
+        harness.run();
+        harness.drag_at(pos);
+        harness.run();
+        harness.drop_at(pos);
+        harness.run();
+    }
+
+    #[test]
+    fn backdrop_click_does_not_discard_the_editor() {
+        let mut harness = harness();
+        // El selector de color usa un emoji que Inter no tiene.
+        harness
+            .ctx
+            .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let backdrop = egui::pos2(3.0, 200.0);
+
+        click_at(&mut harness, backdrop);
+        assert!(harness.state().1.is_none());
+
+        // El clic que cierra el selector de color tampoco.
+        harness.get_by_label("Color personalizado").click();
+        harness.run();
+        harness.get_by_role(Role::ColorWell).click();
+        harness.run();
+        assert!(egui::Popup::is_any_open(&harness.ctx));
+        click_at(&mut harness, backdrop);
+        assert!(!egui::Popup::is_any_open(&harness.ctx));
+        assert!(harness.state().1.is_none());
+
+        harness.get_by_label("Cancelar").click();
+        harness.run();
+        assert!(matches!(harness.state().1, Some(EditorResult::Cancel)));
+    }
+
+    #[test]
+    fn opens_without_an_error_message_and_with_the_button_disabled() {
+        let harness = harness();
+
+        assert!(add_is_disabled(&harness));
+        assert!(
+            harness
+                .query_by_label("Escribe un nombre para el primer.")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn modal_and_primary_button_fit_in_a_600x400_window() {
+        let mut harness = harness();
+        harness.run();
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+        let modal = harness
+            .ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("primer_editor")))
+            .expect("modal area");
+        let button = harness.get_by_label("Añadir primer").rect();
+
+        assert!(screen.contains_rect(modal), "{modal:?}");
+        assert!(screen.contains_rect(button), "{button:?}");
+    }
 
     fn existing_primer() -> Primer {
         Primer {

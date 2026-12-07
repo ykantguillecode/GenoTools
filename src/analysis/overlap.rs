@@ -20,7 +20,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::iupac::revcomp;
-use crate::model::{Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
+use crate::model::primer::Primer;
+use crate::model::provenance::OverlapProvenance;
+use crate::model::{
+    DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology, keeps_feature,
+};
 
 /// Solapamiento mínimo que se busca por defecto.
 pub const DEFAULT_MIN_OVERLAP: usize = 15;
@@ -585,6 +589,39 @@ fn flip_strand(strand: Strand) -> Strand {
         Strand::Forward => Strand::Reverse,
         Strand::Reverse => Strand::Forward,
     }
+}
+
+/// Construye el documento lineal del producto.
+pub(crate) fn product_document(
+    assembly: &Assembly,
+    provenance: OverlapProvenance,
+    primers: Vec<Primer>,
+    name: String,
+) -> DocumentData {
+    let fragment_count = provenance.fragments.len();
+
+    let sequence = Sequence {
+        name,
+
+        description: format!("Ensamblaje por solapamiento de {fragment_count} fragmentos"),
+
+        kind: SeqKind::Dna,
+
+        topology: Topology::Linear,
+
+        residues: assembly.residues.clone(),
+
+        features: assembly.features.clone(),
+
+        warnings: Vec::new(),
+    };
+
+    let mut data = DocumentData::new(sequence);
+
+    data.primers = primers;
+    data.provenance = Some(Provenance::Overlap(provenance));
+
+    data
 }
 
 #[cfg(test)]
@@ -1163,5 +1200,45 @@ mod tests {
         sequence.features.push(lost);
 
         assert!(mapped_features(&sequence, Orientation::Forward, 0).is_empty());
+    }
+
+    #[test]
+    fn product_document_copies_the_assembly_and_provenance() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+
+        let fragments = [
+            AssemblyFragment::forward(&left),
+            AssemblyFragment::forward(&right),
+        ];
+
+        let options = AssemblyOptions {
+            min_overlap: 4,
+            max_overlap: 12,
+        };
+
+        let assembly = assemble(&fragments, &options).expect("assembly");
+
+        let sources = [Some(std::path::PathBuf::from("/tmp/left.gb")), None];
+
+        let provenance =
+            OverlapProvenance::from_assembly(&fragments, &sources, &assembly, &options)
+                .expect("provenance");
+
+        let data = product_document(
+            &assembly,
+            provenance.clone(),
+            Vec::new(),
+            "Assembly".to_owned(),
+        );
+
+        assert_eq!(data.sequence.name, "Assembly");
+        assert_eq!(data.sequence.residues, "AAAACCCCGGGGTTTTAAAA");
+        assert_eq!(data.sequence.topology, Topology::Linear);
+        assert_eq!(data.sequence.features, assembly.features);
+        assert_eq!(data.provenance, Some(Provenance::Overlap(provenance)));
+        assert!(data.primers.is_empty());
+        assert_eq!(data.reaction, crate::analysis::tm::TmParams::default());
+        assert!(data.sequence.description.contains("2 fragmentos"));
     }
 }

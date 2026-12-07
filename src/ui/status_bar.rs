@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32};
 use crate::analysis::tm::{self, TmParams};
 use crate::model::{SeqKind, Sequence};
 use crate::ui::seqview::{SeqViewState, TM_MAX_LEN, TM_MIN_LEN};
+use crate::ui::shortcuts;
 
 /// Render the status bar content (without Panel::bottom).
 /// Call this inside a root Panel::bottom for proper layout.
@@ -59,10 +60,11 @@ pub fn show_contents(
         }
 
         None => {
-            ui.weak(
-                "Clic o arrastra para seleccionar · \
-             Ctrl+A todo · Ctrl+C copiar · Esc quitar",
-            );
+            ui.weak(format!(
+                "Clic o arrastra para seleccionar · {} todo · {} copiar · Esc quitar",
+                ui.ctx().format_shortcut(&shortcuts::SELECT_ALL),
+                ui.ctx().format_shortcut(&shortcuts::COPY),
+            ));
         }
     }
 
@@ -76,4 +78,38 @@ pub fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &SeqViewState, reactio
         .show(ui, |ui| {
             show_contents(ui, sequence, view, reaction);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::os::OperatingSystem;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn hint_uses_the_shortcuts_of_the_operating_system() {
+        let hint = |os| {
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(800.0, 100.0))
+                .with_os(os)
+                .with_context_setup(crate::ui::fonts::setup)
+                .build_ui(|ui| {
+                    show_contents(
+                        ui,
+                        &Sequence::new_empty(SeqKind::Dna),
+                        &SeqViewState::new(&Sequence::new_empty(SeqKind::Dna)),
+                        &TmParams::default(),
+                    );
+                });
+            harness.run();
+            harness
+        };
+
+        let nix = hint(OperatingSystem::Nix);
+        nix.get_by_label_contains("Ctrl+A todo · Ctrl+C copiar");
+
+        let mac = hint(OperatingSystem::Mac);
+        mac.get_by_label_contains("⌘A todo · ⌘C copiar");
+        assert!(mac.query_by_label_contains("Ctrl").is_none());
+    }
 }

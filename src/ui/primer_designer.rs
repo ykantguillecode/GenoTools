@@ -94,8 +94,6 @@ impl PrimerDesigner {
             return None;
         }
 
-        self.invalidate_if_changed(seq, reaction);
-
         let mut result = None;
 
         let available = ctx.content_rect().size();

@@ -636,11 +636,8 @@ impl GenoTools {
                 self.quit_pending = false;
             }
 
-            Some(Choice::Recover) => {
-                // La recuperación solo se ofrece al arrancar.
-            }
-
-            None => {}
+            // La recuperación solo se ofrece al arrancar.
+            Some(Choice::Recover) | None => {}
         }
     }
 }

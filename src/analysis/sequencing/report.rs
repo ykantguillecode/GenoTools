@@ -9,6 +9,37 @@ use std::path::PathBuf;
 /// Maximum cycles tracked per read.
 pub const MAX_TRACKED_CYCLES: usize = 10_000;
 
+/// A paired or single sequencing file entry.
+#[derive(Clone, Debug)]
+pub struct SequencingFilePair {
+    /// Forward read file (always present).
+    pub forward: PathBuf,
+    /// Reverse read file (None for single-ended).
+    pub reverse: Option<PathBuf>,
+    /// Whether this is a paired-end read.
+    pub is_paired: bool,
+}
+
+impl SequencingFilePair {
+    /// Create a new single-ended entry.
+    pub fn single(forward: PathBuf) -> Self {
+        Self {
+            forward,
+            reverse: None,
+            is_paired: false,
+        }
+    }
+
+    /// Create a new paired-end entry.
+    pub fn paired(forward: PathBuf, reverse: PathBuf) -> Self {
+        Self {
+            forward,
+            reverse: Some(reverse),
+            is_paired: true,
+        }
+    }
+}
+
 /// Options for sequencing analysis.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequencingOptions {

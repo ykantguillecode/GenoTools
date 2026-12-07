@@ -137,8 +137,11 @@ fn codon_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
             });
 
         ui.horizontal(|ui| {
+            // Deja sitio al codón cuando el diálogo es estrecho.
+            let aa_width = (ui.available_width() - 65.0 - ui.spacing().item_spacing.x).min(110.0);
+
             egui::ComboBox::from_id_salt("insert_amino_acid")
-                .width(110.0)
+                .width(aa_width)
                 .selected_text(aa_label(state.amino_acid))
                 .show_ui(ui, |ui| {
                     for amino_acid in "ACDEFGHIKLMNPQRSTVWY*".chars() {
@@ -274,7 +277,7 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
         .unwrap_or("Seleccionar");
 
     let response = egui::ComboBox::from_id_salt("insert_enzyme")
-        .width(180.0)
+        .width(ui.available_width().min(180.0))
         .height(320.0)
         .selected_text(current_name)
         .show_ui(ui, |ui| {

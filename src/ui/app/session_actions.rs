@@ -103,7 +103,7 @@ impl GenoTools {
         save_list("recent_sessions.txt", &self.recent_sessions);
     }
 
-    pub(super) fn autosave_if_needed(&mut self, ctx: &egui::Context) {
+    pub(super) fn autosave_if_needed(&mut self, ctx: &egui::Context, any_unsaved: bool) {
         // Al cerrar tras descartar, no recrear la copia recién borrada.
         if self.allow_close {
             return;
@@ -111,7 +111,7 @@ impl GenoTools {
 
         let now = Instant::now();
 
-        if !self.has_unsaved() {
+        if !any_unsaved {
             self.last_autosave = None;
             self.autosave_build = None;
             self.autosave_retry_at = None;
@@ -445,9 +445,7 @@ impl GenoTools {
             dialog = dialog.set_directory(directory);
         }
 
-        dialog
-            .add_filter("GenoTools session", &["grsx"])
-            .save_file()
+        dialog.save_file()
     }
 
     pub(super) fn save_session_active(

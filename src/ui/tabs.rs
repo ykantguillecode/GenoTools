@@ -19,7 +19,12 @@ pub fn show_contents(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (i, tab) in app.tabs.iter().enumerate() {
-                    let resp = ui.selectable_label(i == app.active, tab.title());
+                    // Respaldo para una pestaña que aún no está en la caché.
+                    let title = app
+                        .tab_titles
+                        .get(i)
+                        .map_or_else(|| tab.title().into(), std::borrow::Cow::from);
+                    let resp = ui.selectable_label(i == app.active, title);
                     if resp.clicked() {
                         *action = HomeAction::SelectTab(i);
                     }

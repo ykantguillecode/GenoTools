@@ -10,6 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, vec2,
 };
 
+use crate::analysis::iupac;
 use crate::feature_menu::selection_feature;
 use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::restriction::ENZYMES;
@@ -87,30 +88,6 @@ fn base_color(base: u8, p: &crate::ui::theme::Palette) -> Color32 {
         b'G' => Color32::from_rgb(240, 185, 75),         // yellow
         b'C' => Color32::from_rgb(95, 155, 240),         // blue
         _ => p.fg_subtle,
-    }
-}
-
-fn comp_byte(base: u8, rna: bool) -> u8 {
-    match base {
-        b'A' => {
-            if rna {
-                b'U'
-            } else {
-                b'T'
-            }
-        }
-        b'T' | b'U' => b'A',
-        b'C' => b'G',
-        b'G' => b'C',
-        b'R' => b'Y',
-        b'Y' => b'R',
-        b'K' => b'M',
-        b'M' => b'K',
-        b'B' => b'V',
-        b'V' => b'B',
-        b'D' => b'H',
-        b'H' => b'D',
-        other => other,
     }
 }
 
@@ -409,7 +386,7 @@ fn show_linear(
 
             let base = raw.to_ascii_uppercase();
 
-            let complementary = comp_byte(base, rna);
+            let complementary = iupac::complement(base as char, rna) as u8;
 
             let shown_complement = if raw.is_ascii_lowercase() {
                 complementary.to_ascii_lowercase()

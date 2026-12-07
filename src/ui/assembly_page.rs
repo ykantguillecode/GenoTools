@@ -12,6 +12,7 @@ use crate::ui::window_frame::WindowFrame;
 use eframe::egui::{self, RichText};
 
 use crate::analysis::assembly_primers::{self, ExternalPrimerSites, InternalPrimer};
+use crate::analysis::overlap::product_document;
 use crate::analysis::overlap::{
     self, Assembly, AssemblyError, AssemblyFragment, AssemblyOptions, Orientation,
 };
@@ -22,7 +23,6 @@ use crate::model::provenance::{
     OverlapExternalPrimerRef, OverlapExternalPrimers, OverlapProvenance,
 };
 use crate::model::{DocumentData, Sequence};
-use crate::ui::assembly_product::product_document;
 
 const DEFAULT_NAME: &str = "Ensamblaje por solapamiento";
 
@@ -90,6 +90,8 @@ pub(crate) struct AssemblyState {
     internal_primers: Vec<InternalPrimer>,
 
     internal_error: Option<String>,
+
+    create_error: Option<String>,
 }
 
 impl Default for AssemblyState {
@@ -114,6 +116,8 @@ impl Default for AssemblyState {
             internal_primers: Vec::new(),
 
             internal_error: None,
+
+            create_error: None,
         }
     }
 }
@@ -121,6 +125,7 @@ impl Default for AssemblyState {
 impl AssemblyState {
     pub(crate) fn open(&mut self) {
         self.open = true;
+        self.create_error = None;
 
         if self.name.trim().is_empty() {
             self.name = DEFAULT_NAME.to_owned();
@@ -185,6 +190,7 @@ impl AssemblyState {
     fn invalidate_internal_primers(&mut self) {
         self.internal_primers.clear();
         self.internal_error = None;
+        self.create_error = None;
     }
 
     /// Descarta partes y primers cuyos documentos ya no existen.
@@ -440,6 +446,23 @@ pub(crate) enum AssemblyAction {
     AddPrimer(AssemblyPrimerAddition),
 }
 
+/// Primer motivo que impide crear el documento, o `None` si se puede.
+fn create_blocker<A, B>(
+    parts: &[Part],
+    result: &Result<A, AssemblyError>,
+    external_pair: &Result<B, String>,
+) -> Option<String> {
+    if parts.len() < 2 {
+        return Some("Añade al menos dos fragmentos.".to_owned());
+    }
+
+    match (result, external_pair) {
+        (Err(error), _) => Some(error.to_string()),
+        (_, Err(error)) => Some(error.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn show(
     ctx: &egui::Context,
     candidates: &[Candidate<'_>],
@@ -452,7 +475,6 @@ pub(crate) fn show(
     state.retain_candidates(candidates);
 
     let mut assembly_action = None;
-    let mut create_error = None;
 
     let max_height = overlay::body_max_height(ctx);
     let width = overlay::dialog_width(ctx, 680.0);
@@ -970,11 +992,6 @@ pub(crate) fn show(
                         }
                     }
 
-                if let Some(error) = &create_error {
-                    let p = palette(ui);
-                    ui.colored_label(p.danger, error);
-                }
-
                 divider(ui, None);
 
                 // Product name + actions
@@ -992,13 +1009,21 @@ pub(crate) fn show(
 
                 ui.add_space(spacing::SP_MD);
 
-                let can_create =
-                    result.is_ok() && state.parts.len() >= 2 && external_pair.is_ok();
+                let blocker = create_blocker(&state.parts, &result, &external_pair);
 
-                let (create_clicked, secondary_clicked) = action_bar(ui, "Crear documento", &["Cancelar"]);
+                if let Some(error) = &state.create_error {
+                    ui.colored_label(palette(ui).danger, error);
+                }
+
+                let (create_clicked, secondary_clicked) =
+                    action_bar(ui, "Crear documento", blocker.as_deref(), &["Cancelar"]);
                 let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
 
-                if create_clicked && can_create
+                if create_clicked {
+                    state.create_error = None;
+                }
+
+                if create_clicked && blocker.is_none()
                     && let (Ok(assembly), Ok(external)) = (&result, &external_pair) {
                         let fragments = state.fragments(candidates);
                         let sources = state.sources(candidates);
@@ -1073,7 +1098,7 @@ pub(crate) fn show(
                                 )));
                             }
 
-                            Err(error) => create_error = Some(error),
+                            Err(error) => state.create_error = Some(error),
                         }
                     }
 
@@ -1097,6 +1122,7 @@ mod tests {
     use super::*;
 
     use crate::model::SeqKind;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     fn dna(name: &str, residues: &str) -> Sequence {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
@@ -1559,6 +1585,107 @@ mod tests {
         assert!(output.is_none());
         assert!(state.open);
         assert_eq!(state.internal_primers.len(), 1);
+    }
+
+    #[test]
+    fn create_blocker_reports_the_first_reason() {
+        let part = Part {
+            tab: 0,
+            orientation: Orientation::Forward,
+        };
+        let two = [part, part];
+        let ok: Result<(), AssemblyError> = Ok(());
+        let failed: Result<(), AssemblyError> = Err(AssemblyError::TooFewFragments);
+        let no_pair: Result<(), String> = Ok(());
+        let bad_pair: Result<(), String> = Err("primer".to_owned());
+
+        assert_eq!(
+            create_blocker(&two[..1], &failed, &bad_pair).as_deref(),
+            Some("Añade al menos dos fragmentos."),
+        );
+        assert_eq!(
+            create_blocker(&two, &failed, &bad_pair),
+            Some(AssemblyError::TooFewFragments.to_string()),
+        );
+        assert_eq!(
+            create_blocker(&two, &ok, &bad_pair).as_deref(),
+            Some("primer"),
+        );
+        assert_eq!(create_blocker(&two, &ok, &no_pair), None);
+    }
+
+    fn harness<'a>(
+        candidates: &'a [Candidate<'a>],
+        state: AssemblyState,
+    ) -> egui_kittest::Harness<'a, AssemblyState> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, state| {
+                    show(ui.ctx(), candidates, state);
+                },
+                state,
+            )
+    }
+
+    #[test]
+    fn create_button_is_disabled_with_a_single_fragment() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+
+        let mut state = AssemblyState::default();
+        state.open();
+        state.add(0);
+
+        let mut harness = harness(&candidates, state);
+        harness.run();
+
+        assert!(
+            harness
+                .get_by_label("Crear documento")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn create_error_stays_visible_across_frames() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+
+        let mut state = AssemblyState::default();
+        state.open();
+        state.create_error = Some("fallo de prueba".to_owned());
+
+        let mut harness = harness(&candidates, state);
+        harness.run_steps(2);
+
+        harness.get_by_label("fallo de prueba");
+    }
+
+    #[test]
+    fn create_error_is_cleared_when_fragments_or_options_change() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+
+        let mut state = AssemblyState::default();
+        state.open();
+        let mut harness = harness(&candidates, state);
+
+        for control in ["Left (12 pb)", "Diseñada"] {
+            harness.state_mut().create_error = Some("fallo de prueba".to_owned());
+            harness.run();
+            assert!(harness.state().create_error.is_some());
+            harness.get_by_label(control).click();
+            harness.run();
+
+            assert_eq!(harness.state().create_error, None, "{control}");
+        }
     }
 
     #[test]

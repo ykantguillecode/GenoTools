@@ -3,7 +3,6 @@ pub mod alignment_dialog;
 pub mod alignment_results_page;
 pub mod app;
 pub mod assembly_page;
-pub mod assembly_product;
 pub mod charts;
 pub mod chromatogram_viewer;
 pub mod colors;

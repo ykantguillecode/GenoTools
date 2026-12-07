@@ -9,9 +9,7 @@ pub(super) fn startup_window_size(monitor: egui::Vec2) -> egui::Vec2 {
 }
 
 impl GenoTools {
-    pub(super) fn menu_state(&mut self) -> titlebar::MenuState<'_> {
-        self.refresh_tab_titles();
-
+    pub(super) fn menu_state(&self) -> titlebar::MenuState<'_> {
         let document = match self.tabs.get(self.active) {
             Some(Tab::Sequence(document)) => Some(document),
             _ => None,
@@ -46,7 +44,9 @@ impl GenoTools {
 
     /// Firma barata de todo lo que puede cambiar el título de una pestaña.
     /// Evita formatear y clonar los títulos en cada frame.
-    fn tab_titles_signature(&self) -> u64 {
+    /// Devuelve además si alguna pestaña tiene cambios sin guardar.
+    fn tab_titles_signature(&self) -> (u64, bool) {
+        let mut any_unsaved = false;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
         self.tabs.len().hash(&mut hasher);
@@ -58,7 +58,9 @@ impl GenoTools {
                 Tab::Sequence(document) => {
                     2u8.hash(&mut hasher);
                     document.data.sequence.name.hash(&mut hasher);
-                    document.is_dirty().hash(&mut hasher);
+                    let dirty = document.is_dirty();
+                    any_unsaved |= dirty;
+                    dirty.hash(&mut hasher);
                 }
                 Tab::AlignmentResults(state) => {
                     3u8.hash(&mut hasher);
@@ -81,23 +83,30 @@ impl GenoTools {
                 Tab::SequenceEditor(state) => {
                     6u8.hash(&mut hasher);
                     state.document.data.sequence.name.hash(&mut hasher);
-                    state.document.is_dirty().hash(&mut hasher);
+                    let dirty = state.document.is_dirty();
+                    any_unsaved |= dirty;
+                    dirty.hash(&mut hasher);
                 }
             }
         }
 
-        hasher.finish()
+        (hasher.finish(), any_unsaved)
     }
 
-    fn refresh_tab_titles(&mut self) {
-        let signature = self.tab_titles_signature();
+    /// Se llama al final del frame, cuando ya se han aplicado todos los
+    /// cambios: el autoguardado no puede leer un estado atrasado.
+    fn refresh_tab_titles(&mut self, ctx: &egui::Context) -> bool {
+        let (signature, any_unsaved) = self.tab_titles_signature();
 
-        if self.tab_titles_revision == Some(signature) && self.tab_titles.len() == self.tabs.len() {
-            return;
+        if self.tab_titles_revision != Some(signature) || self.tab_titles.len() != self.tabs.len() {
+            self.tab_titles = self.tabs.iter().map(Tab::title).collect();
+            // Las pestañas ya se dibujaron: hace falta otro frame.
+            if self.tab_titles_revision.replace(signature).is_some() {
+                ctx.request_repaint();
+            }
         }
 
-        self.tab_titles = self.tabs.iter().map(Tab::title).collect();
-        self.tab_titles_revision = Some(signature);
+        any_unsaved
     }
 
     /// Arranca con una ventana amplia, pero deja margen alrededor para que
@@ -310,7 +319,10 @@ impl eframe::App for GenoTools {
         self.apply_initial_window_size(ui.ctx());
 
         self.refresh_sequence_doc_infos();
-        self.refresh_tab_titles();
+        // Solo el primer frame; después la caché llega del final del anterior.
+        if self.tab_titles_revision.is_none() {
+            self.refresh_tab_titles(ui.ctx());
+        }
         self.sync_project_panel(ui.available_width());
 
         let active_title = self
@@ -538,6 +550,26 @@ impl eframe::App for GenoTools {
             pcr_document = Some(Document::from_data(doc_data));
         }
 
+        // Antes de abrir documentos nuevos, que cambian la pestaña activa.
+        let document_message = match self.tabs.get_mut(self.active) {
+            Some(Tab::Sequence(doc)) => doc.derived.pending_message.take(),
+            _ => None,
+        };
+        // `remove_temp` exige `Default`, por eso el valor va dentro de `Option`.
+        let gel_message = ui.ctx().data_mut(|data| {
+            data.remove_temp::<Option<Result<String, String>>>(crate::ui::digest_ui::gel_save_id())
+                .flatten()
+        });
+
+        for message in document_message.into_iter().chain(gel_message) {
+            match message {
+                Ok(notice) => self.notice = Some(notice),
+                Err(error) => self.error = Some(error),
+            }
+            // El aviso se dibuja antes en el frame: hace falta otro.
+            ui.ctx().request_repaint();
+        }
+
         if let Some(mut document) = new_document.or(pcr_document) {
             let name = self.unique_document_name(&document.data.sequence.name);
 
@@ -562,14 +594,6 @@ impl eframe::App for GenoTools {
         let ctx = ui.ctx().clone();
 
         self.handle_dropped_files(&ctx);
-        self.export_warning_dialog(&ctx);
-        self.pending_open_session_dialog(&ctx);
-        self.autosave_if_needed(&ctx);
-
-        self.recovery_dialog(&ctx);
-
-        self.unsaved_dialog(&ctx);
-        self.quit_dialog(&ctx);
 
         match action {
             HomeAction::OpenFolder => {
@@ -804,6 +828,13 @@ impl eframe::App for GenoTools {
             }
         }
 
+        // Después de la acción: un diálogo se dibuja en el mismo frame que lo
+        // abre y el teclado queda bloqueado desde el siguiente.
+        self.export_warning_dialog(&ctx);
+        self.pending_open_session_dialog(&ctx);
+        self.recovery_dialog(&ctx);
+        self.unsaved_dialog(&ctx);
+        self.quit_dialog(&ctx);
         self.assembly_dialog(&ctx);
         self.alignment_dialog(&ctx);
         self.sequencing_dialog(&ctx);
@@ -822,6 +853,9 @@ impl eframe::App for GenoTools {
             });
             self.open_sequence_editor(paired);
         }
+
+        let any_unsaved = self.refresh_tab_titles(&ctx);
+        self.autosave_if_needed(&ctx, any_unsaved);
 
         window_frame.finish(ui);
     }

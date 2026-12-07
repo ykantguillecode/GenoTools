@@ -656,7 +656,7 @@ pub fn analyze_paths(
 
 /// Analyze paired sequencing files and generate paired consensuses.
 pub fn analyze_paired_paths(
-    pairs: &[crate::ui::sequencing_dialog::SequencingFilePair],
+    pairs: &[crate::analysis::sequencing::SequencingFilePair],
     options: &SequencingOptions,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(SequencingProgress),
@@ -1015,7 +1015,7 @@ mod tests {
     #[test]
     fn paired_ab1_reads_give_a_consensus() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1");
-        let pair = crate::ui::sequencing_dialog::SequencingFilePair::paired(
+        let pair = crate::analysis::sequencing::SequencingFilePair::paired(
             root.join("A_forward.ab1"),
             root.join("A_reverse.ab1"),
         );
