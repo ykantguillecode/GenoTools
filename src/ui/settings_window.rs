@@ -1,0 +1,441 @@
+//! Ventana de ajustes: edita un borrador; la aplicación lo guarda al aceptar.
+
+use std::ops::RangeInclusive;
+
+use eframe::egui::{self, RichText, Ui, emath::Numeric};
+
+use crate::analysis::genetic_code::CODES;
+use crate::i18n::Lang;
+use crate::model::Topology;
+use crate::seqview::EnzymeFilter;
+use crate::ui::display_panel::ORF_PRESETS;
+use crate::ui::layout::{self, SETTINGS_SIDEBAR_W};
+use crate::ui::overlay;
+use crate::ui::settings::{AUTOSAVE_MINUTES, RECENT_LIMITS, Settings, ThemeChoice};
+use crate::ui::theme::{palette, spacing};
+use crate::ui::window_frame::WindowFrame;
+
+/// Alto de la cabecera, los márgenes y el pie del diálogo.
+const CHROME_H: f32 = 112.0;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Section {
+    #[default]
+    General,
+    Files,
+    NewSequences,
+    Primers,
+}
+
+impl Section {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::General,
+        Self::Files,
+        Self::NewSequences,
+        Self::Primers,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::General => tr!("General", "General"),
+            Self::Files => tr!("Files", "Archivos"),
+            Self::NewSequences => tr!("New sequences", "Secuencias nuevas"),
+            Self::Primers => tr!("Primers & PCR", "Primers y PCR"),
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::General => tr!("Language and appearance.", "Idioma y apariencia."),
+            Self::Files => tr!(
+                "Recovery copies and recent lists.",
+                "Copias de recuperación y listas de recientes."
+            ),
+            Self::NewSequences | Self::Primers => tr!(
+                "Used for sequences you create or open from now on. Open sequences keep their own settings (Display menu).",
+                "Se usa en las secuencias que crees o abras a partir de ahora. Las abiertas conservan sus ajustes (menú Visualización)."
+            ),
+        }
+    }
+}
+
+pub(crate) struct SettingsDraft {
+    pub settings: Settings,
+    pub section: Section,
+    /// Fallo al guardar; se muestra en el pie.
+    pub error: Option<String>,
+}
+
+impl SettingsDraft {
+    pub(crate) fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            section: Section::default(),
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Open,
+    Cancel,
+    Accept,
+}
+
+pub(crate) fn show(ctx: &egui::Context, draft: &mut SettingsDraft) -> Outcome {
+    // Antes de dibujar: Enter dentro de un campo suelta el foco en este mismo frame.
+    // Con un control enfocado o un desplegable abierto, Enter es de ese control.
+    let enter_is_free =
+        ctx.memory(|memory| memory.focused().is_none()) && !egui::Popup::is_any_open(ctx);
+
+    let response = WindowFrame::show_modal(
+        ctx,
+        egui::Id::unique("settings"),
+        tr!("Settings", "Ajustes"),
+        overlay::dialog_width(ctx, 680.0),
+        |ui| body(ui, draft),
+    );
+
+    if response.close_requested || response.inner == Outcome::Cancel {
+        return Outcome::Cancel;
+    }
+
+    if enter_is_free
+        && invalid_ranges(&draft.settings).iter().all(Option::is_none)
+        && ctx.input(|input| input.key_pressed(egui::Key::Enter))
+    {
+        return Outcome::Accept;
+    }
+
+    response.inner
+}
+
+fn body(ui: &mut Ui, draft: &mut SettingsDraft) -> Outcome {
+    let height = (overlay::dialog_height(ui.ctx(), 460.0) - CHROME_H).max(160.0);
+
+    ui.horizontal_top(|ui| {
+        ui.set_height(height);
+
+        ui.vertical(|ui| {
+            ui.set_width(SETTINGS_SIDEBAR_W);
+            for section in Section::ALL {
+                let selected = draft.section == section;
+                if layout::activated(&layout::list_row(ui, None, section.label(), None, selected)) {
+                    draft.section = section;
+                }
+            }
+        });
+
+        ui.separator();
+
+        ui.vertical(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("settings_body")
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    section_body(ui, draft.section, &mut draft.settings)
+                });
+        });
+    });
+
+    ui.separator();
+
+    if let Some(error) = &draft.error {
+        let p = palette(ui);
+        ui.colored_label(p.danger, error);
+    }
+
+    let invalid = invalid_ranges(&draft.settings).iter().any(Option::is_some);
+    let reason = invalid.then(|| {
+        tr!(
+            "Fix the ranges marked in Primers & PCR.",
+            "Corrige los intervalos marcados en Primers y PCR."
+        )
+    });
+
+    ui.horizontal(|ui| {
+        if layout::text_action(ui, tr!("Restore defaults", "Restaurar predeterminados")) {
+            draft.settings = Settings::default();
+            draft.error = None;
+        }
+
+        let (accept, secondary) = layout::action_bar(
+            ui,
+            tr!("OK", "Aceptar"),
+            reason,
+            &[tr!("Cancel", "Cancelar")],
+        );
+
+        if secondary[0] {
+            Outcome::Cancel
+        } else if accept {
+            Outcome::Accept
+        } else {
+            Outcome::Open
+        }
+    })
+    .inner
+}
+
+fn section_body(ui: &mut Ui, section: Section, settings: &mut Settings) {
+    let p = palette(ui);
+    layout::section_header(ui, section.label());
+    ui.label(RichText::new(section.help()).color(p.fg_muted));
+    ui.add_space(spacing::SP_MD);
+
+    layout::form_grid(ui, |ui| match section {
+        Section::General => general(ui, settings),
+        Section::Files => files(ui, settings),
+        Section::NewSequences => new_sequences(ui, settings),
+        Section::Primers => primers(ui, settings),
+    });
+}
+
+fn general(ui: &mut Ui, settings: &mut Settings) {
+    combo(
+        ui,
+        tr!("Language", "Idioma"),
+        "language",
+        &mut settings.language,
+        Lang::ALL,
+        |lang| lang.native_name().to_owned(),
+    );
+
+    ui.label(tr!("Theme", "Tema"));
+    ui.horizontal(|ui| {
+        for (choice, label) in [
+            (ThemeChoice::System, tr!("System", "Sistema")),
+            (ThemeChoice::Light, tr!("Light", "Claro")),
+            (ThemeChoice::Dark, tr!("Dark", "Oscuro")),
+        ] {
+            ui.selectable_value(&mut settings.theme, choice, label);
+        }
+    });
+    ui.end_row();
+}
+
+fn files(ui: &mut Ui, settings: &mut Settings) {
+    combo(
+        ui,
+        tr!(
+            "Save a recovery copy every",
+            "Guardar una copia de recuperación cada"
+        ),
+        "autosave",
+        &mut settings.autosave_minutes,
+        AUTOSAVE_MINUTES,
+        |minutes| {
+            trn!(
+                minutes,
+                "{minutes} minute",
+                "{minutes} minutes",
+                "{minutes} minuto",
+                "{minutes} minutos"
+            )
+        },
+    );
+    combo(
+        ui,
+        tr!("Recent items to keep", "Elementos recientes"),
+        "recent",
+        &mut settings.recent_limit,
+        RECENT_LIMITS,
+        |limit| limit.to_string(),
+    );
+}
+
+fn new_sequences(ui: &mut Ui, settings: &mut Settings) {
+    ui.label(tr!("Topology (DNA and RNA)", "Topología (ADN y ARN)"));
+    ui.horizontal(|ui| {
+        for (topology, label) in [
+            (Topology::Linear, tr!("Linear", "Lineal")),
+            (Topology::Circular, tr!("Circular", "Circular")),
+        ] {
+            ui.selectable_value(&mut settings.new_topology, topology, label);
+        }
+    });
+    ui.end_row();
+
+    ui.label(tr!("Show", "Mostrar"));
+    ui.vertical(|ui| {
+        ui.checkbox(&mut settings.show_features, tr!("Features", "Features"));
+        ui.checkbox(
+            &mut settings.show_enzymes,
+            tr!("Restriction sites", "Sitios de restricción"),
+        );
+        ui.checkbox(&mut settings.show_orfs, "ORFs");
+    });
+    ui.end_row();
+
+    combo(
+        ui,
+        tr!("Enzymes shown", "Enzimas visibles"),
+        "enzymes",
+        &mut settings.enzyme_filter,
+        EnzymeFilter::MODES,
+        |filter| filter.label().to_owned(),
+    );
+    combo(
+        ui,
+        tr!("Minimum ORF length", "Longitud mínima de ORF"),
+        "orf_min",
+        &mut settings.orf_min_aa,
+        ORF_PRESETS,
+        |minimum| format!("{minimum} aa"),
+    );
+    combo(
+        ui,
+        tr!(
+            "Genetic code (when the file has none)",
+            "Código genético (si el archivo no lo indica)"
+        ),
+        "genetic_code",
+        &mut settings.genetic_code,
+        CODES.iter().map(|code| code.id),
+        |id| {
+            CODES
+                .iter()
+                .find(|code| code.id == id)
+                .map_or_else(|| id.to_string(), |code| code.name.to_owned())
+        },
+    );
+}
+
+fn primers(ui: &mut Ui, settings: &mut Settings) {
+    let [length, tm, gc, product] = invalid_ranges(settings);
+    let primer = &mut settings.primer_design;
+    let min = tr!("min", "mín.");
+    let optimal = tr!("optimal", "óptimo");
+    let max = tr!("max", "máx.");
+
+    ui.label(tr!("Primer length (nt)", "Longitud (nt)"));
+    ui.horizontal(|ui| {
+        drag(ui, min, &mut primer.min_len, 10..=60, 0.2);
+        drag(ui, optimal, &mut primer.preferred_len, 10..=60, 0.2);
+        drag(ui, max, &mut primer.max_len, 10..=60, 0.2);
+    });
+    ui.end_row();
+    range_error(ui, length);
+
+    ui.label(tr!("Primer Tm (°C)", "Tm del primer (°C)"));
+    ui.horizontal(|ui| {
+        drag(ui, min, &mut primer.min_tm, 40.0..=80.0, 0.5);
+        drag(ui, optimal, &mut primer.preferred_tm, 40.0..=80.0, 0.5);
+        drag(ui, max, &mut primer.max_tm, 40.0..=80.0, 0.5);
+    });
+    ui.end_row();
+    range_error(ui, tm);
+
+    let label = ui.label(tr!("Max Tm difference (°C)", "Diferencia máx. de Tm (°C)"));
+    ui.add(
+        egui::DragValue::new(&mut primer.max_tm_difference)
+            .range(0.5..=10.0)
+            .speed(0.5),
+    )
+    .labelled_by(label.id);
+    ui.end_row();
+
+    ui.label(tr!("GC content (%)", "Contenido GC (%)"));
+    ui.horizontal(|ui| {
+        drag(ui, min, &mut primer.min_gc, 0.0..=100.0, 0.5);
+        drag(ui, max, &mut primer.max_gc, 0.0..=100.0, 0.5);
+    });
+    ui.end_row();
+    range_error(ui, gc);
+
+    ui.label(tr!("Product size (bp)", "Tamaño del producto (pb)"));
+    ui.horizontal(|ui| {
+        drag(ui, min, &mut primer.min_product, 20..=20_000, 5.0);
+        drag(ui, max, &mut primer.max_product, 20..=20_000, 5.0);
+    });
+    ui.end_row();
+    range_error(ui, product);
+
+    let reaction = &mut settings.reaction;
+    for (label, value) in [
+        (
+            tr!("Reaction: oligo (nM)", "Reacción: oligo (nM)"),
+            &mut reaction.oligo_nm,
+        ),
+        ("Na⁺ (mM)", &mut reaction.mono_mm),
+        ("Mg²⁺ (mM)", &mut reaction.mg_mm),
+        ("dNTP (mM)", &mut reaction.dntp_mm),
+    ] {
+        let label = ui.label(label);
+        ui.add(
+            egui::DragValue::new(value)
+                .range(0.001..=100_000.0)
+                .speed(0.1),
+        )
+        .labelled_by(label.id);
+        ui.end_row();
+    }
+}
+
+/// Un mensaje por grupo (longitud, Tm, GC, producto) cuyo intervalo no es válido.
+fn invalid_ranges(settings: &Settings) -> [Option<&'static str>; 4] {
+    let primer = &settings.primer_design;
+    let ordered = tr!(
+        "Use min ≤ optimal ≤ max.",
+        "Debe cumplirse mín. ≤ óptimo ≤ máx."
+    );
+    let apart = tr!(
+        "Min must be below max.",
+        "El mín. debe ser menor que el máx."
+    );
+
+    [
+        (!(primer.min_len <= primer.preferred_len && primer.preferred_len <= primer.max_len))
+            .then_some(ordered),
+        (!(primer.min_tm <= primer.preferred_tm && primer.preferred_tm <= primer.max_tm))
+            .then_some(ordered),
+        (primer.min_gc >= primer.max_gc).then_some(apart),
+        (primer.min_product >= primer.max_product).then_some(apart),
+    ]
+}
+
+fn range_error(ui: &mut Ui, message: Option<&str>) {
+    if let Some(message) = message {
+        let p = palette(ui);
+        ui.label("");
+        ui.colored_label(p.danger, message);
+        ui.end_row();
+    }
+}
+
+fn drag<T: Numeric>(
+    ui: &mut Ui,
+    caption: &str,
+    value: &mut T,
+    range: RangeInclusive<T>,
+    speed: f64,
+) {
+    let label = ui.label(caption);
+    ui.add(egui::DragValue::new(value).range(range).speed(speed))
+        .labelled_by(label.id);
+}
+
+fn combo<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    id: &str,
+    value: &mut T,
+    options: impl IntoIterator<Item = T>,
+    text: impl Fn(T) -> String,
+) {
+    let label = ui.label(label);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(text(*value))
+        .width(180.0_f32.min(ui.available_width()))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for option in options {
+                ui.selectable_value(value, option, text(option));
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
+}

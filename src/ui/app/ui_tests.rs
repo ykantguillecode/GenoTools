@@ -1,4 +1,9 @@
 use super::*;
+use crate::i18n::Lang;
+use crate::ui::commands::Command;
+use crate::ui::settings::{self, ThemeChoice};
+use crate::ui::settings_window::Section;
+use crate::ui::titlebar::{self, Menu};
 
 use crate::analysis::alignment::{AlignmentConfig, align_pairwise};
 use crate::analysis::msa::{MsaInput, progressive};
@@ -347,19 +352,21 @@ fn home_zoom150_menu_snapshot_light() {
         1.5,
     );
     harness.run();
-    harness.get_by_label("Menú").click();
+    harness.get_by_label(titlebar::compact_menu_label()).click();
     harness.run();
     harness.run();
 
     for label in [
-        "Archivo",
-        "Editar",
-        "Documento",
-        "Ver",
-        "Análisis",
-        "Ventana",
-        "Ayuda",
-    ] {
+        Menu::File,
+        Menu::Edit,
+        Menu::Document,
+        Menu::View,
+        Menu::Analysis,
+        Menu::Window,
+        Menu::Help,
+    ]
+    .map(titlebar::menu_title)
+    {
         assert!(
             harness.query_by_label(label).is_some(),
             "el menú compacto debe contener {label}"
@@ -546,21 +553,41 @@ fn menus_are_grouped_by_task_without_duplicate_actions() {
     let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
     harness.run();
 
-    assert!(harness.query_by_label("Acciones").is_none());
-    assert!(harness.query_by_label("Herramientas").is_none());
-    assert!(harness.query_by_label("Documento").is_some());
-    assert!(harness.query_by_label("Análisis").is_some());
-
-    harness.get_by_label("Archivo").click();
-    harness.run();
-    harness.run();
-
-    assert!(harness.get_all_by_label_contains("Nueva secuencia").count() >= 1);
-    assert!(harness.get_all_by_label_contains("Guardar sesión").count() >= 1);
-    assert!(harness.query_by_label("Guardar").is_none());
+    assert!(harness.query_by_label("Actions").is_none());
+    assert!(harness.query_by_label("Tools").is_none());
     assert!(
         harness
-            .get_all_by_label_contains("Guardar sesión como")
+            .query_by_label(titlebar::menu_title(Menu::Document))
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label(titlebar::menu_title(Menu::Analysis))
+            .is_some()
+    );
+
+    harness
+        .get_by_label(titlebar::menu_title(Menu::File))
+        .click();
+    harness.run();
+    harness.run();
+
+    assert!(
+        harness
+            .get_all_by_label_contains(Command::NewSequence.label())
+            .count()
+            >= 1
+    );
+    assert!(
+        harness
+            .get_all_by_label_contains(Command::SaveSession.label())
+            .count()
+            >= 1
+    );
+    assert!(harness.query_by_label("Save").is_none());
+    assert!(
+        harness
+            .get_all_by_label_contains(Command::SaveSessionAs.label())
             .count()
             >= 1
     );
@@ -1187,18 +1214,18 @@ fn pcr_header_close_button_closes_window() {
     harness.run();
 
     assert_eq!(
-        harness.get_all_by_label("Cerrar").count(),
+        harness.get_all_by_label(titlebar::close_label()).count(),
         2,
         "la ventana principal y el PCR deben tener Cerrar"
     );
     assert_eq!(
-        harness.get_all_by_label("Maximizar").count(),
+        harness.get_all_by_label(titlebar::maximize_label()).count(),
         1,
         "el PCR no debe ofrecer Maximizar/restaurar"
     );
 
     harness
-        .get_all_by_label("Cerrar")
+        .get_all_by_label(titlebar::close_label())
         .last()
         .expect("el PCR debe exponer un botón Cerrar")
         .click();
@@ -1216,23 +1243,23 @@ fn sequencing_dialog_header_close_button_closes_dialog() {
     harness.run();
 
     assert_eq!(
-        harness.get_all_by_label("Cerrar").count(),
+        harness.get_all_by_label(titlebar::close_label()).count(),
         2,
         "la ventana principal y el diálogo deben tener Cerrar"
     );
     assert_eq!(
-        harness.get_all_by_label("Minimizar").count(),
+        harness.get_all_by_label(titlebar::minimize_label()).count(),
         2,
         "la ventana principal y el diálogo deben tener Minimizar"
     );
     assert_eq!(
-        harness.get_all_by_label("Maximizar").count(),
+        harness.get_all_by_label(titlebar::maximize_label()).count(),
         1,
         "el diálogo no debe ofrecer Maximizar/restaurar"
     );
 
     let close = harness
-        .get_all_by_label("Cerrar")
+        .get_all_by_label(titlebar::close_label())
         .last()
         .expect("el diálogo debe exponer un botón Cerrar");
     close.click();
@@ -1395,7 +1422,7 @@ fn primer_designer_cancel_closes_the_dialog() {
     harness.run();
 
     assert_eq!(
-        harness.get_all_by_label("Cerrar").count(),
+        harness.get_all_by_label(titlebar::close_label()).count(),
         1,
         "solo debe quedar el botón Cerrar de la ventana principal"
     );
@@ -1406,7 +1433,7 @@ fn primer_designer_keeps_its_header_controls_on_screen() {
     let mut harness = snapshot_harness(app_with_primer_designer(), egui::Theme::Light);
     harness.run();
 
-    for label in ["Cerrar", "Minimizar"] {
+    for label in [titlebar::close_label(), titlebar::minimize_label()] {
         let control = harness
             .get_all_by_label(label)
             .last()
@@ -1489,9 +1516,11 @@ fn tab_title_follows_edits_made_with_input() {
     harness.run();
     assert!(harness.query_all_by_label("GFP demo •").next().is_some());
 
-    harness.get_by_label("Editar").click();
+    harness
+        .get_by_label(titlebar::menu_title(Menu::Edit))
+        .click();
     harness.run();
-    harness.get_by_label_contains("Deshacer").click();
+    harness.get_by_label_contains(Command::Undo.label()).click();
     harness.run();
     assert!(harness.query_all_by_label("GFP demo •").next().is_none());
     assert_eq!(harness.state().tab_titles, ["GFP demo"]);
@@ -1529,7 +1558,7 @@ fn closing_a_tab_keeps_the_remaining_titles_in_place() {
     harness.run();
 
     harness
-        .get_all_by_label("Cerrar pestaña")
+        .get_all_by_label(Command::CloseTab.label())
         .nth(1)
         .expect("botón de la segunda pestaña")
         .click();
@@ -1538,4 +1567,227 @@ fn closing_a_tab_keeps_the_remaining_titles_in_place() {
     assert_eq!(harness.state().tab_titles, ["Uno", "Tres"]);
     assert!(harness.query_all_by_label("Dos").next().is_none());
     assert!(harness.query_all_by_label("Tres").next().is_some());
+}
+
+#[test]
+fn menus_switch_to_spanish() {
+    crate::i18n::set_lang(crate::i18n::Lang::Es);
+    let mut harness = snapshot_harness_with(
+        GenoTools::for_tests(),
+        egui::Theme::Light,
+        egui::vec2(500.0, 400.0),
+        1.0,
+    );
+    harness.run();
+    harness.get_by_label("Menú").click();
+    harness.run();
+    harness.run();
+
+    harness.get_by_label("Archivo");
+    assert_eq!(Command::Undo.label(), "Deshacer");
+}
+
+fn settings_harness() -> Harness<'static, GenoTools> {
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run();
+    harness
+}
+
+fn draft<'a>(harness: &'a mut Harness<'static, GenoTools>) -> &'a mut SettingsDraft {
+    harness
+        .state_mut()
+        .settings_window
+        .as_mut()
+        .expect("settings window open")
+}
+
+fn click(harness: &mut Harness<'static, GenoTools>, label: &str) {
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+#[test]
+fn settings_open_with_the_shortcut_and_the_file_menu() {
+    let mut harness = settings_harness();
+    for section in Section::ALL {
+        // La sección activa repite su nombre como título.
+        assert!(harness.query_all_by_label(section.label()).next().is_some());
+    }
+    click(&mut harness, "Cancel");
+    assert!(harness.state().settings_window.is_none());
+
+    click(&mut harness, titlebar::menu_title(Menu::File));
+    harness
+        .get_by_label_contains(Command::OpenSettings.label())
+        .click();
+    harness.run();
+    assert!(harness.state().settings_window.is_some());
+}
+
+#[test]
+fn settings_ok_applies_and_saves_the_theme() {
+    let mut harness = settings_harness();
+    click(&mut harness, "Dark");
+    assert_eq!(harness.ctx.theme(), egui::Theme::Light, "no live preview");
+    click(&mut harness, "OK");
+
+    assert!(harness.state().settings_window.is_none());
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
+    assert_eq!(settings::current().theme, ThemeChoice::Dark);
+    assert_eq!(settings::load().0.theme, ThemeChoice::Dark);
+}
+
+#[test]
+fn settings_cancel_and_escape_discard_and_enter_accepts() {
+    let mut harness = settings_harness();
+    click(&mut harness, "Dark");
+    click(&mut harness, "Cancel");
+    assert_eq!(settings::current(), settings::Settings::default());
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run();
+    draft(&mut harness).settings.recent_limit = 5;
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().settings_window.is_none());
+    assert_eq!(settings::current(), settings::Settings::default());
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run();
+    draft(&mut harness).settings.recent_limit = 5;
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().settings_window.is_none());
+    assert_eq!(settings::current().recent_limit, 5);
+
+    // Tras elegir con el ratón, Enter sigue aceptando.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run();
+    assert!(crate::ui::shortcuts::modal_open(&harness.ctx));
+    click(&mut harness, "Dark");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().settings_window.is_none());
+    assert_eq!(settings::current().theme, ThemeChoice::Dark);
+}
+
+#[test]
+fn settings_invalid_primer_range_blocks_ok_and_defaults_restore_it() {
+    let mut harness = settings_harness();
+    draft(&mut harness).settings.primer_design.min_len = 40;
+    click(&mut harness, Section::Primers.label());
+
+    assert!(harness.query_by_label("Use min ≤ optimal ≤ max.").is_some());
+    click(&mut harness, "OK");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().settings_window.is_some());
+    assert_eq!(settings::current(), settings::Settings::default());
+
+    click(&mut harness, "Restore defaults");
+    assert_eq!(draft(&mut harness).settings, settings::Settings::default());
+}
+
+#[test]
+fn settings_save_failure_keeps_the_window_and_the_old_values() {
+    // Una carpeta en el destino hace fallar el renombrado.
+    let name = format!("{:?}-settings.json", std::thread::current().id());
+    std::fs::create_dir_all(config_path(&name).unwrap()).unwrap();
+
+    let mut harness = settings_harness();
+    click(&mut harness, "Dark");
+    click(&mut harness, "OK");
+
+    assert!(draft(&mut harness).error.is_some());
+    assert_eq!(settings::current().theme, ThemeChoice::System);
+}
+
+#[test]
+fn settings_switch_the_menus_to_spanish() {
+    let mut harness = settings_harness();
+    click(&mut harness, "Language");
+    click(&mut harness, Lang::Es.native_name());
+    click(&mut harness, "OK");
+
+    assert_eq!(crate::i18n::lang(), Lang::Es);
+    assert!(harness.query_by_label("Archivo").is_some());
+}
+
+#[test]
+fn settings_reach_new_documents_autosave_and_recent_lists() {
+    let defaults = Document::new(Sequence::new_empty(SeqKind::Dna));
+    assert!(defaults.view.layers.orfs);
+    assert_eq!(
+        session_actions::autosave_interval(),
+        Duration::from_secs(120)
+    );
+
+    let mut custom = settings::Settings {
+        autosave_minutes: 10,
+        recent_limit: 5,
+        new_topology: Topology::Circular,
+        show_features: false,
+        show_enzymes: false,
+        show_orfs: false,
+        enzyme_filter: seqview::EnzymeFilter::All,
+        orf_min_aa: 30,
+        genetic_code: 11,
+        ..Default::default()
+    };
+    custom.reaction.oligo_nm = 250.0;
+    settings::set_current(custom.clone());
+
+    let document = Document::new(Sequence::new_empty(SeqKind::Dna));
+    let view = &document.view;
+    assert!(!view.layers.annotations && !view.layers.restriction && !view.layers.orfs);
+    assert_eq!(view.filter, seqview::EnzymeFilter::All);
+    assert_eq!(view.orf_min_aa, 30);
+    assert_eq!(crate::analysis::genetic_code::CODES[view.code_idx].id, 11);
+    assert_eq!(document.data.reaction, custom.reaction);
+    // Los datos ya existentes conservan su reacción.
+    let kept = Document::from_data(defaults.data.clone());
+    assert_eq!(kept.data.reaction, defaults.data.reaction);
+    assert_eq!(
+        session_actions::autosave_interval(),
+        Duration::from_secs(600)
+    );
+
+    let mut app = GenoTools::for_tests();
+    for (kind, topology) in [
+        (SeqKind::Dna, Topology::Circular),
+        (SeqKind::Rna, Topology::Circular),
+        (SeqKind::Protein, Topology::Linear),
+    ] {
+        app.create_sequence(kind);
+        let Tab::Sequence(document) = &app.tabs[app.active] else {
+            panic!("sequence tab");
+        };
+        assert_eq!(document.data.sequence.topology, topology);
+    }
+
+    for index in 0..7 {
+        let path = config_path(&format!("recent-limit-{index}.grsx")).unwrap();
+        std::fs::write(&path, "").unwrap();
+        app.remember_session(&path);
+    }
+    assert_eq!(app.recent_sessions.len(), 5);
+}
+
+#[test]
+fn settings_general_snapshot_light() {
+    let mut harness = settings_harness();
+    harness.snapshot("settings_general_light_900x600");
+}
+
+#[test]
+fn settings_primers_snapshot_dark() {
+    let mut app = GenoTools::for_tests();
+    let mut draft = SettingsDraft::new(settings::current());
+    draft.section = Section::Primers;
+    app.settings_window = Some(draft);
+    let mut harness = snapshot_harness(app, egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("settings_primers_dark_900x600");
 }

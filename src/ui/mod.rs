@@ -39,6 +39,8 @@ pub mod sequence_viewer;
 pub mod sequencing_dialog;
 pub mod sequencing_results_page;
 pub mod seqview;
+pub mod settings;
+pub mod settings_window;
 pub mod shortcuts;
 pub mod status_bar;
 pub mod tabs;

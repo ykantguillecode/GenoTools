@@ -20,13 +20,13 @@ impl DocTab {
         DocTab::Primers,
     ];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            DocTab::Map => "Mapa",
-            DocTab::Sequence => "Secuencia",
-            DocTab::Enzymes => "Enzimas",
-            DocTab::Digest => "Digesto",
-            DocTab::Primers => "Primers",
+            DocTab::Map => tr!("Map", "Mapa"),
+            DocTab::Sequence => tr!("Sequence", "Secuencia"),
+            DocTab::Enzymes => tr!("Enzymes", "Enzimas"),
+            DocTab::Digest => tr!("Digest", "Digesto"),
+            DocTab::Primers => tr!("Primers", "Primers"),
         }
     }
 }
@@ -72,7 +72,7 @@ pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
         let item = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(w, h));
         let resp = ui.interact(
             item,
-            ui.make_persistent_id(("doc_tab", t.label())),
+            ui.make_persistent_id(("doc_tab", t as u8)),
             Sense::click(),
         );
 

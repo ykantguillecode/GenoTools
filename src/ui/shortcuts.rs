@@ -34,6 +34,8 @@ pub const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Ke
 pub const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
 pub const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
 
+pub const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+
 /// Hay un diálogo modal delante: el teclado es suyo.
 pub fn modal_open(ctx: &Context) -> bool {
     // Dato del frame anterior: así también cubre el frame en que se cierra.

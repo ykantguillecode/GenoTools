@@ -42,6 +42,7 @@ cargo test session::
 - Return errors with context: path, input, and cause.
 - Preserve backward compatibility for `.grsx`; use `#[serde(default)]` for new optional fields.
 - Do not expand scope unnecessarily.
+- User-visible text goes through `tr!`/`trf!`/`trn!` with English and es-ES; English is the default. Ids, persisted keys and machine-readable exports are never translated.
 
 ## Save and export invariants
 

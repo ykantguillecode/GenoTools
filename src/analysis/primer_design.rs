@@ -8,13 +8,16 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 use crate::analysis::iupac::revcomp;
 use crate::analysis::tm::{self, TmParams};
 use crate::model::{SeqKind, Sequence};
 
 const MAX_PAIR_COMPARISONS: usize = 2_000_000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DesignOptions {
     pub min_len: usize,
     pub max_len: usize,

@@ -209,7 +209,7 @@ mod tests {
 
         harness.run();
         harness
-            .get_all_by_label("Cerrar")
+            .get_all_by_label(crate::ui::titlebar::close_label())
             .last()
             .expect("el diálogo debe exponer Cerrar")
             .click();

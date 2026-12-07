@@ -19,6 +19,9 @@
 /// ```
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
 
+#[cfg(target_os = "linux")]
+use crate::ui::settings::{self, ThemeChoice};
+
 /// Equivalent to `Color32::from_rgba_unmultiplied`, which is not `const`
 /// in the egui version used by this project.
 const fn rgba_unmultiplied(r: u8, g: u8, b: u8, a: u8) -> Color32 {
@@ -214,17 +217,39 @@ pub fn watch_system_theme(ctx: egui::Context) {
 #[cfg(not(target_os = "linux"))]
 pub fn watch_system_theme(_ctx: egui::Context) {}
 
+/// Follow the OS appearance from now on.
+pub fn follow_system_theme(ctx: &egui::Context) {
+    let fallback = system_theme_fallback();
+    ctx.options_mut(|options| options.fallback_theme = fallback);
+    ctx.set_theme(egui::ThemePreference::System);
+
+    #[cfg(target_os = "linux")]
+    if let Ok(mode) = dark_light::detect() {
+        apply_system_mode(ctx, mode);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mode_preference(mode: dark_light::Mode) -> Option<egui::ThemePreference> {
+    match mode {
+        dark_light::Mode::Dark => Some(egui::ThemePreference::Dark),
+        dark_light::Mode::Light => Some(egui::ThemePreference::Light),
+        // No explicit preference: keep the current theme.
+        dark_light::Mode::Unspecified => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn apply_system_mode(ctx: &egui::Context, mode: dark_light::Mode) {
-    let preference = match mode {
-        dark_light::Mode::Dark => egui::ThemePreference::Dark,
-        dark_light::Mode::Light => egui::ThemePreference::Light,
-        // No explicit preference: keep the current theme.
-        dark_light::Mode::Unspecified => return,
-    };
+    // A theme chosen in Settings wins over the OS watcher.
+    if settings::current().theme != ThemeChoice::System {
+        return;
+    }
 
-    ctx.set_theme(preference);
-    ctx.request_repaint();
+    if let Some(preference) = mode_preference(mode) {
+        ctx.set_theme(preference);
+        ctx.request_repaint();
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -243,6 +268,21 @@ mod tests {
 
         apply_system_mode(&ctx, dark_light::Mode::Unspecified);
         assert_eq!(ctx.theme(), egui::Theme::Light);
+    }
+
+    #[test]
+    fn chosen_theme_ignores_system_changes() {
+        let ctx = egui::Context::default();
+        settings::set_current(settings::Settings {
+            theme: ThemeChoice::Light,
+            ..Default::default()
+        });
+        settings::apply_theme(&ctx, ThemeChoice::Light);
+
+        apply_system_mode(&ctx, dark_light::Mode::Dark);
+
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        assert_eq!(mode_preference(dark_light::Mode::Unspecified), None);
     }
 }
 

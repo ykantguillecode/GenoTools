@@ -7,6 +7,11 @@ use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::sequencing_results_page::OpenSequenceRequest;
 use crate::ui::window_frame::WindowFrame;
 
+/// Cada cuánto se guarda la copia de recuperación.
+pub(super) fn autosave_interval() -> Duration {
+    Duration::from_secs(60 * u64::from(settings::current().autosave_minutes))
+}
+
 impl GenoTools {
     pub(super) fn open_sequence(&mut self, path: PathBuf) {
         match formats::read_imported_path(&path) {
@@ -26,7 +31,7 @@ impl GenoTools {
 
                 self.recent_files.insert(0, path.clone());
 
-                self.recent_files.truncate(10);
+                self.recent_files.truncate(settings::current().recent_limit);
 
                 save_list("recent_files.txt", &self.recent_files);
 
@@ -39,6 +44,7 @@ impl GenoTools {
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("dna"))
                     {
                         let mut data = crate::model::DocumentData::new(imported.sequence);
+                        data.reaction = settings::current().reaction;
                         data.primers = imported.primers;
                         let mut document = Document::from_data(data);
                         document.storage.source = Some(path.clone());
@@ -99,7 +105,8 @@ impl GenoTools {
         }
         self.recent_sessions.retain(|candidate| candidate != path);
         self.recent_sessions.insert(0, path.clone());
-        self.recent_sessions.truncate(10);
+        self.recent_sessions
+            .truncate(settings::current().recent_limit);
         save_list("recent_sessions.txt", &self.recent_sessions);
     }
 
@@ -130,14 +137,15 @@ impl GenoTools {
             return;
         }
 
+        let interval = autosave_interval();
         let due = self
             .last_autosave
-            .is_none_or(|started| started.elapsed() >= AUTOSAVE_INTERVAL);
+            .is_none_or(|started| started.elapsed() >= interval);
 
         if !due {
             if let Some(started) = self.last_autosave {
                 ctx.request_repaint_after(
-                    AUTOSAVE_INTERVAL
+                    interval
                         .saturating_sub(started.elapsed())
                         .max(Duration::from_secs(1)),
                 );

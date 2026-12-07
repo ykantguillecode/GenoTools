@@ -71,7 +71,7 @@ impl PrimerDesigner {
 
         Self {
             target,
-            options: DesignOptions::default(),
+            options: crate::ui::settings::current().primer_design,
             prefix,
             report: None,
             generated_for: None,
@@ -841,6 +841,18 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_designer_starts_from_the_settings() {
+        let mut settings = crate::ui::settings::current();
+        settings.primer_design.min_len = 20;
+        settings.primer_design.max_product = 4000;
+        crate::ui::settings::set_current(settings.clone());
+
+        let designer = PrimerDesigner::new(0..10, &[]);
+
+        assert_eq!(designer.options, settings.primer_design);
+    }
 
     fn existing_primer() -> Primer {
         Primer {

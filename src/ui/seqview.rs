@@ -30,6 +30,7 @@ use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
 use crate::ui::sequence_viewer::Metrics as SequenceMetrics;
+use crate::ui::settings;
 use crate::ui::window_frame::WindowFrame;
 use crate::ui::{display_panel, doc_tabs, overlay, search_bar};
 
@@ -44,7 +45,8 @@ pub const TOP_PAD: f32 = 48.0;
 
 // ---------- Filtro de enzimas ----------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EnzymeFilter {
     Off,
     Unique6,
@@ -64,11 +66,11 @@ impl EnzymeFilter {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Off => "Ninguno",
-            Self::Unique6 => "Corte único de 6+ pb",
-            Self::Unique => "Corte único",
-            Self::UniqueDual => "Corte único y doble",
-            Self::All => "Todos los cortes",
+            Self::Off => tr!("None", "Ninguno"),
+            Self::Unique6 => tr!("Single cutters, 6+ bp", "Corte único de 6+ pb"),
+            Self::Unique => tr!("Single cutters", "Corte único"),
+            Self::UniqueDual => tr!("Single and double cutters", "Corte único y doble"),
+            Self::All => tr!("All cutters", "Todos los cortes"),
         }
     }
 
@@ -252,7 +254,9 @@ pub struct Document {
 impl Document {
     /// Crea un documento nuevo sin guardado completo.
     pub fn new(sequence: Sequence) -> Self {
-        Self::from_data(DocumentData::new(sequence))
+        let mut data = DocumentData::new(sequence);
+        data.reaction = settings::current().reaction;
+        Self::from_data(data)
     }
 
     /// Construye un documento a partir de sus datos.
@@ -261,7 +265,7 @@ impl Document {
     pub fn from_data(data: DocumentData) -> Self {
         let mut view = SeqViewState::new(&data.sequence);
 
-        view.layers.orfs = data.sequence.len() <= AUTO_DIGEST_LIMIT;
+        view.layers.orfs &= data.sequence.len() <= AUTO_DIGEST_LIMIT;
 
         let derived = DocumentDerived::new(&data.sequence);
 
@@ -903,6 +907,7 @@ pub struct SeqViewState {
 
 impl SeqViewState {
     pub fn new(sequence: &Sequence) -> Self {
+        let settings = settings::current();
         let code_idx = sequence
             .features
             .iter()
@@ -910,6 +915,11 @@ impl SeqViewState {
             .find_map(|feature| feature.qualifier("transl_table"))
             .and_then(|value| value.trim().parse::<u8>().ok())
             .and_then(|id| CODES.iter().position(|code| code.id == id))
+            .or_else(|| {
+                CODES
+                    .iter()
+                    .position(|code| code.id == settings.genetic_code)
+            })
             .unwrap_or(0);
 
         Self {
@@ -918,7 +928,7 @@ impl SeqViewState {
             anchor: None,
             head: 0,
 
-            filter: EnzymeFilter::Unique6,
+            filter: settings.enzyme_filter,
 
             selected: Vec::new(),
 
@@ -935,9 +945,14 @@ impl SeqViewState {
             agarose: Agarose::default(),
             show_uncut: false,
 
-            layers: Layers::default(),
+            layers: Layers {
+                annotations: settings.show_features,
+                restriction: settings.show_enzymes,
+                orfs: settings.show_orfs,
+                ..Layers::default()
+            },
 
-            orf_min_aa: 100,
+            orf_min_aa: settings.orf_min_aa,
             code_idx,
             alt_starts: false,
             show_truncated: false,

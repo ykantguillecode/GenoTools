@@ -49,6 +49,7 @@ impl GenoTools {
         let mut any_unsaved = false;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
+        (crate::i18n::lang() as u8).hash(&mut hasher);
         self.tabs.len().hash(&mut hasher);
 
         for tab in &self.tabs {
@@ -73,7 +74,6 @@ impl GenoTools {
                         .as_ref()
                         .and_then(|result| result.rows.first())
                         .map(|row| row.name.as_str())
-                        .unwrap_or("Múltiple")
                         .hash(&mut hasher);
                 }
                 Tab::SequencingResults(state) => {
@@ -235,6 +235,40 @@ impl GenoTools {
         }
     }
 
+    fn settings_dialog(&mut self, ctx: &egui::Context) {
+        let Some(draft) = &mut self.settings_window else {
+            return;
+        };
+
+        match settings_window::show(ctx, draft) {
+            settings_window::Outcome::Open => return,
+            settings_window::Outcome::Cancel => {}
+            settings_window::Outcome::Accept => {
+                if let Err(error) = settings::save(&draft.settings) {
+                    draft.error = Some(error);
+                    return;
+                }
+                let new = draft.settings.clone();
+                let limit = new.recent_limit;
+                settings::apply(ctx, &settings::current(), new);
+
+                for (name, list) in [
+                    ("recent_files.txt", &mut self.recent_files),
+                    ("recent_projects.txt", &mut self.recent_projects),
+                    ("recent_sessions.txt", &mut self.recent_sessions),
+                ] {
+                    if list.len() > limit {
+                        list.truncate(limit);
+                        save_list(name, list);
+                    }
+                }
+            }
+        }
+
+        self.settings_window = None;
+        ctx.request_repaint();
+    }
+
     pub(super) fn docs_revision_hash(&self) -> u64 {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
@@ -330,7 +364,7 @@ impl eframe::App for GenoTools {
             .get(self.active)
             .cloned()
             .unwrap_or_else(|| "GenoTools".to_owned());
-        let window_title = if active_title == "Inicio" {
+        let window_title = if matches!(self.tabs.get(self.active), Some(Tab::Home)) {
             "GenoTools".to_owned()
         } else {
             format!("{active_title} — GenoTools")
@@ -672,6 +706,10 @@ impl eframe::App for GenoTools {
 
             HomeAction::None => {}
 
+            HomeAction::OpenSettings => {
+                self.settings_window = Some(SettingsDraft::new(settings::current()));
+            }
+
             HomeAction::Export => {
                 self.export_active(false);
             }
@@ -830,6 +868,8 @@ impl eframe::App for GenoTools {
 
         // Después de la acción: un diálogo se dibuja en el mismo frame que lo
         // abre y el teclado queda bloqueado desde el siguiente.
+        // Antes que los avisos de cierre: deben quedar por encima.
+        self.settings_dialog(&ctx);
         self.export_warning_dialog(&ctx);
         self.pending_open_session_dialog(&ctx);
         self.recovery_dialog(&ctx);

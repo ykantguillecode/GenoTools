@@ -10,6 +10,8 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
+pub const SETTINGS_SIDEBAR_W: f32 = 160.0;
+
 /// Centered column with max width — for forms, dialogs, reading panes.
 /// Use `max_width` 480-560 for forms, 680-800 for reading content.
 pub fn centered_column(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)) {
