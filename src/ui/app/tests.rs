@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn assembly_product_name_is_preserved_until_a_collision() {
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
 
     app.tabs.clear();
 
@@ -97,7 +97,7 @@ fn native_session_save_writes_grsx_and_clears_dirty_state() {
     let directory = temp_dir("native-save");
     let path = directory.join("working.grsx");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -122,7 +122,7 @@ fn opening_a_session_does_not_discard_dirty_documents() {
     let directory = temp_dir("open-session");
     let path = directory.join("incoming.grsx");
 
-    let mut source = GenoTools::default();
+    let mut source = GenoTools::for_tests();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -130,7 +130,7 @@ fn opening_a_session_does_not_discard_dirty_documents() {
         .write_session(path.clone())
         .expect("incoming session fixture");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -164,7 +164,7 @@ fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
     let working = directory.join("working.grsx");
     let incoming = directory.join("incoming.grsx");
 
-    let mut source = GenoTools::default();
+    let mut source = GenoTools::for_tests();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -172,7 +172,7 @@ fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
         .write_session(incoming.clone())
         .expect("incoming session fixture");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     let mut document = test_document("Working");
     document.storage.save_path = Some(working.clone());
@@ -198,7 +198,7 @@ fn opening_session_discard_choice_loads_incoming_without_saving() {
     let working = directory.join("working.grsx");
     let incoming = directory.join("incoming.grsx");
 
-    let mut source = GenoTools::default();
+    let mut source = GenoTools::for_tests();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -206,7 +206,7 @@ fn opening_session_discard_choice_loads_incoming_without_saving() {
         .write_session(incoming.clone())
         .expect("incoming session fixture");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     let mut document = test_document("Working");
     document.storage.save_path = Some(working.clone());
@@ -230,7 +230,7 @@ fn opening_session_cancel_choice_keeps_working_document() {
     let directory = temp_dir("open-session-cancel");
     let incoming = directory.join("incoming.grsx");
 
-    let mut source = GenoTools::default();
+    let mut source = GenoTools::for_tests();
     source.tabs.clear();
     source.tabs.push(Tab::sequence(test_document("Incoming")));
     source.active = 0;
@@ -238,7 +238,7 @@ fn opening_session_cancel_choice_keeps_working_document() {
         .write_session(incoming.clone())
         .expect("incoming session fixture");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -263,7 +263,7 @@ fn save_all_writes_every_dirty_document_to_the_session() {
     let directory = temp_dir("save-all");
     let path = directory.join("session.grsx");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
 
     let mut first = test_document("First");
@@ -293,7 +293,7 @@ fn save_all_writes_every_dirty_document_to_the_session() {
 
 #[test]
 fn autosave_failure_is_reported_without_setting_an_error() {
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -308,9 +308,8 @@ fn autosave_failure_is_reported_without_setting_an_error() {
         },
     )));
 
-    let ctx = egui::Context::default();
     for _ in 0..100 {
-        app.autosave_if_needed(&ctx);
+        poll_job(&mut app);
         if app
             .notice
             .as_deref()
@@ -331,7 +330,7 @@ fn autosave_failure_is_reported_without_setting_an_error() {
 
 #[test]
 fn autosave_build_keeps_progress_while_documents_are_edited() {
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
 
     let mut first = test_document("First");
@@ -379,7 +378,7 @@ fn autosave_build_keeps_progress_while_documents_are_edited() {
 
 #[test]
 fn sequence_info_cache_stays_put_until_a_document_changes() {
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
 
     let mut document = test_document("Cached");
@@ -411,7 +410,7 @@ fn native_save_uses_existing_grsx_path_without_exporting() {
     let directory = temp_dir("native-existing-path");
     let path = directory.join("working.grsx");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     let mut document = test_document("Working");
     document.storage.save_path = Some(path.clone());
@@ -436,7 +435,7 @@ fn failed_session_save_keeps_documents_dirty_and_leaves_no_partial_file() {
     let path = directory.join("existing.grsx");
     std::fs::create_dir(&path).expect("destination directory");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
@@ -467,12 +466,12 @@ fn export_writes_sequence_without_clearing_dirty_state() {
     let directory = temp_dir("export-not-save");
     let path = directory.join("working.fa");
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Working")));
     app.active = 0;
 
-    let outcome = app.perform_export(path.clone());
+    let outcome = app.perform_export(0, path.clone());
 
     assert!(matches!(outcome, ExportOutcome::Exported));
     assert!(path.exists());
@@ -491,7 +490,7 @@ fn imported_sequence_opens_as_a_document() {
     let path = directory.join("incoming.fa");
     std::fs::write(&path, ">Imported\nACGT\n").unwrap();
 
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.open_sequence(path);
 
@@ -505,7 +504,7 @@ fn imported_sequence_opens_as_a_document() {
 
 #[test]
 fn sequence_info_cache_keeps_unchanged_documents_untouched() {
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
 
     let mut first = test_document("First");
@@ -534,7 +533,7 @@ fn sequence_info_cache_keeps_unchanged_documents_untouched() {
 }
 
 fn cached_feature_alignment_fixture() -> (GenoTools, Feature, u64) {
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("Cached")));
     app.active = 0;
@@ -619,7 +618,7 @@ fn feature_alignment_cache_invalidates_after_document_edit() {
 
 #[test]
 fn feature_alignment_cache_key_tracks_document_revisions() {
-    let mut app = GenoTools::default();
+    let mut app = GenoTools::for_tests();
     app.tabs.clear();
     app.tabs.push(Tab::sequence(test_document("First")));
     app.tabs.push(Tab::sequence(test_document("Second")));
@@ -687,7 +686,7 @@ fn missing_project_folder_is_reported() {
 #[ignore = "benchmark manual"]
 fn benchmark_sequence_info_cache_1mb_and_10mb() {
     for size in [1_000_000_usize, 10_000_000] {
-        let mut app = GenoTools::default();
+        let mut app = GenoTools::for_tests();
         app.tabs.clear();
 
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
@@ -732,4 +731,333 @@ fn benchmark_project_folder_5000_files() {
     println!("lectura y orden de 5000 archivos: {elapsed:?}");
 
     std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn tests_never_write_to_the_user_configuration() {
+    save_list("recent_files.txt", &[]);
+
+    let path = std::env::temp_dir()
+        .join(format!("genotools-test-{}", std::process::id()))
+        .join("recent_files.txt");
+    assert_eq!(config_path("recent_files.txt"), Some(path.clone()));
+    assert!(path.exists());
+}
+
+/// Lo que hace `background_job_ui` con el trabajo, sin dibujar la tarjeta.
+fn poll_job(app: &mut GenoTools) {
+    if let Some(job) = app.background_job.take() {
+        match job.try_recv() {
+            Some(result) => app.handle_job_result(result),
+            None => app.background_job = Some(job),
+        }
+    }
+}
+
+#[test]
+fn finished_job_does_not_end_with_a_false_error() {
+    let mut app = GenoTools::for_tests();
+    app.background_job = Some(BackgroundJob::start(JobRequest::Pairwise(PairwiseJob {
+        query: "ACGTACGT".to_owned(),
+        target: "ACGTACGT".to_owned(),
+        config: crate::analysis::alignment::AlignmentConfig::dna_global(),
+        query_doc_name: "q".to_owned(),
+        query_doc_tab: None,
+        query_offset: 0,
+    })));
+
+    // Mismo orden que en cada frame: autoguardado y después el trabajo.
+    let ctx = egui::Context::default();
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(20));
+        app.autosave_if_needed(&ctx);
+        poll_job(&mut app);
+        if app.background_job.is_none() {
+            break;
+        }
+    }
+
+    assert!(
+        app.tabs
+            .iter()
+            .any(|tab| matches!(tab, Tab::AlignmentResults(_)))
+    );
+    assert_eq!(app.error, None);
+}
+
+#[test]
+fn save_all_writes_a_new_document_into_an_already_used_session() {
+    let directory = temp_dir("save-all-shared-path");
+    let path = directory.join("session.grsx");
+
+    let mut app = GenoTools::for_tests();
+    app.tabs.clear();
+    let mut first = test_document("First");
+    first.storage.save_path = Some(path.clone());
+    app.tabs.push(Tab::sequence(first));
+    app.tabs.push(Tab::sequence(test_document("Second")));
+    app.active = 0;
+
+    super::session_actions::TEST_DIALOG.with(|dialog| *dialog.borrow_mut() = Some(path.clone()));
+    app.save_all();
+
+    let loaded = session::load_session(&path).expect("reload saved session");
+    let names: Vec<_> = loaded
+        .documents
+        .iter()
+        .map(|document| document.data.sequence.name.as_str())
+        .collect();
+    assert_eq!(names, ["First", "Second"]);
+    assert!(!app.has_unsaved());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+fn autosave_file(app: &GenoTools) -> PathBuf {
+    let path = app.autosave_path().expect("test autosave path");
+    std::fs::write(&path, "stale").expect("recovery fixture");
+    path
+}
+
+#[test]
+fn complete_save_removes_the_recovery_copy() {
+    let directory = temp_dir("save-removes-recovery");
+    let mut app = GenoTools::for_tests();
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    let recovery = autosave_file(&app);
+
+    app.write_session(directory.join("working.grsx"))
+        .expect("native session save");
+    assert!(!recovery.exists());
+
+    // Guardar todo escribe por otro camino.
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
+        panic!("working document");
+    };
+    document.data.sequence.residues.push('A');
+    let recovery = autosave_file(&app);
+    app.save_all();
+    assert!(!recovery.exists());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn quitting_keeps_the_recovery_copy_only_when_it_may_still_be_needed() {
+    let ctx = egui::Context::default();
+
+    let mut app = GenoTools::for_tests();
+    let recovery = autosave_file(&app);
+    app.quit(&ctx);
+    assert!(!recovery.exists());
+
+    // Una copia que el usuario dejó para más tarde no se toca.
+    let mut app = GenoTools::for_tests();
+    let recovery = autosave_file(&app);
+    app.recovery_deferred = true;
+    app.quit(&ctx);
+    assert!(recovery.exists());
+
+    std::fs::remove_file(recovery).expect("recovery cleanup");
+}
+
+#[test]
+fn discarding_and_quitting_removes_the_recovery_copy() {
+    let ctx = egui::Context::default();
+
+    // La copia puede ser anterior al último guardado: no debe ofrecerse.
+    for deferred in [false, true] {
+        let mut app = GenoTools::for_tests();
+        app.tabs.push(Tab::sequence(test_document("Unsaved")));
+        app.recovery_deferred = deferred;
+        let recovery = autosave_file(&app);
+        assert!(app.has_unsaved());
+
+        app.discard_and_quit(&ctx);
+        // Un fotograma más antes de cerrarse no vuelve a autoguardar.
+        app.autosave_if_needed(&ctx);
+
+        assert_eq!(recovery.exists(), deferred);
+        assert!(app.autosave_build.is_none());
+        let _ = std::fs::remove_file(recovery);
+    }
+}
+
+#[test]
+fn late_autosave_does_not_leave_a_recovery_copy_behind() {
+    let mut app = GenoTools::for_tests();
+    let recovery = autosave_file(&app);
+
+    app.handle_job_result(JobResult::Autosave {
+        success: true,
+        error: None,
+    });
+
+    assert!(!recovery.exists());
+}
+
+#[test]
+fn recovered_documents_are_unsaved() {
+    let directory = temp_dir("restore-recovery");
+    let path = directory.join("recovery.grsx");
+    let mut source = GenoTools::for_tests();
+    source.tabs.push(Tab::sequence(test_document("Recovered")));
+    source
+        .write_session(path.clone())
+        .expect("recovery fixture");
+
+    let mut app = GenoTools::for_tests();
+    app.restore_recovery(&path);
+
+    assert_eq!(app.tabs.len(), 2);
+    assert!(app.has_unsaved());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+fn app_with_consensus() -> GenoTools {
+    let mut app = GenoTools::for_tests();
+    app.tabs.push(Tab::SequenceEditor(Box::new(
+        SequenceEditorState::from_sequence("ACGT".to_owned(), "consenso".to_owned()),
+    )));
+    app.active = 1;
+    app
+}
+
+fn edit_consensus(app: &mut GenoTools) {
+    let Some(Tab::SequenceEditor(state)) = app.tabs.get_mut(1) else {
+        panic!("consensus editor");
+    };
+    state.document.data.sequence.residues.push('A');
+}
+
+#[test]
+fn unedited_consensus_closes_without_asking() {
+    let mut app = app_with_consensus();
+
+    assert!(!app.has_unsaved());
+    app.request_close(1);
+
+    assert_eq!(app.pending_close, None);
+    assert_eq!(app.tabs.len(), 1);
+}
+
+#[test]
+fn edited_consensus_is_protected_on_close() {
+    let mut app = app_with_consensus();
+    edit_consensus(&mut app);
+
+    assert!(app.has_unsaved());
+    app.request_close(1);
+
+    assert_eq!(app.pending_close, Some(1));
+    assert_eq!(app.tabs.len(), 2);
+}
+
+#[test]
+fn consensus_opened_as_a_document_is_unsaved_even_without_edits() {
+    let mut app = app_with_consensus();
+
+    app.editor_to_document(1);
+
+    assert!(matches!(app.tabs.get(1), Some(Tab::Sequence(_))));
+    assert!(app.has_unsaved());
+}
+
+#[test]
+fn save_all_writes_an_edited_consensus() {
+    let directory = temp_dir("save-all-consensus");
+    let path = directory.join("session.grsx");
+    let mut app = app_with_consensus();
+    edit_consensus(&mut app);
+
+    super::session_actions::TEST_DIALOG.with(|dialog| *dialog.borrow_mut() = Some(path.clone()));
+    app.save_all();
+
+    let loaded = session::load_session(&path).expect("reload saved session");
+    assert_eq!(loaded.documents[0].data.sequence.residues, "ACGTA");
+    assert!(!app.has_unsaved());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn active_session_index_is_the_active_document() {
+    let mut app = GenoTools::for_tests();
+    app.tabs.push(Tab::sequence(test_document("A")));
+    app.tabs.push(Tab::sequence(test_document("B")));
+    app.active = 1;
+    assert_eq!(app.active_session_index(), Some(0));
+    app.active = 2;
+    assert_eq!(app.active_session_index(), Some(1));
+    app.active = 0;
+    assert_eq!(app.active_session_index(), None);
+}
+
+/// [Inicio, A, B, Resultados de B]
+fn app_with_alignment_of_b() -> (GenoTools, crate::analysis::alignment::Alignment) {
+    let mut app = GenoTools::for_tests();
+    app.tabs.push(Tab::sequence(test_document("A")));
+    app.tabs.push(Tab::sequence(test_document("B")));
+    let alignment = crate::analysis::alignment::align_pairwise(
+        "ATGC",
+        "ATGC",
+        &crate::analysis::alignment::AlignmentConfig::dna_global(),
+    );
+    app.tabs.push(Tab::AlignmentResults(Box::new(
+        crate::ui::alignment_results_page::AlignmentResultsState::new(
+            alignment.clone(),
+            "B".to_owned(),
+            Some(2),
+            0,
+        ),
+    )));
+    (app, alignment)
+}
+
+fn query_doc_tab(app: &GenoTools) -> Option<usize> {
+    let Some(Tab::AlignmentResults(state)) = app.tabs.last() else {
+        panic!("alignment results");
+    };
+    state.query_doc_tab
+}
+
+#[test]
+fn closing_tabs_keeps_alignment_results_on_their_query_document() {
+    let (mut app, _) = app_with_alignment_of_b();
+
+    app.close_tab(1);
+    assert_eq!(query_doc_tab(&app), Some(1));
+
+    app.close_tab(1);
+    assert_eq!(query_doc_tab(&app), None);
+}
+
+#[test]
+fn alignment_feature_can_be_undone() {
+    let (mut app, alignment) = app_with_alignment_of_b();
+
+    app.save_alignment_feature(3, &alignment);
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(2) else {
+        panic!("query document");
+    };
+    assert_eq!(document.data.sequence.features.len(), 1);
+    document.history.undo(&mut document.data.sequence);
+    assert!(document.data.sequence.features.is_empty());
+}
+
+#[test]
+fn alignment_feature_is_not_added_to_another_document() {
+    let (mut app, alignment) = app_with_alignment_of_b();
+    // Un trabajo que seguía en marcha al cerrar A conserva el índice antiguo.
+    app.tabs.swap(1, 2);
+
+    app.save_alignment_feature(3, &alignment);
+
+    let Some(Tab::Sequence(document)) = app.tabs.get(2) else {
+        panic!("other document");
+    };
+    assert!(document.data.sequence.features.is_empty());
+    assert!(app.error.is_some());
 }

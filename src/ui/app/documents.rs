@@ -189,12 +189,95 @@ impl GenoTools {
         }
     }
 
+    /// Convierte un editor de consenso en un documento sin guardar, en la
+    /// misma posición, para que se pueda guardar y exportar.
+    pub(super) fn editor_to_document(&mut self, index: usize) {
+        if !matches!(self.tabs.get(index), Some(Tab::SequenceEditor(_))) {
+            return;
+        }
+        if let Tab::SequenceEditor(state) = std::mem::replace(&mut self.tabs[index], Tab::Home) {
+            let mut document = state.document;
+            document.storage.saved_content = None;
+            self.tabs[index] = Tab::Sequence(document);
+        }
+    }
+
+    pub(super) fn convert_dirty_editors(&mut self) {
+        for index in 0..self.tabs.len() {
+            if self.tabs[index].is_dirty() {
+                self.editor_to_document(index);
+            }
+        }
+    }
+
+    /// Anota en el documento query la región cubierta por el alineamiento.
+    pub(super) fn save_alignment_feature(
+        &mut self,
+        results_index: usize,
+        alignment: &crate::analysis::alignment::Alignment,
+    ) {
+        let Some(Tab::AlignmentResults(state)) = self.tabs.get(results_index) else {
+            return;
+        };
+        let Some(tab_idx) = state.query_doc_tab else {
+            return;
+        };
+        let query_offset = state.query_offset;
+        let query_name = state.query_doc_name.clone();
+
+        // El índice puede ser antiguo si se cerraron pestañas durante el trabajo.
+        if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(tab_idx)
+            && doc.data.sequence.name == query_name
+        {
+            let len = doc.data.sequence.len();
+            let start = alignment.query_start.saturating_add(query_offset).min(len);
+            let end = alignment.query_end.saturating_add(query_offset).min(len);
+
+            if start >= end {
+                self.error = Some(
+                    "El alineamiento no cubre una región válida del documento query.".to_owned(),
+                );
+            } else {
+                let feature = crate::model::Feature {
+                    name: format!("Alineamiento: {}", alignment.target),
+                    kind: "alignment".to_owned(),
+                    strand: crate::model::Strand::Forward,
+                    ranges: crate::model::single_range(start..end),
+                    qualifiers: vec![
+                        ("target".to_owned(), alignment.target.clone()),
+                        ("identity".to_owned(), format!("{:.1}%", alignment.identity)),
+                        ("score".to_owned(), alignment.score.to_string()),
+                    ],
+                };
+                self.notice = Some(if doc.add_annotation(feature) {
+                    "Feature añadida al documento query.".to_owned()
+                } else {
+                    "La feature ya estaba anotada en el documento query.".to_owned()
+                });
+            }
+        } else {
+            self.error = Some(format!(
+                "No se añadió la feature: el documento query «{query_name}» ya no está en su pestaña."
+            ));
+        }
+    }
+
     pub(super) fn close_tab(&mut self, index: usize) {
         if index == 0 || index >= self.tabs.len() {
             return;
         }
 
         self.tabs.remove(index);
+
+        for tab in &mut self.tabs {
+            if let Tab::AlignmentResults(state) = tab {
+                state.query_doc_tab = match state.query_doc_tab {
+                    Some(query) if query == index => None,
+                    Some(query) if query > index => Some(query - 1),
+                    other => other,
+                };
+            }
+        }
 
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -239,16 +322,16 @@ impl GenoTools {
         }
 
         if let Some(warning) = Self::export_warning(self.tabs.get(self.active), &path) {
-            self.pending_export = Some((path, warning));
+            self.pending_export = Some((self.active, path, warning));
             return ExportOutcome::Cancelled;
         }
 
-        self.perform_export(path)
+        self.perform_export(self.active, path)
     }
 
-    pub(super) fn perform_export(&mut self, path: PathBuf) -> ExportOutcome {
+    pub(super) fn perform_export(&mut self, index: usize, path: PathBuf) -> ExportOutcome {
         let result = {
-            let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) else {
+            let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) else {
                 return ExportOutcome::Cancelled;
             };
 
@@ -280,7 +363,7 @@ impl GenoTools {
     }
 
     pub(super) fn export_warning_dialog(&mut self, ctx: &egui::Context) {
-        let Some((path, warning)) = self.pending_export.clone() else {
+        let Some((index, path, warning)) = self.pending_export.clone() else {
             return;
         };
         let response = WindowFrame::show_modal(
@@ -315,7 +398,7 @@ impl GenoTools {
         if let Some(continue_export) = choice {
             self.pending_export = None;
             if continue_export {
-                self.perform_export(path);
+                self.perform_export(index, path);
             }
         }
     }
@@ -406,20 +489,20 @@ impl GenoTools {
     }
 
     pub(super) fn has_unsaved(&self) -> bool {
-        self.tabs.iter().any(|tab| {
-            matches!(
-                tab,
-                Tab::Sequence(document)
-                    if document.is_dirty()
-            )
-        })
+        self.tabs.iter().any(Tab::is_dirty)
     }
 
     pub(super) fn quit(&mut self, ctx: &egui::Context) {
+        self.remove_stale_recovery();
         self.allow_close = true;
         self.quit_pending = false;
 
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    pub(super) fn discard_and_quit(&mut self, ctx: &egui::Context) {
+        self.remove_recovery_copy();
+        self.quit(ctx);
     }
 
     pub(super) fn quit_dialog(&mut self, ctx: &egui::Context) {
@@ -430,13 +513,8 @@ impl GenoTools {
         let names: Vec<String> = self
             .tabs
             .iter()
-            .filter_map(|tab| match tab {
-                Tab::Sequence(document) if document.is_dirty() => {
-                    Some(document.data.sequence.name.clone())
-                }
-
-                _ => None,
-            })
+            .filter_map(Tab::unsaved_document)
+            .map(|document| document.data.sequence.name.clone())
             .collect();
 
         if names.is_empty() {
@@ -499,6 +577,7 @@ impl GenoTools {
 
         match choice {
             Some(Choice::Export) => {
+                self.convert_dirty_editors();
                 let previous_active = self.active;
 
                 for index in 0..self.tabs.len() {
@@ -529,24 +608,28 @@ impl GenoTools {
                 self.quit_pending = false;
             }
 
-            Some(Choice::SaveSession) => match self.try_save_native(false) {
-                Ok(true) => {
-                    self.quit(ctx);
+            Some(Choice::SaveSession) => {
+                self.convert_dirty_editors();
+
+                match self.try_save_native(false) {
+                    Ok(true) => {
+                        self.quit(ctx);
+                    }
+
+                    // El usuario canceló el guardado: seguirá abierto el
+                    // diálogo para que pueda elegir otra opción.
+                    Ok(false) => {}
+
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+
+                        self.quit_pending = false;
+                    }
                 }
-
-                // El usuario canceló el guardado: seguirá abierto el
-                // diálogo para que pueda elegir otra opción.
-                Ok(false) => {}
-
-                Err(error) => {
-                    self.error = Some(error.to_string());
-
-                    self.quit_pending = false;
-                }
-            },
+            }
 
             Some(Choice::Discard) => {
-                self.quit(ctx);
+                self.discard_and_quit(ctx);
             }
 
             Some(Choice::Cancel) => {

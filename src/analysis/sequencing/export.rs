@@ -36,6 +36,17 @@ pub fn to_markdown(report: &SequencingReport) -> String {
                         path.display()
                     ));
                 }
+                SequencingWarning::PairFailed {
+                    forward,
+                    reverse,
+                    reason,
+                } => {
+                    out.push_str(&format!(
+                        "- Sin consenso para la pareja {} / {}: {reason}\n",
+                        forward.display(),
+                        reverse.display()
+                    ));
+                }
             }
         }
         out.push('\n');

@@ -453,7 +453,7 @@ fn search_compact_snapshot_light() {
 #[test]
 fn export_warning_compact_snapshot_light() {
     let mut app = app_with_document(DocTab::Sequence);
-    app.pending_export = Some((PathBuf::from("/tmp/export.gb"), "aviso".to_owned()));
+    app.pending_export = Some((0, PathBuf::from("/tmp/export.gb"), "aviso".to_owned()));
 
     snapshot_compact(
         app,
@@ -619,7 +619,7 @@ fn project_file_row_activates_with_keyboard() {
 #[test]
 fn export_warning_closes_with_escape() {
     let mut app = app_with_document(DocTab::Sequence);
-    app.pending_export = Some((PathBuf::from("/tmp/export.gb"), "aviso".to_owned()));
+    app.pending_export = Some((0, PathBuf::from("/tmp/export.gb"), "aviso".to_owned()));
 
     let mut harness = snapshot_harness(app, egui::Theme::Light);
     harness.run();
@@ -1359,4 +1359,38 @@ fn primer_designer_snapshot_dark() {
     let mut harness = snapshot_harness(app, egui::Theme::Dark);
     harness.run();
     harness.snapshot("primer_designer_dark_800x600");
+}
+
+#[test]
+fn quit_export_writes_the_document_it_was_asked_for() {
+    let directory =
+        std::env::temp_dir().join(format!("genotools-test-quit-export-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("temporary test directory");
+    let target = directory.join("A.gb");
+
+    let mut a = demo_document(DocTab::Sequence);
+    a.data.sequence.name = "AlfaDoc".to_owned();
+    a.storage.saved_content = None;
+    a.storage.export_path = Some(target.clone());
+    let mut b = demo_document(DocTab::Sequence);
+    b.data.sequence.name = "BetaDoc".to_owned();
+    b.storage.saved_content = None;
+
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![Tab::Home, Tab::sequence(a), Tab::sequence(b)];
+    app.active = 2;
+    app.quit_pending = true;
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness.get_by_label("Exportar secuencias…").click();
+    harness.run();
+    harness.get_by_label("Continuar").click();
+    harness.run();
+
+    let text = std::fs::read_to_string(&target).expect("exported file");
+    assert!(text.contains("AlfaDoc"), "{text}");
+    assert!(!text.contains("BetaDoc"), "{text}");
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
 }

@@ -351,8 +351,12 @@ impl eframe::App for GenoTools {
                 }
 
                 self.quit_pending = true;
-            } else if close_clicked {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                // El botón de cierre de la ventana no pasa por `quit()`.
+                self.remove_stale_recovery();
+                if close_clicked {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
         }
 
@@ -455,17 +459,6 @@ impl eframe::App for GenoTools {
                         self.start_pending_feature_alignments(index);
                     }
                 } else if is_alignment_results {
-                    // Handle alignment results tab - extract data first to avoid borrow conflicts
-                    let (query_doc_tab, query_offset, _close_requested) = {
-                        if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
-                            let query_doc_tab = state.query_doc_tab;
-                            let query_offset = state.query_offset;
-                            (query_doc_tab, query_offset, false)
-                        } else {
-                            (None, 0, false)
-                        }
-                    };
-
                     let mut close_tab = false;
                     let mut save_feature_alignment: Option<crate::analysis::alignment::Alignment> =
                         None;
@@ -484,41 +477,12 @@ impl eframe::App for GenoTools {
                     }
 
                     // Handle save as feature after the UI call to avoid borrow conflicts
-                    if let Some(alignment) = save_feature_alignment
-                        && let Some(tab_idx) = query_doc_tab
-                        && let Some(Tab::Sequence(doc)) = self.tabs.get_mut(tab_idx)
-                    {
-                        let len = doc.data.sequence.len();
-                        let start = alignment.query_start.saturating_add(query_offset).min(len);
-                        let end = alignment.query_end.saturating_add(query_offset).min(len);
-
-                        if start >= end {
-                            self.error = Some(
-                                "El alineamiento no cubre una región válida del documento query."
-                                    .to_owned(),
-                            );
-                        } else {
-                            let feature = crate::model::Feature {
-                                name: format!("Alineamiento: {}", alignment.target),
-                                kind: "alignment".to_owned(),
-                                strand: crate::model::Strand::Forward,
-                                ranges: crate::model::single_range(start..end),
-                                qualifiers: vec![
-                                    ("target".to_owned(), alignment.target.clone()),
-                                    ("identity".to_owned(), format!("{:.1}%", alignment.identity)),
-                                    ("score".to_owned(), alignment.score.to_string()),
-                                ],
-                            };
-                            doc.data.sequence.features.push(feature);
-                            self.notice = Some("Feature añadida al documento query.".to_owned());
-                        }
+                    if let Some(alignment) = save_feature_alignment {
+                        self.save_alignment_feature(index, &alignment);
                     }
 
                     if close_tab {
-                        self.tabs.remove(index);
-                        if index < self.active || self.active >= self.tabs.len() {
-                            self.active = self.active.saturating_sub(1);
-                        }
+                        self.close_tab(index);
                     }
                 } else if is_msa_results {
                     let mut close_tab = false;
@@ -529,14 +493,22 @@ impl eframe::App for GenoTools {
                     }
 
                     if close_tab {
-                        self.tabs.remove(index);
-                        if index < self.active || self.active >= self.tabs.len() {
-                            self.active = self.active.saturating_sub(1);
-                        }
+                        self.close_tab(index);
                     }
                 } else if is_sequence_editor {
+                    let mut open_as_document = false;
                     if let Some(Tab::SequenceEditor(state)) = self.tabs.get_mut(index) {
+                        open_as_document = crate::ui::layout::action_button(
+                            ui,
+                            "Abrir como documento",
+                            crate::ui::layout::ActionKind::Secondary,
+                            true,
+                        )
+                        .clicked();
                         crate::ui::sequence_editor::show(ui, state);
+                    }
+                    if open_as_document {
+                        self.editor_to_document(index);
                     }
                 } else {
                     // Sequencing results tab
@@ -549,10 +521,7 @@ impl eframe::App for GenoTools {
                     }
 
                     if close_tab {
-                        self.tabs.remove(index);
-                        if index < self.active || self.active >= self.tabs.len() {
-                            self.active = self.active.saturating_sub(1);
-                        }
+                        self.close_tab(index);
                     }
                 }
             });

@@ -51,7 +51,9 @@ impl SequenceEditorState {
         model.name = name;
         model.residues = sequence.clone();
 
-        let document = Document::from_data(DocumentData::new(model));
+        let mut document = Document::from_data(DocumentData::new(model));
+        // Referencia para detectar ediciones: sin cambios no hay nada que perder.
+        document.mark_saved();
 
         let chromatogram = chromatogram.filter(|chrom| {
             !chrom.base_positions.is_empty()

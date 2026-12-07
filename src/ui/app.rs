@@ -67,6 +67,20 @@ impl Tab {
     fn sequence(document: Document) -> Self {
         Self::Sequence(Box::new(document))
     }
+
+    /// Documento con cambios sin guardar que se perdería con la pestaña.
+    fn unsaved_document(&self) -> Option<&Document> {
+        let document = match self {
+            Self::Sequence(document) => document,
+            Self::SequenceEditor(state) => &state.document,
+            _ => return None,
+        };
+        document.is_dirty().then_some(document)
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.unsaved_document().is_some()
+    }
 }
 
 enum Choice {
@@ -204,7 +218,10 @@ pub struct GenoTools {
 
     /// Copia de recuperación disponible al arrancar.
     pub recovery_available: Option<PathBuf>,
-    pending_export: Option<(PathBuf, String)>,
+    /// La copia de un arranque anterior sigue sin recuperar ni descartar.
+    recovery_deferred: bool,
+    /// Exportación a la espera de confirmar el aviso: pestaña, destino y texto.
+    pending_export: Option<(usize, PathBuf, String)>,
 
     /// Estado efímero del diálogo de overlap extension PCR.
     assembly: AssemblyState,
@@ -318,6 +335,7 @@ impl GenoTools {
             tests_autosave_path: None,
 
             recovery_available: None,
+            recovery_deferred: false,
             pending_export: None,
 
             assembly: AssemblyState::default(),

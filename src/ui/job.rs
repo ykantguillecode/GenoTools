@@ -233,15 +233,7 @@ impl BackgroundJob {
     /// Returns progress as 0.0-1.0, or None if not available.
     pub(crate) fn progress(&self) -> Option<f32> {
         let p = self.progress.load(Ordering::Relaxed);
-        if p == 0 && !self.is_running() {
-            None
-        } else {
-            Some(p as f32 / 100.0)
-        }
-    }
-
-    fn is_running(&self) -> bool {
-        matches!(self.rx.try_recv(), Err(TryRecvError::Empty))
+        if p == 0 { None } else { Some(p as f32 / 100.0) }
     }
 }
 

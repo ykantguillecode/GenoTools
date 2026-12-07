@@ -101,6 +101,25 @@ impl SequencingAccumulator {
         }
     }
 
+    /// Pick the reader from the file extension.
+    fn process_any(
+        &mut self,
+        path: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(SequencingProgress),
+    ) -> Result<(), String> {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+
+        match ext.as_str() {
+            "fastq" | "fq" | "gz" => self.process_file(path, cancel, progress),
+            "ab1" | "abi" => self.process_abi_file(path, cancel, progress),
+            _ => Err(format!("Formato no soportado: .{ext}")),
+        }
+    }
+
     /// Process a single FASTQ file.
     pub fn process_file(
         &mut self,
@@ -616,22 +635,7 @@ pub fn analyze_paths(
             phase: "Leyendo".to_string(),
         });
 
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-
-        match ext.as_str() {
-            "fastq" | "fq" | "gz" => {
-                accumulator.process_file(path, cancel, progress)?;
-            }
-            "ab1" | "abi" => {
-                accumulator.process_abi_file(path, cancel, progress)?;
-            }
-            _ => {
-                return Err(format!("Formato no soportado: .{ext}"));
-            }
-        }
+        accumulator.process_any(path, cancel, progress)?;
 
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled".to_string());
@@ -677,10 +681,16 @@ pub fn analyze_paired_paths(
     for pair in pairs {
         if pair.is_paired
             && let Some(reverse_path) = &pair.reverse
-            && let Ok(paired_consensus) =
-                process_paired_files(&pair.forward, reverse_path, options, cancel)
         {
-            paired_consensuses.push(paired_consensus);
+            match process_paired_files(&pair.forward, reverse_path, options, cancel) {
+                Ok(paired_consensus) => paired_consensuses.push(paired_consensus),
+                Err(_) if cancel.load(Ordering::Relaxed) => return Err("Cancelled".to_string()),
+                Err(reason) => report.warnings.push(SequencingWarning::PairFailed {
+                    forward: pair.forward.clone(),
+                    reverse: reverse_path.clone(),
+                    reason,
+                }),
+            }
         }
     }
 
@@ -699,13 +709,13 @@ fn process_paired_files(
     let mut forward_progress = |_p: SequencingProgress| {};
     let mut forward_accumulator =
         SequencingAccumulator::new(options.clone(), &[forward_path.to_path_buf()]);
-    forward_accumulator.process_file(forward_path, cancel, &mut forward_progress)?;
+    forward_accumulator.process_any(forward_path, cancel, &mut forward_progress)?;
 
     // Read reverse file
     let mut reverse_progress = |_p: SequencingProgress| {};
     let mut reverse_accumulator =
         SequencingAccumulator::new(options.clone(), &[reverse_path.to_path_buf()]);
-    reverse_accumulator.process_file(reverse_path, cancel, &mut reverse_progress)?;
+    reverse_accumulator.process_any(reverse_path, cancel, &mut reverse_progress)?;
 
     // Get consensus sequences from accumulators
     let forward_report = forward_accumulator.finalize();
@@ -964,5 +974,33 @@ mod tests {
 
         assert_two_60_base_reads(&result?);
         Ok(())
+    }
+
+    #[test]
+    fn paired_ab1_reads_give_a_consensus() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1");
+        let pair = crate::ui::sequencing_dialog::SequencingFilePair::paired(
+            root.join("A_forward.ab1"),
+            root.join("A_reverse.ab1"),
+        );
+        let report = analyze_paired_paths(
+            &[pair],
+            &SequencingOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .expect("analysis");
+
+        assert_eq!(report.paired_consensuses.len(), 1);
+        let consensus = &report.paired_consensuses[0];
+        assert!(!consensus.sequence.is_empty());
+        assert_eq!(consensus.quality.len(), consensus.sequence.len());
+        assert_eq!(consensus.coverage.len(), consensus.sequence.len());
+        assert!(
+            consensus
+                .sequence
+                .chars()
+                .all(|c| "ACGTRYSWKMBDHVN".contains(c))
+        );
     }
 }

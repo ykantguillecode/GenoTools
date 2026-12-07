@@ -133,7 +133,7 @@ pub struct DocumentStorage {
     pub export_path: Option<PathBuf>,
 
     /// Referencia para comprobar cambios pendientes.
-    saved_content: Option<DocumentData>,
+    pub(crate) saved_content: Option<DocumentData>,
 }
 
 // ---------- Datos derivados ----------
@@ -538,7 +538,7 @@ impl Document {
         self.add_annotation(feature)
     }
 
-    fn add_annotation(&mut self, feature: Feature) -> bool {
+    pub(crate) fn add_annotation(&mut self, feature: Feature) -> bool {
         let len = self.data.sequence.len();
         if feature.ranges.is_empty()
             || feature
