@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::ui::theme::palette;
+use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
 use crate::feature_menu;
@@ -11,8 +11,10 @@ use crate::model::{DocumentData, Feature, SeqKind, Sequence};
 use crate::restriction::ENZYMES;
 use crate::search::Marks;
 use crate::ui::chromatogram_viewer::ChromatogramViewer;
+use crate::ui::colors::display_color;
 use crate::ui::edit_input::{self, EditCmd};
 use crate::ui::feature_draw::{INSERTION_REACH, feature_hit, feature_tip};
+use crate::ui::layout::MINIMAP_H;
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
     Metrics, PrimerLayout, SequenceBlock, draw_features, draw_primers_with_mismatches, draw_ruler,
@@ -51,6 +53,86 @@ fn feature_under<'a>(
         },
     )
     .map(|(_, feature)| feature)
+}
+
+// ---------- Minimapa ----------
+
+fn minimap_base(x: f32, bar: Rect, len: usize) -> usize {
+    let fraction = f64::from((x - bar.left()) / bar.width().max(1.0)).clamp(0.0, 1.0);
+    ((fraction * len as f64) as usize).min(len.saturating_sub(1))
+}
+
+/// Toda la secuencia en una barra: features, tramo visible y salto por clic.
+pub(crate) fn minimap(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
+    let p = palette(ui);
+    egui::Panel::bottom("sequence_minimap")
+        .exact_size(MINIMAP_H)
+        .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(p.surface)
+                .inner_margin(egui::Margin::symmetric(spacing::SP_SM as i8, 0)),
+        )
+        .show(ui, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+            let label = tr!("Sequence minimap", "Minimapa de la secuencia");
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, label));
+
+            let bar = rect.shrink2(vec2(0.0, spacing::SP_XS));
+            let len = seq.len();
+            let x_of = |base: usize| bar.left() + (base as f64 / len as f64) as f32 * bar.width();
+
+            if let Some(position) = response.interact_pointer_pos() {
+                view.scroll_to = Some(minimap_base(position.x, bar, len));
+                view.scroll_center = true;
+                ui.ctx().request_repaint();
+            }
+
+            let painter = ui.painter();
+            painter.rect_filled(bar, 2.0, p.surface_hover);
+
+            // Un color por columna: dibujar cuesta según el ancho, no según
+            // el número de features.
+            let mut columns = vec![None; bar.width().max(1.0) as usize];
+            let last = columns.len() - 1;
+            let scale = columns.len() as f64 / len as f64;
+            let column = |base: usize| (base as f64 * scale) as usize;
+            if view.layers.annotations {
+                for feature in seq.features.iter().filter(|f| f.kind != "source") {
+                    let color = display_color(feature);
+                    for range in &feature.ranges {
+                        let start = column(range.start).min(last);
+                        let end = column(range.end).clamp(start + 1, last + 1);
+                        columns[start..end].fill(Some(color));
+                    }
+                }
+            }
+            let mut start = 0;
+            for run in columns.chunk_by(|a, b| a == b) {
+                if let Some(color) = run[0] {
+                    let x = bar.left() + start as f32;
+                    painter.rect_filled(
+                        Rect::from_x_y_ranges(x..=x + run.len() as f32, bar.y_range().shrink(3.0)),
+                        0.0,
+                        color,
+                    );
+                }
+                start += run.len();
+            }
+
+            let (first, end) = view.visible_bases;
+            let left = x_of(first.min(len)).min(bar.right() - 4.0);
+            let right = x_of(end.min(len)).max(left + 4.0);
+            painter.rect_stroke(
+                Rect::from_x_y_ranges(left..=right, bar.y_range()),
+                2.0,
+                Stroke::new(1.5, p.fg),
+                egui::StrokeKind::Inside,
+            );
+
+            let _ = response.on_hover_text(label);
+        });
 }
 
 // ---------- Página ----------
@@ -321,7 +403,15 @@ pub(crate) fn show(
                     vec2(width, metrics.block_h),
                 );
 
-                ui.scroll_to_rect(target, None);
+                if std::mem::take(&mut view.scroll_center) {
+                    ui.scroll_to_rect_animation(
+                        target,
+                        Some(egui::Align::Center),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                } else {
+                    ui.scroll_to_rect(target, None);
+                }
 
                 ui.ctx().request_repaint();
             }
@@ -433,6 +523,13 @@ pub(crate) fn show(
             let first = (viewport.min.y / metrics.block_h).floor().max(0.0) as usize;
 
             let last = ((viewport.max.y / metrics.block_h).ceil() as usize).min(metrics.n_blocks());
+
+            let visible = (first * metrics.bpl, (last * metrics.bpl).min(metrics.len));
+            if view.visible_bases != visible {
+                view.visible_bases = visible;
+                // El minimapa se dibuja antes que esta vista.
+                ui.ctx().request_repaint();
+            }
 
             for block_index in first..last {
                 let block_start = block_index * metrics.bpl;

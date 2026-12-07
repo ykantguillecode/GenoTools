@@ -28,7 +28,7 @@ use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::settings;
 use crate::ui::settings_window::{self, SettingsDraft};
-use crate::ui::status_bar;
+use crate::ui::toolbar;
 use crate::ui::window_frame::WindowFrame;
 use crate::{export, formats, newseq, tabs, titlebar};
 

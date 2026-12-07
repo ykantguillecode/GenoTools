@@ -11,9 +11,23 @@ use eframe::egui::{
 use std::sync::Arc;
 
 pub const SETTINGS_SIDEBAR_W: f32 = 160.0;
+pub const TITLEBAR_H: f32 = 32.0;
+pub const TOOLBAR_H: f32 = 36.0;
+pub const TOOL_BUTTON: f32 = 32.0;
+pub const DOC_TABS_H: f32 = 30.0;
+pub const DOC_HEADER_H: f32 = 32.0;
+pub const VIEW_TABS_H: f32 = 28.0;
+pub const MINIMAP_H: f32 = 22.0;
+pub const INFO_BAR_H: f32 = 24.0;
+pub const SIDE_STRIP_W: f32 = 36.0;
+/// Side strip buttons; six of them must fit a 600×400 window.
+pub const STRIP_BUTTON: f32 = 28.0;
+/// Small icon buttons inside tabs and rows.
+pub const SMALL_BUTTON: f32 = 20.0;
 
 /// Centered column with max width — for forms, dialogs, reading panes.
 /// Use `max_width` 480-560 for forms, 680-800 for reading content.
+#[allow(dead_code)] // componente del contrato; sin uso tras C1
 pub fn centered_column(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)) {
     let available = ui.available_width();
     let width = available.min(max_width);
@@ -63,67 +77,37 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, label: &str) -> egui::Response {
     response
 }
 
-/// Large toolbar button: icon above label, fixed size (64×52).
-/// Used in Home toolbar for main actions (New, Open, Import).
-pub fn toolbar_button(
+/// SVG icon-only button; `label` is its accessible name. Callers add the tooltip.
+pub fn svg_button(
     ui: &mut Ui,
     icon: egui::ImageSource<'static>,
     label: &str,
+    side: f32,
+    enabled: bool,
+    selected: bool,
 ) -> egui::Response {
     let p = crate::ui::theme::palette(ui);
-    let size = egui::vec2(64.0, 52.0);
-    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let tint = if enabled { p.fg } else { p.fg_subtle };
+    let icon_side = (side * 0.56).round();
+    let image = egui::Image::new(icon)
+        .tint(tint)
+        .fit_to_exact_size(Vec2::splat(icon_side));
 
-    // Accessibility: mark as button with label
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    // Sin `ui.scope`: un ui hijo impediría que la barra salte de fila.
+    let previous = ui.spacing().clone();
+    ui.spacing_mut().button_padding = Vec2::splat((side - icon_side) / 2.0);
+    ui.spacing_mut().interact_size = Vec2::splat(side);
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::image(image)
+            .selected(selected)
+            .frame_when_inactive(selected)
+            .min_size(Vec2::splat(side)),
+    );
+    *ui.spacing_mut() = previous;
 
-    if ui.is_rect_visible(rect) {
-        let bg = if response.hovered() || response.is_pointer_button_down_on() {
-            p.surface_hover
-        } else {
-            p.surface
-        };
-
-        ui.painter().rect_filled(rect, 4.0, bg);
-        ui.painter().rect_stroke(
-            rect,
-            4.0,
-            egui::Stroke::new(1.0, p.border),
-            egui::StrokeKind::Outside,
-        );
-        if response.has_focus() {
-            ui.painter().rect_stroke(
-                rect.shrink(1.0),
-                4.0,
-                egui::Stroke::new(2.0, p.link),
-                egui::StrokeKind::Inside,
-            );
-        }
-
-        let color = if response.hovered() { p.fg } else { p.fg_muted };
-
-        let icon_rect = egui::Rect::from_center_size(
-            rect.center_top() + egui::vec2(0.0, 18.0),
-            egui::vec2(22.0, 22.0),
-        );
-        egui::Image::new(icon).tint(color).paint_at(ui, icon_rect);
-
-        ui.painter().text(
-            rect.center_bottom() - egui::vec2(0.0, 11.0),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(12.0),
-            color,
-        );
-    }
-
-    // Keyboard activation: Enter/Space
-    if response.has_focus()
-        && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-            || ui.input(|i| i.key_pressed(egui::Key::Space)))
-    {
-        response.mark_changed();
-    }
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
 
     response
 }
@@ -268,7 +252,7 @@ pub fn list_row(
     selected: bool,
 ) -> egui::Response {
     let p = crate::ui::theme::palette(ui);
-    let row_height = 28.0;
+    let row_height = 24.0;
 
     let (rect, mut resp) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), row_height),
@@ -361,6 +345,7 @@ pub fn list_row(
 
 /// Empty state: centered message + single action.
 /// Use when a list/collection has no items.
+#[allow(dead_code)] // la vista Features (C3) lo usa
 pub fn empty_state(
     ui: &mut Ui,
     message: &str,

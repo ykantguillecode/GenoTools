@@ -68,6 +68,11 @@ pub(crate) fn show(
 
 // ---------- Bottom PCR Panel ----------
 
+/// Zoom with `MIN_SPAN_BP` bases across the map.
+pub(crate) fn max_zoom(len: usize) -> f32 {
+    (len as f32 / MIN_SPAN_BP).max(1.0)
+}
+
 pub(crate) fn nice_step(len: usize) -> usize {
     let target = (len as f32 / 10.0).max(1.0);
 
@@ -120,7 +125,7 @@ fn show_linear(
 
     let width = (rect.width() - 80.0).max(100.0);
 
-    let max_zoom = (n_f / MIN_SPAN_BP).max(1.0);
+    let max_zoom = max_zoom(n);
 
     view.zoom = view.zoom.clamp(1.0, max_zoom);
 
@@ -1302,21 +1307,24 @@ fn show_circular(
         }
     }
 
-    painter.text(
-        center - vec2(0.0, 10.0),
-        Align2::CENTER_CENTER,
-        &seq.name,
-        FontId::proportional(20.0),
-        text_color,
-    );
+    // El título solo si cabe dentro de las bandas; la cabecera ya da el nombre.
+    let free_radius = radius - 12.0 - derived.n_lanes as f32 * (BAND_W + BAND_GAP);
+    let name = painter.layout_no_wrap(seq.name.clone(), FontId::proportional(20.0), text_color);
+    if name.size().x / 2.0 <= free_radius {
+        painter.galley(
+            center - vec2(name.size().x / 2.0, 10.0 + name.size().y / 2.0),
+            name,
+            text_color,
+        );
 
-    painter.text(
-        center + vec2(0.0, 14.0),
-        Align2::CENTER_CENTER,
-        format!("{} {}", n, seq.kind.unit(),),
-        FontId::proportional(13.0),
-        weak,
-    );
+        painter.text(
+            center + vec2(0.0, 14.0),
+            Align2::CENTER_CENTER,
+            format!("{} {}", n, seq.kind.unit(),),
+            FontId::proportional(13.0),
+            weak,
+        );
+    }
 
     let enzymes = &*ENZYMES;
 

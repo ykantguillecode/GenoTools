@@ -1,21 +1,26 @@
-//! Pestañas del documento y su selector flotante.
+//! Pestañas de vista del documento (barra inferior).
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, vec2};
+use eframe::egui::{self, Align2, FontId, Sense, Stroke, StrokeKind, vec2};
+
+use crate::ui::layout::VIEW_TABS_H;
+use crate::ui::theme::{palette, spacing};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DocTab {
     Map,
     Sequence,
+    Features,
     Enzymes,
     Digest,
     Primers,
 }
 
 impl DocTab {
-    /// Tabs shown in the floating selector (excludes Digest per design)
-    const SELECTOR: [DocTab; 4] = [
+    /// Tabs shown in the bottom view tabs (excludes Digest per design)
+    const SELECTOR: [DocTab; 5] = [
         DocTab::Map,
         DocTab::Sequence,
+        DocTab::Features,
         DocTab::Enzymes,
         DocTab::Primers,
     ];
@@ -24,6 +29,7 @@ impl DocTab {
         match self {
             DocTab::Map => tr!("Map", "Mapa"),
             DocTab::Sequence => tr!("Sequence", "Secuencia"),
+            DocTab::Features => tr!("Features", "Features"),
             DocTab::Enzymes => tr!("Enzymes", "Enzimas"),
             DocTab::Digest => tr!("Digest", "Digesto"),
             DocTab::Primers => tr!("Primers", "Primers"),
@@ -31,102 +37,65 @@ impl DocTab {
     }
 }
 
-/// Píldora flotante con las pestañas, arriba a la izquierda del visor.
-pub fn selector(ui: &mut egui::Ui, origin: Pos2, current: &mut DocTab) {
+/// Barra inferior con las vistas del documento.
+pub fn view_tabs(ui: &mut egui::Ui, current: &mut DocTab) {
+    let p = palette(ui);
+    egui::Panel::bottom("doc_view_tabs")
+        .exact_size(VIEW_TABS_H)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(p.bg))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.horizontal(|ui| {
+                ui.add_space(spacing::SP_SM);
+                for tab in DocTab::SELECTOR {
+                    view_tab(ui, tab, current);
+                }
+            });
+        });
+}
+
+fn view_tab(ui: &mut egui::Ui, tab: DocTab, current: &mut DocTab) {
+    let p = palette(ui);
     let font = FontId::proportional(13.0);
-    let (h, pad) = (30.0, 12.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(tab.label().to_owned(), font.clone(), p.fg);
+    let size = vec2(galley.size().x + 2.0 * spacing::SP_MD, VIEW_TABS_H);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    // Digest se abre desde Enzymes y no tiene pestaña propia.
+    let active = *current == tab || (tab == DocTab::Enzymes && *current == DocTab::Digest);
 
-    let v = ui.visuals();
-    let bg = v.window_fill;
-    let border = v.widgets.noninteractive.bg_stroke.color;
-    let strong = v.strong_text_color();
-    let weak = v.weak_text_color();
-    let text = v.text_color();
-    let accent = v.selection.stroke.color;
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, tab.label()));
 
-    let widths: Vec<f32> = DocTab::SELECTOR
-        .iter()
-        .map(|t| {
-            ui.painter()
-                .layout_no_wrap(t.label().to_owned(), font.clone(), text)
-                .size()
-                .x
-                + 2.0 * pad
-        })
-        .collect();
-    let total: f32 = widths.iter().sum();
+    // Un widget con foco recibe también Enter y Espacio como clic.
+    if response.clicked() {
+        *current = tab;
+    }
 
-    let rect = Rect::from_min_size(origin + vec2(12.0, 10.0), vec2(total, h));
-    let radius = egui::CornerRadius::same(9);
-    let painter = ui.painter();
-    painter.rect_filled(
-        rect.translate(vec2(0.0, 2.0)).expand(1.0),
-        radius,
-        Color32::from_black_alpha(50),
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, p.surface_hover);
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        tab.label(),
+        font,
+        if active { p.fg } else { p.fg_muted },
     );
-    painter.rect_filled(rect, radius, bg);
-    painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
-
-    let mut x = rect.left();
-    for (t, w) in DocTab::SELECTOR.into_iter().zip(widths) {
-        let item = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(w, h));
-        let resp = ui.interact(
-            item,
-            ui.make_persistent_id(("doc_tab", t as u8)),
-            Sense::click(),
+    if active {
+        ui.painter().hline(
+            rect.x_range().shrink(spacing::SP_SM),
+            rect.bottom() - 1.0,
+            Stroke::new(2.0, p.accent),
         );
-
-        // Accessibility: mark as tab item
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, *current == t, t.label()));
-
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let active = *current == t;
-        if resp.clicked() {
-            *current = t;
-        }
-
-        // Keyboard activation: Enter/Space
-        if resp.has_focus()
-            && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-                || ui.input(|i| i.key_pressed(egui::Key::Space)))
-        {
-            *current = t;
-        }
-
-        let color = if active {
-            strong
-        } else if resp.hovered() {
-            text
-        } else {
-            weak
-        };
-        let painter = ui.painter();
-        painter.text(
-            item.center(),
-            Align2::CENTER_CENTER,
-            t.label(),
-            font.clone(),
-            color,
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            4.0,
+            Stroke::new(1.0, p.accent),
+            StrokeKind::Inside,
         );
-        if resp.has_focus() {
-            painter.rect_stroke(
-                item.shrink(1.0),
-                egui::CornerRadius::same(6),
-                Stroke::new(2.0, accent),
-                StrokeKind::Inside,
-            );
-        }
-        if active {
-            painter.line_segment(
-                [
-                    Pos2::new(item.left() + pad * 0.6, rect.bottom() - 3.0),
-                    Pos2::new(item.right() - pad * 0.6, rect.bottom() - 3.0),
-                ],
-                Stroke::new(2.0, accent),
-            );
-        }
-        x += w;
     }
 }
