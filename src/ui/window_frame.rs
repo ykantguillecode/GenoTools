@@ -39,18 +39,15 @@ pub fn is_front_window(ui: &egui::Ui) -> bool {
         .unwrap_or(false)
 }
 
-/// A floating window drawn last frame owns the keyboard or is under the
-/// pointer, so Escape is not for the view behind.
+/// A floating window drawn last frame owns the keyboard, so Escape is not for
+/// the view behind.
 pub fn window_takes_keys(ctx: &egui::Context) -> bool {
     let owner: Option<egui::LayerId> = ctx
         .data(|data| data.get_temp(egui::Id::unique("keyboard_owner")))
         .flatten();
-    let hovered = ctx
-        .pointer_latest_pos()
-        .and_then(|position| ctx.layer_id_at(position));
     let frame = ctx.cumulative_frame_nr();
 
-    [owner, hovered].into_iter().flatten().any(|layer| {
+    owner.is_some_and(|layer| {
         ctx.data(|data| {
             data.get_temp::<(u64, u64, Option<egui::Id>)>(layer.id.with("keyboard_seen"))
         })
@@ -58,8 +55,8 @@ pub fn window_takes_keys(ctx: &egui::Context) -> bool {
     })
 }
 
-/// The keyboard belongs to the window last opened, clicked or focused; the
-/// pointer over a window also counts. Returns whether Escape is free: Escape
+/// The keyboard belongs to the window last opened, clicked or focused; hovering
+/// is not enough. Returns whether Escape is free: Escape
 /// that leaves a field must not close the window too.
 fn track_keyboard(ui: &egui::Ui) -> bool {
     let ctx = ui.ctx();
@@ -96,13 +93,9 @@ fn track_keyboard(ui: &egui::Ui) -> bool {
         }
     }
 
-    let hovered = ctx
-        .pointer_latest_pos()
-        .and_then(|position| ctx.layer_id_at(position))
-        == Some(layer);
     let front = !appearing
         && ctx.memory(|memory| memory.top_modal_layer().is_none())
-        && (owner == Some(layer) || hovered);
+        && owner == Some(layer);
 
     ctx.data_mut(|data| {
         data.insert_temp(owner_id, owner);
@@ -361,6 +354,19 @@ mod tests {
         }
         assert!(harness.state().0);
         assert_eq!(harness.state().1, 1);
+
+        // The pointer resting over the window does not take it back.
+        let over = harness.get_by_label("Field").rect().center();
+        harness.hover_at(over);
+        harness.run();
+        for key in [egui::Key::Enter, egui::Key::Escape] {
+            harness.key_press(key);
+            harness.run();
+        }
+        assert!(harness.state().0);
+        assert_eq!(harness.state().1, 1);
+        harness.remove_cursor();
+        harness.run();
 
         // Focusing a field brings it back; Escape first only leaves the field.
         harness

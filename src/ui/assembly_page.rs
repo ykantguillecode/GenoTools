@@ -23,6 +23,7 @@ use crate::model::provenance::{
     OverlapExternalPrimerRef, OverlapExternalPrimers, OverlapProvenance,
 };
 use crate::model::{DocumentData, Sequence};
+use crate::ui::icons;
 
 fn default_name() -> &'static str {
     tr!("Overlap assembly", "Ensamblaje por solapamiento")
@@ -185,6 +186,16 @@ impl AssemblyState {
     fn move_down(&mut self, index: usize) {
         if index + 1 < self.parts.len() {
             self.parts.swap(index, index + 1);
+            self.invalidate_internal_primers();
+        }
+    }
+
+    /// Drop of a dragged part before position `to`.
+    fn move_to(&mut self, from: usize, to: usize) {
+        let len = self.parts.len();
+        // `from` and `from + 1` leave the part where it is.
+        if from < len && to <= len && to != from && to != from + 1 {
+            egui_dnd::utils::shift_vec(from, to, &mut self.parts);
             self.invalidate_internal_primers();
         }
     }
@@ -508,13 +519,16 @@ pub(crate) fn show(
 
     let mut assembly_action = None;
 
-    let max_height = overlay::body_max_height(ctx);
+    // The footer wraps its messages, so reserve the height it had last frame.
+    let footer_id = modal_id().with("footer_height");
+    let footer_height: f32 = ctx.data(|data| data.get_temp(footer_id)).unwrap_or(100.0);
+    let max_height = (overlay::body_max_height(ctx) - footer_height).max(80.0);
     let width = overlay::dialog_width(ctx, 680.0);
 
     let enter = window_frame::enter_is_free(ctx);
 
     let response = WindowFrame::show_modal(ctx, modal_id(), default_name(), width, |ui| {
-        egui::ScrollArea::both()
+        let (result, external_pair) = egui::ScrollArea::both()
             .id_salt("assembly_modal_scroll")
             .max_height(max_height)
             .auto_shrink([false, true])
@@ -587,60 +601,78 @@ pub(crate) fn show(
                         ui.label(RichText::new(add_fragments_label())
                             .size(13.0).color(palette(ui).fg_muted));
                     } else {
-                        for (index, part) in state.parts.iter().enumerate() {
-                            let Some(candidate) = candidates
-                                .iter()
-                                .find(|candidate| candidate.tab == part.tab)
-                            else {
-                                continue;
-                            };
+                        let count = state.parts.len();
+                        let drag = egui_dnd::dnd(ui, modal_id().with("parts")).show(
+                            state.parts.iter().map(|part| part.tab),
+                            |ui, _, handle, item| {
+                                let index = item.index;
+                                let Some((part, candidate)) = state.parts.get(index).and_then(|part| {
+                                    let candidate = candidates.iter().find(|candidate| candidate.tab == part.tab)?;
+                                    Some((part, candidate))
+                                }) else {
+                                    return;
+                                };
 
-                            ui.horizontal(|ui| {
-                                ui.add_space(spacing::SP_SM);
-                                ui.label(RichText::new(format!("{}.", index + 1)).size(13.0).color(palette(ui).fg_muted));
-
-                                ui.label(RichText::new(trf!(
-                                    "{} ({} bp)", "{} ({} pb)",
-                                    candidate.sequence.name,
-                                    candidate.sequence.len(),
-                                )).size(13.0).color(palette(ui).fg));
-
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-
-                                    let remove = theme::text_button(ui, "×").on_hover_text(tr!("Remove", "Quitar"));
-                                    remove.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::Button,
-                                            true,
-                                            tr!("Remove fragment", "Quitar fragmento"),
+                                ui.horizontal(|ui| {
+                                    handle.ui(ui, |ui| {
+                                        let label = tr!("Drag to reorder", "Arrastrar para reordenar");
+                                        ui.add(
+                                            egui::Image::new(icons::grip())
+                                                .fit_to_exact_size(egui::Vec2::splat(spacing::SP_LG))
+                                                .tint(palette(ui).fg_muted)
+                                                .alt_text(label),
                                         )
+                                        .on_hover_text(label);
                                     });
-                                    if remove.clicked() {
-                                        part_action = Some(PartAction::Remove(index));
-                                    }
+                                    ui.label(RichText::new(format!("{}.", index + 1)).size(13.0).color(palette(ui).fg_muted));
 
-                                    if ui
-                                        .add_enabled(index + 1 < state.parts.len(), egui::Button::new("↓"))
-                                        .on_hover_text(tr!("Move down", "Bajar"))
-                                        .clicked()
-                                    {
-                                        part_action = Some(PartAction::Down(index));
-                                    }
+                                    ui.label(RichText::new(trf!(
+                                        "{} ({} bp)", "{} ({} pb)",
+                                        candidate.sequence.name,
+                                        candidate.sequence.len(),
+                                    )).size(13.0).color(palette(ui).fg));
 
-                                    if ui
-                                        .add_enabled(index > 0, egui::Button::new("↑"))
-                                        .on_hover_text(tr!("Move up", "Subir"))
-                                        .clicked()
-                                    {
-                                        part_action = Some(PartAction::Up(index));
-                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = spacing::SP_XS;
 
-                                    if theme::text_button(ui, part.orientation.label()).on_hover_text(tr!("Change orientation", "Cambiar orientación")).clicked() {
-                                        part_action = Some(PartAction::Toggle(index));
-                                    }
+                                        let remove = theme::text_button(ui, "×").on_hover_text(tr!("Remove", "Quitar"));
+                                        remove.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::Role::Button,
+                                                true,
+                                                tr!("Remove fragment", "Quitar fragmento"),
+                                            )
+                                        });
+                                        if remove.clicked() {
+                                            part_action = Some(PartAction::Remove(index));
+                                        }
+
+                                        if ui
+                                            .add_enabled(index + 1 < count, egui::Button::new("↓"))
+                                            .on_hover_text(tr!("Move down", "Bajar"))
+                                            .clicked()
+                                        {
+                                            part_action = Some(PartAction::Down(index));
+                                        }
+
+                                        if ui
+                                            .add_enabled(index > 0, egui::Button::new("↑"))
+                                            .on_hover_text(tr!("Move up", "Subir"))
+                                            .clicked()
+                                        {
+                                            part_action = Some(PartAction::Up(index));
+                                        }
+
+                                        if theme::text_button(ui, part.orientation.label()).on_hover_text(tr!("Change orientation", "Cambiar orientación")).clicked() {
+                                            part_action = Some(PartAction::Toggle(index));
+                                        }
+                                    });
                                 });
-                            });
+                            },
+                        );
+
+                        if let Some(update) = drag.final_update() {
+                            state.move_to(update.from, update.to);
                         }
                     }
 
@@ -672,7 +704,7 @@ pub(crate) fn show(
                             let mut overlap_changed = false;
 
                             form_grid(ui, |ui| {
-                                ui.label(RichText::new(tr!("Minimum overlap:", "Solapamiento mínimo:")).size(13.0).color(palette(ui).fg_muted));
+                                ui.label(RichText::new(tr!("Minimum overlap (bp):", "Solapamiento mínimo (pb):")).size(13.0).color(palette(ui).fg_muted));
                                 overlap_changed |= ui
                                     .add(
                                         egui::DragValue::new(&mut state.options.min_overlap)
@@ -682,7 +714,7 @@ pub(crate) fn show(
                                     .changed();
                                 ui.end_row();
 
-                                ui.label(RichText::new(tr!("maximum:", "máximo:")).size(13.0).color(palette(ui).fg_muted));
+                                ui.label(RichText::new(tr!("Maximum overlap (bp):", "Solapamiento máximo (pb):")).size(13.0).color(palette(ui).fg_muted));
                                 overlap_changed |= ui
                                     .add(
                                         egui::DragValue::new(&mut state.options.max_overlap)
@@ -692,8 +724,6 @@ pub(crate) fn show(
                                     .changed();
                                 ui.end_row();
                             });
-
-                            ui.label(RichText::new(tr!("bp", "pb")).size(13.0).color(palette(ui).fg_subtle));
 
                             if state.options.max_overlap < state.options.min_overlap {
                                 state.options.max_overlap = state.options.min_overlap;
@@ -1004,126 +1034,141 @@ pub(crate) fn show(
                         }
                     }
 
-                divider(ui, None);
+                (result, external_pair)
+            })
+            .inner; // end scroll area
 
-                // Product name + actions
-                ui.add_space(spacing::SP_SM);
-                form_grid(ui, |ui| {
-                    ui.label(RichText::new(tr!("Product name:", "Nombre del producto:")).size(13.0).color(palette(ui).fg_muted));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.name)
-                            .desired_width(260.0)
-                            .hint_text(default_name())
-                            .margin(egui::Vec2::new(spacing::SP_SM, spacing::SP_XS)),
-                    );
-                    ui.end_row();
-                });
+        let footer_top = ui.cursor().top();
 
-                ui.add_space(spacing::SP_MD);
+        divider(ui, None);
 
-                let blocker = create_blocker(&state.parts, &result, &external_pair);
+        // Product name + actions
+        form_grid(ui, |ui| {
+            ui.label(
+                RichText::new(tr!("Product name:", "Nombre del producto:"))
+                    .size(13.0)
+                    .color(palette(ui).fg_muted),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut state.name)
+                    .desired_width(260.0)
+                    .hint_text(default_name())
+                    .margin(egui::Vec2::new(spacing::SP_SM, spacing::SP_XS)),
+            );
+            ui.end_row();
+        });
 
-                if let Some(error) = &state.create_error {
-                    ui.colored_label(palette(ui).danger, error);
+        ui.add_space(spacing::SP_SM);
+
+        let blocker = create_blocker(&state.parts, &result, &external_pair);
+
+        if let Some(error) = &state.create_error {
+            ui.colored_label(palette(ui).danger, error);
+        }
+
+        if let Some(reason) = &blocker {
+            ui.label(RichText::new(reason).color(palette(ui).fg_muted));
+        }
+
+        // The row keeps the bar from taking all the height left.
+        let (create_clicked, secondary_clicked) = ui
+            .horizontal(|ui| {
+                action_bar(
+                    ui,
+                    create_label(),
+                    blocker.as_deref(),
+                    &[tr!("Cancel", "Cancelar")],
+                )
+            })
+            .inner;
+        let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
+
+        let create_clicked = create_clicked || (enter && blocker.is_none());
+
+        if create_clicked {
+            state.create_error = None;
+        }
+
+        if create_clicked
+            && blocker.is_none()
+            && let (Ok(assembly), Ok(external)) = (&result, &external_pair)
+        {
+            let fragments = state.fragments(candidates);
+            let sources = state.sources(candidates);
+
+            let (external_provenance, external_primers) = match external {
+                Some(pair) => {
+                    let external = OverlapExternalPrimers {
+                        forward: OverlapExternalPrimerRef::new(
+                            pair.forward.primer,
+                            pair.forward.document.to_owned(),
+                            pair.forward.source.cloned(),
+                            pair.sites.forward.start,
+                            pair.sites.forward.direction,
+                        ),
+
+                        reverse: OverlapExternalPrimerRef::new(
+                            pair.reverse.primer,
+                            pair.reverse.document.to_owned(),
+                            pair.reverse.source.cloned(),
+                            pair.sites.reverse.start,
+                            pair.sites.reverse.direction,
+                        ),
+                    };
+
+                    (
+                        Some(external),
+                        vec![pair.forward.primer.clone(), pair.reverse.primer.clone()],
+                    )
                 }
 
-                if let Some(reason) = &blocker {
-                    ui.label(RichText::new(reason).color(palette(ui).fg_muted));
+                None => (None, Vec::new()),
+            };
+
+            let provenance_options = match state.mode {
+                AssemblyMode::Automatic => state.options.clone(),
+
+                AssemblyMode::Designed => AssemblyOptions {
+                    min_overlap: state.designed_overlap,
+                    max_overlap: state.designed_overlap,
+                },
+            };
+
+            match OverlapProvenance::from_assembly(
+                &fragments,
+                &sources,
+                assembly,
+                &provenance_options,
+            ) {
+                Ok(mut provenance) => {
+                    provenance.external_primers = external_provenance;
+
+                    let name = if state.name.trim().is_empty() {
+                        default_name().to_owned()
+                    } else {
+                        state.name.trim().to_owned()
+                    };
+
+                    assembly_action = Some(AssemblyAction::Create(Box::new(AssemblyOutput {
+                        name: name.clone(),
+
+                        data: product_document(assembly, provenance, external_primers, name),
+                    })));
                 }
 
-                let (create_clicked, secondary_clicked) =
-                    action_bar(ui, create_label(), blocker.as_deref(), &[tr!("Cancel", "Cancelar")]);
-                let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
+                Err(error) => state.create_error = Some(error),
+            }
+        }
 
-                let create_clicked = create_clicked || (enter && blocker.is_none());
+        if cancel_clicked {
+            state.open = false;
+        }
 
-                if create_clicked {
-                    state.create_error = None;
-                }
-
-                if create_clicked && blocker.is_none()
-                    && let (Ok(assembly), Ok(external)) = (&result, &external_pair) {
-                        let fragments = state.fragments(candidates);
-                        let sources = state.sources(candidates);
-
-                        let (external_provenance, external_primers) = match external {
-                            Some(pair) => {
-                                let external = OverlapExternalPrimers {
-                                    forward: OverlapExternalPrimerRef::new(
-                                        pair.forward.primer,
-                                        pair.forward.document.to_owned(),
-                                        pair.forward.source.cloned(),
-                                        pair.sites.forward.start,
-                                        pair.sites.forward.direction,
-                                    ),
-
-                                    reverse: OverlapExternalPrimerRef::new(
-                                        pair.reverse.primer,
-                                        pair.reverse.document.to_owned(),
-                                        pair.reverse.source.cloned(),
-                                        pair.sites.reverse.start,
-                                        pair.sites.reverse.direction,
-                                    ),
-                                };
-
-                                (
-                                    Some(external),
-                                    vec![
-                                        pair.forward.primer.clone(),
-                                        pair.reverse.primer.clone(),
-                                    ],
-                                )
-                            }
-
-                            None => (None, Vec::new()),
-                        };
-
-                        let provenance_options = match state.mode {
-                            AssemblyMode::Automatic => state.options.clone(),
-
-                            AssemblyMode::Designed => AssemblyOptions {
-                                min_overlap: state.designed_overlap,
-                                max_overlap: state.designed_overlap,
-                            },
-                        };
-
-                        match OverlapProvenance::from_assembly(
-                            &fragments,
-                            &sources,
-                            assembly,
-                            &provenance_options,
-                        ) {
-                            Ok(mut provenance) => {
-                                provenance.external_primers = external_provenance;
-
-                                let name = if state.name.trim().is_empty() {
-                                    default_name().to_owned()
-                                } else {
-                                    state.name.trim().to_owned()
-                                };
-
-                                assembly_action = Some(AssemblyAction::Create(Box::new(
-                                    AssemblyOutput {
-                                        name: name.clone(),
-
-                                        data: product_document(
-                                            assembly,
-                                            provenance,
-                                            external_primers,
-                                            name,
-                                        ),
-                                    },
-                                )));
-                            }
-
-                            Err(error) => state.create_error = Some(error),
-                        }
-                    }
-
-                if cancel_clicked {
-                    state.open = false;
-                }
-            }); // end scroll area
+        let height = ui.cursor().top() - footer_top;
+        if height != footer_height {
+            ui.data_mut(|data| data.insert_temp(footer_id, height));
+            ui.ctx().request_repaint();
+        }
     }); // end modal
 
     if matches!(assembly_action, Some(AssemblyAction::Create(_))) || response.close_requested {
@@ -1636,7 +1681,10 @@ mod tests {
     ) -> egui_kittest::Harness<'a, AssemblyState> {
         egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 600.0))
-            .with_context_setup(crate::ui::fonts::setup)
+            .with_context_setup(|ctx| {
+                crate::ui::fonts::setup(ctx);
+                egui_extras::install_image_loaders(ctx);
+            })
             .with_accessibility_check(false)
             .build_ui_state(
                 move |ui, state| {
@@ -1723,6 +1771,81 @@ mod tests {
             harness.run();
 
             assert_eq!(harness.state().create_error, None, "{control}");
+        }
+    }
+
+    #[test]
+    fn dragging_a_fragment_reorders_it_with_its_orientation() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+
+        let mut state = AssemblyState::default();
+        state.open();
+        state.add(0);
+        state.add(1);
+        state.toggle_orientation(0);
+
+        let mut harness = harness(&candidates, state);
+        harness.run();
+        harness.state_mut().create_error = Some("fallo de prueba".to_owned());
+        harness.run();
+
+        let handles: Vec<_> = harness
+            .get_all_by_label("Drag to reorder")
+            .map(|node| node.rect().center())
+            .collect();
+        let from = handles[0];
+        let to = handles[1] + egui::vec2(0.0, 12.0);
+
+        harness.hover_at(from);
+        harness.step();
+        harness.drag_at(from);
+        harness.step();
+        // The drag starts only while the pointer is still on the handle.
+        harness.hover_at(from + egui::vec2(0.0, 3.0));
+        harness.step();
+        for _ in 0..3 {
+            harness.hover_at(to);
+            harness.step();
+        }
+        harness.drop_at(to);
+        harness.run_steps(30);
+
+        let order: Vec<_> = harness
+            .state()
+            .parts
+            .iter()
+            .map(|part| (part.tab, part.orientation))
+            .collect();
+        assert_eq!(
+            order,
+            [(1, Orientation::Forward), (0, Orientation::Reverse)]
+        );
+        assert_eq!(harness.state().create_error, None);
+    }
+
+    #[test]
+    fn create_and_cancel_stay_on_screen() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+
+        for size in [egui::vec2(900.0, 600.0), egui::vec2(600.0, 400.0)] {
+            let mut state = AssemblyState::default();
+            state.open();
+            state.add(0);
+            state.add(1);
+
+            let mut harness = harness(&candidates, state);
+            harness.set_size(size);
+            harness.run();
+
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for label in [create_label(), "Cancel"] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(screen.contains_rect(rect), "{label} at {size}: {rect}");
+            }
         }
     }
 

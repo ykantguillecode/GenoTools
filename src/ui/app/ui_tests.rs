@@ -1824,6 +1824,50 @@ fn settings_primers_snapshot_dark() {
 }
 
 #[test]
+fn settings_window_fits_at_600x400() {
+    use crate::ui::settings_window::Section;
+
+    for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Es] {
+        for section in Section::ALL {
+            crate::i18n::set_lang(lang);
+            let mut app = GenoTools::for_tests();
+            let mut settings = crate::ui::settings::current();
+            settings.language = lang;
+            let mut draft = crate::ui::settings_window::SettingsDraft::new(settings.clone());
+            crate::ui::settings::set_current(settings);
+            draft.section = section;
+            app.settings_window = Some(draft);
+            let size = egui::vec2(600.0, 400.0);
+            let mut harness = snapshot_harness_with(app, egui::Theme::Light, size, 1.0);
+            harness.run();
+
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut labels = vec![
+                tr!("OK", "Aceptar"),
+                tr!("Cancel", "Cancelar"),
+                tr!("Restore defaults", "Restaurar predeterminados"),
+            ];
+            labels.extend(Section::ALL.map(Section::label));
+            // The title is painted; its close button shows the header fits.
+            labels.push(crate::ui::titlebar::close_label());
+            for label in labels {
+                for node in harness.get_all_by_label(label) {
+                    let rect = node.rect();
+                    assert!(
+                        screen.contains_rect(rect),
+                        "{lang:?} {} {label}: {rect}",
+                        section.label()
+                    );
+                }
+            }
+            if lang == crate::i18n::Lang::Es && section == Section::Primers {
+                harness.snapshot("settings_primers_es_light_600x400");
+            }
+        }
+    }
+}
+
+#[test]
 fn toolbar_buttons_follow_command_state_and_open_settings() {
     let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
     harness.run();

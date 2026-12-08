@@ -181,6 +181,7 @@ fn section_body(ui: &mut Ui, section: Section, settings: &mut Settings) {
     ui.label(RichText::new(section.help()).color(p.fg_muted));
     ui.add_space(spacing::SP_MD);
 
+    // Narrow window: the range fields stack instead of widening the dialog.
     layout::form_grid(ui, |ui| match section {
         Section::General => general(ui, settings),
         Section::Files => files(ui, settings),
@@ -307,7 +308,7 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
     let max = tr!("max", "máx.");
 
     ui.label(tr!("Primer length (nt)", "Longitud (nt)"));
-    ui.horizontal(|ui| {
+    range_row(ui, |ui| {
         drag(ui, min, &mut primer.min_len, 10..=60, 0.2);
         drag(ui, optimal, &mut primer.preferred_len, 10..=60, 0.2);
         drag(ui, max, &mut primer.max_len, 10..=60, 0.2);
@@ -316,7 +317,7 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
     range_error(ui, length);
 
     ui.label(tr!("Primer Tm (°C)", "Tm del primer (°C)"));
-    ui.horizontal(|ui| {
+    range_row(ui, |ui| {
         drag(ui, min, &mut primer.min_tm, 40.0..=80.0, 0.5);
         drag(ui, optimal, &mut primer.preferred_tm, 40.0..=80.0, 0.5);
         drag(ui, max, &mut primer.max_tm, 40.0..=80.0, 0.5);
@@ -334,7 +335,7 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
     ui.end_row();
 
     ui.label(tr!("GC content (%)", "Contenido GC (%)"));
-    ui.horizontal(|ui| {
+    range_row(ui, |ui| {
         drag(ui, min, &mut primer.min_gc, 0.0..=100.0, 0.5);
         drag(ui, max, &mut primer.max_gc, 0.0..=100.0, 0.5);
     });
@@ -342,7 +343,7 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
     range_error(ui, gc);
 
     ui.label(tr!("Product size (bp)", "Tamaño del producto (pb)"));
-    ui.horizontal(|ui| {
+    range_row(ui, |ui| {
         drag(ui, min, &mut primer.min_product, 20..=20_000, 5.0);
         drag(ui, max, &mut primer.max_product, 20..=20_000, 5.0);
     });
@@ -367,6 +368,20 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
         )
         .labelled_by(label.id);
         ui.end_row();
+    }
+}
+
+/// From the viewport: the available width follows the content and would oscillate.
+fn is_narrow(ui: &Ui) -> bool {
+    ui.ctx().content_rect().width() < 720.0
+}
+
+/// In a narrow window the range fields stack instead of widening the dialog.
+fn range_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    if is_narrow(ui) {
+        ui.vertical(add_contents);
+    } else {
+        ui.horizontal(add_contents);
     }
 }
 
@@ -408,9 +423,17 @@ fn drag<T: Numeric>(
     range: RangeInclusive<T>,
     speed: f64,
 ) {
-    let label = ui.label(caption);
-    ui.add(egui::DragValue::new(value).range(range).speed(speed))
-        .labelled_by(label.id);
+    // One row per caption and value, also when `range_row` stacks them.
+    let pair = |ui: &mut Ui| {
+        let label = ui.label(caption);
+        ui.add(egui::DragValue::new(value).range(range).speed(speed))
+            .labelled_by(label.id);
+    };
+    if is_narrow(ui) {
+        ui.horizontal(pair);
+    } else {
+        pair(ui);
+    }
 }
 
 fn combo<T: Copy + PartialEq>(
@@ -421,10 +444,19 @@ fn combo<T: Copy + PartialEq>(
     options: impl IntoIterator<Item = T>,
     text: impl Fn(T) -> String,
 ) {
-    let label = ui.label(label);
+    // Long labels wrap when the window is narrow.
+    let label = if is_narrow(ui) {
+        ui.vertical(|ui| {
+            ui.set_max_width(180.0);
+            ui.add(egui::Label::new(label).wrap())
+        })
+        .inner
+    } else {
+        ui.label(label)
+    };
     egui::ComboBox::from_id_salt(id)
         .selected_text(text(*value))
-        .width(180.0_f32.min(ui.available_width()))
+        .width(if is_narrow(ui) { 140.0 } else { 180.0 })
         .truncate()
         .show_ui(ui, |ui| {
             for option in options {

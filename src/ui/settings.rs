@@ -5,6 +5,7 @@ use std::path::Path;
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::analysis::genetic_code::CODES;
 use crate::analysis::primer_design::DesignOptions;
@@ -152,10 +153,54 @@ pub fn load() -> (Settings, Option<String>) {
     config_path(&file_name()).map_or_else(Default::default, |path| load_from(&path))
 }
 
+/// Copies each field of `file` over `merged` and keeps it only if the result
+/// still reads as `Settings`; `rejected` gets the names of the others.
+fn merge_valid(merged: &mut Value, at: &str, file: Map<String, Value>, rejected: &mut Vec<String>) {
+    for (key, value) in file {
+        let pointer = format!("{at}/{key}");
+        // Claves desconocidas (otra versión): se ignoran sin aviso.
+        let Some(slot) = merged.pointer_mut(&pointer) else {
+            continue;
+        };
+        match value {
+            Value::Object(fields) if slot.is_object() => {
+                merge_valid(merged, &pointer, fields, rejected);
+            }
+            value => {
+                let previous = std::mem::replace(slot, value);
+                if Settings::deserialize(&*merged).is_err() {
+                    if let Some(slot) = merged.pointer_mut(&pointer) {
+                        *slot = previous;
+                    }
+                    rejected.push(pointer[1..].replace('/', "."));
+                }
+            }
+        }
+    }
+}
+
+fn parse(text: &str) -> Result<(Settings, Vec<String>), serde_json::Error> {
+    let file: Map<String, Value> = serde_json::from_str(text)?;
+    let mut merged = serde_json::to_value(Settings::default())?;
+    let mut rejected = Vec::new();
+    merge_valid(&mut merged, "", file, &mut rejected);
+    Ok((Settings::deserialize(&merged)?, rejected))
+}
+
 fn load_from(path: &Path) -> (Settings, Option<String>) {
     let error = match std::fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str::<Settings>(&text) {
-            Ok(settings) => return (settings.sanitized(), None),
+        Ok(text) => match parse(&text) {
+            Ok((settings, rejected)) => {
+                let warning = (!rejected.is_empty()).then(|| {
+                    trf!(
+                        "Some settings could not be read and use their defaults. Saving settings will replace the file.\n{}: {}",
+                        "No se pudieron leer algunos ajustes y usan su valor predeterminado. Al guardar los ajustes se sustituirá el archivo.\n{}: {}",
+                        path.display(),
+                        rejected.join(", ")
+                    )
+                });
+                return (settings.sanitized(), warning);
+            }
             Err(error) => error.to_string(),
         },
         Err(error) if error.kind() == ErrorKind::NotFound => return Default::default(),
@@ -287,6 +332,28 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(load_from(&path), (expected, None));
+    }
+
+    #[test]
+    fn a_wrong_typed_field_falls_back_alone() {
+        let path = test_path("typed");
+        std::fs::write(
+            &path,
+            r#"{"theme":"blue","language":"es",
+                "primer_design":{"min_len":"long","min_tm":50.0}}"#,
+        )
+        .unwrap();
+
+        let (settings, warning) = load_from(&path);
+
+        let mut expected = Settings {
+            language: Lang::Es,
+            ..Settings::default()
+        };
+        expected.primer_design.min_tm = 50.0;
+        assert_eq!(settings, expected);
+        let warning = warning.unwrap();
+        assert!(warning.contains("theme") && warning.contains("primer_design.min_len"));
     }
 
     #[test]
