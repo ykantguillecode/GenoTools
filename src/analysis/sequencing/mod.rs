@@ -8,6 +8,7 @@ pub mod export;
 pub mod histogram;
 mod kit;
 pub mod quality;
+pub mod reference;
 pub mod report;
 
 pub use accumulator::analyze_paired_paths;

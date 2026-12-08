@@ -481,6 +481,16 @@ fn failed_session_save_keeps_documents_dirty_and_leaves_no_partial_file() {
 }
 
 #[test]
+fn genbank_export_warning_no_longer_mentions_tails() {
+    let tab = Tab::sequence(test_document("Working"));
+    let warning = |name: &str| GenoTools::export_warning(Some(&tab), Path::new(name)).unwrap();
+
+    assert!(!warning("a.gb").contains("5′ tails"));
+    assert!(warning("a.gb").contains("primer colors, and primers without an exact site"));
+    assert!(warning("a.fa").contains("5′ tails"));
+}
+
+#[test]
 fn export_writes_sequence_without_clearing_dirty_state() {
     let directory = temp_dir("export-not-save");
     let path = directory.join("working.fa");
@@ -1191,7 +1201,7 @@ fn pending_document_messages_reach_the_app() {
 #[test]
 fn gel_save_result_is_consumed_into_the_notice() {
     let mut harness = frame_harness(GenoTools::for_tests());
-    let id = crate::ui::digest_ui::gel_save_id();
+    let id = crate::ui::digest_ui::png_save_id();
     let message: Option<Result<String, String>> = Some(Ok("Gel saved to /tmp/g.png".to_owned()));
 
     harness.ctx.data_mut(|data| data.insert_temp(id, message));

@@ -716,6 +716,35 @@ fn consensus_and_conservation(profile: &Profile) -> (String, Vec<f32>) {
     (consensus, conservation)
 }
 
+/// Identidad (%) por pares entre las filas del alineamiento, con eliminación por pares:
+/// solo cuentan las columnas sin hueco en ninguna de las dos. `None` si no comparten ninguna.
+pub fn identity_matrix(rows: &[MsaRow]) -> Vec<Vec<Option<f32>>> {
+    let rows: Vec<&[u8]> = rows.iter().map(|row| row.sequence.as_bytes()).collect();
+    let identity = |a: &[u8], b: &[u8]| {
+        let (mut compared, mut same) = (0u32, 0u32);
+        for (&x, &y) in a.iter().zip(b) {
+            if x != b'-' && y != b'-' {
+                compared += 1;
+                same += u32::from(x.eq_ignore_ascii_case(&y));
+            }
+        }
+        (compared > 0).then(|| 100.0 * same as f32 / compared as f32)
+    };
+    (0..rows.len())
+        .map(|i| {
+            (0..rows.len())
+                .map(|j| {
+                    if i == j {
+                        Some(100.0)
+                    } else {
+                        identity(rows[i], rows[j])
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn newick_name(name: &str) -> String {
     name.chars()
         .map(|ch| {
@@ -730,6 +759,21 @@ fn newick_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn identity_uses_pairwise_deletion() {
+        let row = |sequence: &str| MsaRow {
+            name: String::new(),
+            sequence: sequence.to_owned(),
+        };
+        let m = identity_matrix(&[row("ACGT-A"), row("ACGTTA"), row("AC-TTT")]);
+        assert_eq!(m[0][1], Some(100.0));
+        assert_eq!(m[0][2], Some(75.0));
+        assert_eq!(m[1][2], Some(80.0));
+        assert_eq!(m[2][0], m[0][2]);
+        assert_eq!(m[1][1], Some(100.0));
+        assert_eq!(identity_matrix(&[row("--AA"), row("CC--")])[0][1], None);
+    }
     use super::*;
 
     fn input(name: &str, sequence: &str) -> MsaInput {

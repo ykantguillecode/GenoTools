@@ -14,9 +14,11 @@
 use std::io;
 use std::path::Path;
 
+use crate::analysis::anneal::{MatchOptions, find_matches};
 use crate::formats::genbank::location_string;
 use crate::formats::{FASTA_EXTENSIONS, GENBANK_EXTENSIONS, lowercase_extension};
-use crate::model::{Feature, SeqKind, Sequence, Topology};
+use crate::model::primer::Primer;
+use crate::model::{Feature, SeqKind, Sequence, Topology, single_range};
 
 pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
     let extension = lowercase_extension(path);
@@ -40,6 +42,38 @@ pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
     };
 
     write_atomically(path, text.as_bytes())
+}
+
+/// Copia de la secuencia con cada primer como `primer_bind` en sus sitios exactos
+/// (solo la región de unión, sin la cola 5′).
+pub fn with_primer_features(sequence: &Sequence, primers: &[Primer]) -> Sequence {
+    let exact = MatchOptions {
+        max_mismatches: 0,
+        three_prime_window: 0,
+        max_three_prime_mismatches: None,
+    };
+    let n = sequence.len();
+    let mut output = sequence.clone();
+
+    for primer in primers {
+        for hit in find_matches(sequence, primer.binding_region(), &exact) {
+            let site = hit.site;
+            let end = site.start + site.len;
+            output.features.push(Feature {
+                name: primer.name.clone(),
+                kind: "primer_bind".to_owned(),
+                strand: site.direction,
+                ranges: if site.wraps_origin(n) {
+                    vec![site.start..n, 0..end - n]
+                } else {
+                    single_range(site.start..end)
+                },
+                qualifiers: vec![("note".to_owned(), format!("sequence: {}", primer.sequence))],
+            });
+        }
+    }
+
+    output
 }
 
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -286,6 +320,46 @@ fn today() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    fn primer(name: &str, sequence: &str, tail_len: usize) -> Primer {
+        Primer {
+            name: name.to_owned(),
+            sequence: sequence.to_owned(),
+            tail_len,
+            color: None,
+        }
+    }
+
+    fn dna(residues: &str, topology: Topology) -> Sequence {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = residues.to_owned();
+        sequence.topology = topology;
+        sequence
+    }
+
+    #[test]
+    fn primers_become_primer_bind_features() {
+        let template = dna("AAAACCCCGGGGTTTT", Topology::Linear);
+        let exported = with_primer_features(&template, &[primer("P1", "ccCCGG", 2)]);
+        let text = to_genbank(&exported);
+
+        assert!(text.contains("primer_bind"));
+        assert!(text.contains("7..10"));
+        assert!(text.contains("complement(7..10)"));
+        assert!(text.contains("/label=\"P1\""));
+        assert!(text.contains("/note=\"sequence: ccCCGG\""));
+
+        let none = with_primer_features(&template, &[primer("P2", "TTTTTTTT", 0)]);
+        assert_eq!(none.features.len(), 0);
+    }
+
+    #[test]
+    fn primer_across_the_origin_is_a_join() {
+        let template = dna("GGAAAAAAAACC", Topology::Circular);
+        let text = to_genbank(&with_primer_features(&template, &[primer("P1", "CCGG", 0)]));
+
+        assert!(text.contains("join(11..12,1..2)"));
+    }
     use super::*;
 
     use crate::formats;

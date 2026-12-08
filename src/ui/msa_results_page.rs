@@ -1,12 +1,13 @@
 //! Multiple sequence alignment results viewer tab.
 
-use crate::analysis::msa::{MsaResult, MsaTree};
+use crate::analysis::msa::{MsaResult, MsaTree, identity_matrix};
 use crate::ui::layout::collapsing_header;
 use crate::ui::theme::{Palette, palette, spacing};
 use eframe::egui::{
     self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, Vec2,
     text::{LayoutJob, TextFormat},
 };
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 const VIEWER_ROW_HEIGHT: f32 = 22.0;
@@ -139,7 +140,13 @@ fn show_result(
                 tr!("Export Clustal…", "Exportar Clustal…"),
             ),
             (MsaExport::Phylip, tr!("Export PHYLIP…", "Exportar PHYLIP…")),
-            (MsaExport::Newick, tr!("Export Newick…", "Exportar Newick…")),
+            (
+                MsaExport::Newick,
+                tr!(
+                    "Export guide tree (Newick)…",
+                    "Exportar árbol guía (Newick)…"
+                ),
+            ),
         ] {
             if ui.add(egui::Button::new(label)).clicked() {
                 export_request = Some(format);
@@ -158,6 +165,7 @@ fn show_result(
 
     ui.add_space(spacing::SP_XS);
     show_guide_tree(ui, result);
+    show_identity_matrix(ui, result);
     ui.add_space(spacing::SP_XS);
 
     show_alignment_viewer(ui, result);
@@ -209,6 +217,55 @@ fn show_guide_tree(ui: &mut Ui, result: &MsaResult) {
             ui.collapsing("Newick", |ui| {
                 ui.label(RichText::new(newick).monospace().size(10.5));
             });
+        },
+    );
+}
+
+fn show_identity_matrix(ui: &mut Ui, result: &MsaResult) {
+    collapsing_header(
+        ui,
+        tr!("Identity matrix (%)", "Matriz de identidad (%)"),
+        "msa_identity_open",
+        false,
+        |ui| {
+            let matrix = identity_matrix(&result.rows);
+            egui::ScrollArea::both()
+                .id_salt("msa_identity_matrix")
+                .max_height(220.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("msa_identity_grid")
+                        .striped(true)
+                        .spacing([spacing::SP_MD, spacing::SP_XS])
+                        .show(ui, |ui| {
+                            let mono = |text: String| RichText::new(text).monospace().size(11.0);
+                            ui.label("");
+                            for i in 1..=matrix.len() {
+                                ui.label(mono(i.to_string()));
+                            }
+                            ui.end_row();
+                            for (i, (row, values)) in result.rows.iter().zip(&matrix).enumerate() {
+                                let font = FontId::monospace(11.0);
+                                let name =
+                                    truncate_with_ellipsis(ui.painter(), &row.name, &font, 160.0);
+                                ui.label(mono(format!("{} {name}", i + 1)));
+                                for value in values {
+                                    ui.label(mono(
+                                        value.map_or("—".to_owned(), |v| format!("{v:.1}")),
+                                    ));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(spacing::SP_XS);
+            ui.label(
+                RichText::new(tr!(
+                    "Pairwise deletion: columns with a gap in either sequence are skipped. p-distance = 1 − identity.",
+                    "Eliminación por pares: se omiten las columnas con hueco en cualquiera de las dos. Distancia p = 1 − identidad."
+                ))
+                .weak(),
+            );
         },
     );
 }
@@ -1048,13 +1105,20 @@ fn export_data(
         }
         MsaExport::Phylip => {
             let mut contents = format!("{} {}\n", result.rows.len(), result.aligned_len());
+            let mut used = HashSet::new();
             for row in &result.rows {
-                let name: String = row.name.chars().take(10).collect();
-                let name = if name.is_empty() {
-                    "sequence".to_owned()
+                let full = if row.name.is_empty() {
+                    "sequence"
                 } else {
-                    name
+                    &row.name
                 };
+                let mut name: String = full.chars().take(10).collect();
+                let mut k = 1;
+                while !used.insert(name.clone()) {
+                    k += 1;
+                    let suffix = k.to_string();
+                    name = full.chars().take(10 - suffix.len()).collect::<String>() + &suffix;
+                }
                 let _ = writeln!(contents, "{name:<10} {}", row.sequence);
             }
             ("phy", "PHYLIP", &["phy", "phylip"], contents)
@@ -1106,12 +1170,24 @@ fn export_alignment(
 ) {
     let (extension, filter_name, filters, contents) = export_data(result, format);
 
-    crate::ui::alignment_results_page::export_text(
-        tr!(
-            "Export multiple alignment",
-            "Exportar alineamiento múltiple"
+    // El Newick es el árbol guía, no una filogenia: el nombre del archivo lo dice.
+    let (title, stem) = match format {
+        MsaExport::Newick => (
+            tr!("Export UPGMA guide tree", "Exportar árbol guía UPGMA"),
+            "guide_tree_upgma",
         ),
-        result.rows.first().map_or("", |row| &row.name),
+        _ => (
+            tr!(
+                "Export multiple alignment",
+                "Exportar alineamiento múltiple"
+            ),
+            result.rows.first().map_or("", |row| row.name.as_str()),
+        ),
+    };
+
+    crate::ui::alignment_results_page::export_text(
+        title,
+        stem,
         "msa",
         extension,
         filter_name,
@@ -1165,6 +1241,20 @@ mod tests {
         let first_row = lines.next().expect("first PHYLIP row");
         assert!(first_row.ends_with("ACGT"));
         assert!(first_row.len() >= 11);
+    }
+
+    #[test]
+    fn phylip_export_keeps_truncated_names_unique() {
+        let inputs = ["A", "B", "C"].map(|suffix| MsaInput {
+            name: format!("sample_long_{suffix}"),
+            sequence: "ACGT".to_owned(),
+            kind: SeqKind::Dna,
+        });
+        let result = progressive(&inputs, AlignmentConfig::dna_global()).expect("MSA");
+        let contents = export_data(&result, MsaExport::Phylip).3;
+        let mut names: Vec<&str> = contents.lines().skip(1).map(|line| &line[..11]).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["sample_lo2 ", "sample_lo3 ", "sample_lon "]);
     }
 
     #[test]

@@ -57,11 +57,17 @@ pub struct SequencingResultsState {
     pub keep_kit: bool,
     /// Document requested from a button or context menu, consumed by the application.
     pending_open: Option<OpenSequenceRequest>,
+    /// El usuario pidió «Comparar con una referencia…»; lo consume la aplicación.
+    compare_requested: bool,
 }
 
 impl SequencingResultsState {
     pub fn take_open_request(&mut self) -> Option<OpenSequenceRequest> {
         self.pending_open.take()
+    }
+
+    pub fn take_compare_request(&mut self) -> bool {
+        std::mem::take(&mut self.compare_requested)
     }
 
     pub fn new(report: SequencingReport) -> Self {
@@ -95,6 +101,7 @@ impl SequencingResultsState {
             selected_read: 0,
             consensus_selection: SequenceSelection::default(),
             pending_open: None,
+            compare_requested: false,
         }
     }
 }
@@ -167,7 +174,8 @@ fn percent(fraction: f64, decimals: usize) -> String {
 
 /// Show the sequencing results page.
 /// Returns `true` if the tab should be closed.
-pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
+/// `can_compare`: hay alguna secuencia de ADN abierta que sirva de referencia.
+pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) -> bool {
     let mut close_tab = false;
     let mut open_request = None;
     let p = palette(ui);
@@ -573,6 +581,19 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                             name: read.name.clone(),
                             sequence: read.residues.clone(),
                         });
+                    }
+                    let compare = action_button(
+                        ui,
+                        tr!("Compare to reference…", "Comparar con una referencia…"),
+                        ActionKind::Secondary,
+                        can_compare,
+                    )
+                    .on_disabled_hover_text(tr!(
+                        "Open a DNA sequence to use as the reference.",
+                        "Abre una secuencia de ADN para usarla como referencia."
+                    ));
+                    if compare.clicked() {
+                        state.compare_requested = true;
                     }
                 });
                 let editor = &mut state.editors[state.selected_read];
@@ -1371,7 +1392,7 @@ mod tests {
             .with_context_setup(crate::ui::fonts::setup)
             .build_ui_state(
                 |ui, (state, request)| {
-                    show(ui, state);
+                    show(ui, state, true);
                     if let Some(new) = state.take_open_request() {
                         *request = Some(new);
                     }

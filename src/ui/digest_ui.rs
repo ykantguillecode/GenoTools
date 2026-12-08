@@ -21,8 +21,66 @@ const GEL_LANE_LABEL: Color32 = Color32::from_gray(210);
 const GEL_SELECTION: Color32 = Color32::from_rgb(255, 200, 0);
 
 /// Id temporal con el resultado de «Guardar PNG…», que consume la aplicación.
-pub(crate) fn gel_save_id() -> egui::Id {
+pub(crate) fn png_save_id() -> egui::Id {
     egui::Id::unique("gel_save_result")
+}
+
+type SaveMessage =
+    fn(&std::path::Path, Option<Result<(), image::ImageError>>) -> Result<String, String>;
+
+/// Pide el nombre del archivo y guarda `rect` (lo que hay en pantalla) como PNG; el resultado
+/// llega a la aplicación por `png_save_id`.
+pub(crate) fn save_png(ctx: &egui::Context, rect: Rect, default_name: &str, message: SaveMessage) {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("PNG", &["png"])
+        .set_file_name(default_name)
+        .save_file()
+    else {
+        return;
+    };
+    let path = if path.extension().is_none() {
+        path.with_extension("png")
+    } else {
+        path
+    };
+
+    let ctx = ctx.clone();
+    let pixels_per_point = ctx.pixels_per_point();
+    let callback = egui::ScreenshotCallback::new({
+        let ctx = ctx.clone();
+        move |shot| {
+            let screen = Rect::from_min_size(
+                Pos2::ZERO,
+                vec2(
+                    shot.width() as f32 / pixels_per_point,
+                    shot.height() as f32 / pixels_per_point,
+                ),
+            )
+            .shrink(1.0);
+
+            // shortcut: a figure wider than the window cannot be saved, render it
+            // off-screen if users hit it.
+            let written = screen.contains_rect(rect).then(|| {
+                let image = shot.region(&rect, Some(pixels_per_point));
+
+                image::save_buffer(
+                    &path,
+                    image.as_raw(),
+                    image.width() as u32,
+                    image.height() as u32,
+                    image::ColorType::Rgba8,
+                )
+            });
+
+            ctx.data_mut(|data| {
+                data.insert_temp(png_save_id(), Some(message(&path, written)));
+            });
+
+            ctx.request_repaint();
+        }
+    });
+
+    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
 }
 
 /// `written` es `None` si el gel no se veía y no se intentó escribir.
@@ -41,8 +99,8 @@ fn gel_save_message<E: std::fmt::Display>(
             "No se pudo guardar el gel: {error}"
         )),
         None => Err(tr!(
-            "The gel is outside the window; it was not saved.",
-            "El gel queda fuera de la ventana; no se guardó."
+            "The whole gel must be visible to save it. Scroll or enlarge the window and try again.",
+            "El gel tiene que verse entero para guardarlo. Desplázate o amplía la ventana y vuelve a intentarlo."
         )
         .to_owned()),
     }
@@ -317,57 +375,18 @@ pub(crate) fn digest_page(
         ui.checkbox(&mut view.show_uncut, tr!("Uncut", "Sin digerir"));
 
         if ui.button(tr!("Save PNG…", "Guardar PNG…")).clicked() {
-            let rect: Option<Rect> = ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
+            // `Some(None)`: el gel está dibujado pero no se ve entero.
+            let rect: Option<Option<Rect>> =
+                ui.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
 
-            if let Some(rect) = rect
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PNG", &["png"])
-                    .set_file_name("gel.png")
-                    .save_file()
-            {
-                let path = if path.extension().is_none() {
-                    path.with_extension("png")
-                } else {
-                    path
-                };
+            if rect == Some(None) {
+                let message = gel_save_message::<std::io::Error>(std::path::Path::new(""), None);
+                ui.data_mut(|data| data.insert_temp(png_save_id(), Some(message)));
+                ui.ctx().request_repaint();
+            }
 
-                let ctx = ui.ctx().clone();
-
-                let pixels_per_point = ctx.pixels_per_point();
-
-                let callback = egui::ScreenshotCallback::new(move |shot| {
-                    let screen = Rect::from_min_size(
-                        Pos2::ZERO,
-                        vec2(
-                            shot.width() as f32 / pixels_per_point,
-                            shot.height() as f32 / pixels_per_point,
-                        ),
-                    )
-                    .shrink(1.0);
-
-                    let region = rect.intersect(screen);
-
-                    let written = (region.width() >= 1.0 && region.height() >= 1.0).then(|| {
-                        let image = shot.region(&region, Some(pixels_per_point));
-
-                        image::save_buffer(
-                            &path,
-                            image.as_raw(),
-                            image.width() as u32,
-                            image.height() as u32,
-                            image::ColorType::Rgba8,
-                        )
-                    });
-
-                    ctx.data_mut(|data| {
-                        data.insert_temp(gel_save_id(), Some(gel_save_message(&path, written)));
-                    });
-
-                    ctx.request_repaint();
-                });
-
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+            if let Some(Some(rect)) = rect {
+                save_png(ui.ctx(), rect, "gel.png", gel_save_message);
             }
         }
     });
@@ -412,6 +431,11 @@ pub(crate) fn digest_page(
 
                             for lane in &lanes {
                                 let note = match lane.kind {
+                                    _ if lane.intact_circle => tr!(
+                                        "uncut circle: not drawn",
+                                        "círculo intacto: no se dibuja"
+                                    )
+                                    .to_owned(),
                                     LaneKind::Uncut => tr!("uncut", "sin digerir").to_owned(),
                                     LaneKind::Pcr => "PCR".to_owned(),
                                     LaneKind::Digest => {
@@ -464,7 +488,7 @@ pub(crate) fn digest_page(
 
                         let (picked, gel_rect) = gel(ui, &lanes, ladder, agarose, n, f32::INFINITY);
 
-                        let visible = gel_rect.intersect(ui.clip_rect());
+                        let visible = ui.clip_rect().contains_rect(gel_rect).then_some(gel_rect);
 
                         ui.data_mut(|data| {
                             data.insert_temp(egui::Id::NULL.with("gel_rect"), visible);
@@ -577,7 +601,16 @@ pub(crate) fn gel(
 
     let lane_x = |index: usize| rect.left() + left + index as f32 * (lane_width + gap);
 
-    let samples: Vec<Vec<Band>> = lanes.iter().map(|lane| bands_of(lane, n)).collect();
+    let samples: Vec<Vec<Band>> = lanes
+        .iter()
+        .map(|lane| {
+            if lane.intact_circle {
+                Vec::new()
+            } else {
+                bands_of(lane, n)
+            }
+        })
+        .collect();
 
     let mut hot = None;
 
@@ -646,6 +679,16 @@ pub(crate) fn gel(
 
     for (index, lane) in lanes.iter().enumerate() {
         let x = lane_x(index + 1);
+
+        if lane.intact_circle {
+            painter.text(
+                Pos2::new(x + lane_width / 2.0, rect.center().y),
+                Align2::CENTER_CENTER,
+                tr!("circular", "circular"),
+                small.clone(),
+                GEL_LABEL,
+            );
+        }
 
         for (band_index, band) in samples[index].iter().enumerate() {
             let y = y_of(band.size);
@@ -754,7 +797,10 @@ mod tests {
         );
         assert_eq!(
             gel_save_message::<&str>(path, None),
-            Err("The gel is outside the window; it was not saved.".to_owned()),
+            Err(
+                "The whole gel must be visible to save it. Scroll or enlarge the window and try again."
+                    .to_owned()
+            ),
         );
         assert_eq!(
             gel_save_message(path, Some(Err("disco lleno"))),
@@ -766,12 +812,18 @@ mod tests {
             gel_save_message::<&str>(path, Some(Ok(()))),
             Ok("Gel guardado en /tmp/g.png".to_owned()),
         );
+        assert_eq!(
+            gel_save_message::<&str>(path, None),
+            Err("El gel tiene que verse entero para guardarlo. Desplázate o amplía la ventana y vuelve a intentarlo.".to_owned()),
+        );
+        crate::i18n::set_lang(crate::i18n::Lang::En);
     }
 
-    fn pcr_only_document() -> Document {
+    fn pcr_only_document(topology: Topology) -> Document {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
         sequence.name = "Template".to_owned();
         sequence.residues = "AAAACCCCGGGG".to_owned();
+        sequence.topology = topology;
 
         let mut document = Document::from_data(DocumentData::new(sequence));
 
@@ -841,7 +893,7 @@ mod tests {
 
     #[test]
     fn pcr_only_lanes_render_without_enzymes_selected() {
-        let mut document = pcr_only_document();
+        let mut document = pcr_only_document(Topology::Linear);
 
         assert!(document.view.selected.is_empty());
 
@@ -862,5 +914,46 @@ mod tests {
             !text.contains("No enzymes chosen"),
             "the page stopped at the enzyme prompt; text: {text:?}",
         );
+    }
+
+    #[test]
+    fn an_uncut_circle_is_labelled_instead_of_drawn_as_a_band() {
+        let mut document = pcr_only_document(Topology::Circular);
+        document.view.show_uncut = true;
+
+        let text = visible_text(&render(&mut document));
+
+        assert!(text.contains("circular"), "text: {text:?}");
+        assert!(text.contains("uncut circle: not drawn"), "text: {text:?}");
+    }
+
+    #[test]
+    fn only_a_wholly_visible_gel_can_be_saved() {
+        for (width, height, whole) in [(1000.0, 700.0, true), (600.0, 300.0, false)] {
+            let mut document = pcr_only_document(Topology::Linear);
+            let context = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+                ..Default::default()
+            };
+
+            for _ in 0..3 {
+                let mut output = context.run_ui(input.clone(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        digest_page(
+                            ui,
+                            &document.data.sequence,
+                            &mut document.view,
+                            &mut document.derived,
+                        );
+                    });
+                });
+                output.textures_delta.clear();
+            }
+
+            let stored: Option<Option<Rect>> =
+                context.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
+            assert_eq!(stored.map(|rect| rect.is_some()), Some(whole));
+        }
     }
 }

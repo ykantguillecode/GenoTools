@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use crate::analysis::alignment::{self, Alignment, AlignmentConfig};
 use crate::analysis::msa::{self, MsaInput, MsaResult};
+use crate::analysis::sequencing::reference::{self, ReadAlignment};
+use crate::analysis::sequencing::report::SequencingReadView;
 use crate::analysis::sequencing::{SequencingOptions, SequencingReport, analyze_paired_paths};
 use crate::features::{FeatureLibrary, FeatureMatch, MatchOptions};
 use crate::model::{Feature, SeqKind, Sequence};
@@ -32,6 +34,15 @@ pub(crate) struct PairwiseJob {
     pub query_doc: Option<DocId>,
     pub query_offset: usize,
     pub target_name: String,
+}
+
+pub(crate) struct ReadComparisonJob {
+    pub reference_doc: DocId,
+    pub reference_name: String,
+    pub reference: String,
+    pub circular: bool,
+    pub reverse_allowed: bool,
+    pub reads: Vec<SequencingReadView>,
 }
 
 pub(crate) struct MsaJob {
@@ -78,6 +89,7 @@ pub(crate) struct AutosaveJobData {
 
 pub(crate) enum JobRequest {
     Pairwise(PairwiseJob),
+    ReadComparison(ReadComparisonJob),
     Msa(MsaJob),
     CommonScan(CommonScanJob),
     FindSimilar(FindSimilarJob),
@@ -90,6 +102,11 @@ impl JobRequest {
     fn label(&self) -> String {
         match self {
             Self::Pairwise(job) => trf!("Aligning “{}”…", "Alineando «{}»…", job.query_doc_name),
+            Self::ReadComparison(job) => trf!(
+                "Comparing reads to “{}”…",
+                "Comparando lecturas con «{}»…",
+                job.reference_name
+            ),
             Self::Msa(job) => trf!(
                 "Aligning {} sequences…",
                 "Alineando {} secuencias…",
@@ -137,6 +154,12 @@ pub(crate) enum JobResult {
         query_doc: Option<DocId>,
         query_offset: usize,
         target_name: String,
+    },
+    ReadComparison {
+        reference_doc: DocId,
+        reference_name: String,
+        reads: Vec<SequencingReadView>,
+        alignments: Vec<ReadAlignment>,
     },
     Msa(Result<MsaResult, String>),
     CommonScan {
@@ -264,6 +287,7 @@ fn run(request: JobRequest, cancel: &AtomicBool, progress: Arc<AtomicU32>) -> Jo
 
     let result = match request {
         JobRequest::Pairwise(job) => run_pairwise(job, cancel, &progress),
+        JobRequest::ReadComparison(job) => run_read_comparison(job, cancel, &progress),
         JobRequest::Msa(job) => run_msa(job, cancel, &progress),
         JobRequest::CommonScan(job) => run_common_scan(job, cancel, &progress),
         JobRequest::FindSimilar(job) => run_find_similar(job, cancel, &progress),
@@ -305,6 +329,53 @@ fn run_pairwise(job: PairwiseJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>
         query_doc: job.query_doc,
         query_offset: job.query_offset,
         target_name: job.target_name,
+    }
+}
+
+fn run_read_comparison(
+    job: ReadComparisonJob,
+    cancel: &AtomicBool,
+    progress: &Arc<AtomicU32>,
+) -> JobResult {
+    let ref_len = job.reference.len();
+    if let Some(read) = job
+        .reads
+        .iter()
+        .find(|read| !reference::fits_budget(read.sequence.len(), ref_len))
+    {
+        return JobResult::Failed(trf!(
+            "The alignment is too large ({} × {} residues; limit of {} cells). Reduce the selection or align shorter sequences.",
+            "El alineamiento es demasiado grande ({} × {} residuos; límite de {} celdas). Reduce la selección o alinea secuencias más cortas.",
+            read.sequence.len(),
+            ref_len,
+            MAX_DP_CELLS
+        ));
+    }
+
+    let total = job.reads.len();
+    let mut alignments = Vec::with_capacity(total);
+    for (index, read) in job.reads.iter().enumerate() {
+        progress.store((5 + 90 * index / total.max(1)) as u32, Ordering::Relaxed);
+        let Some(alignment) = reference::align_read_cancellable(
+            &read.name,
+            &job.reference,
+            job.circular,
+            &read.sequence,
+            &read.quality,
+            job.reverse_allowed,
+            cancel,
+        ) else {
+            return JobResult::Cancelled;
+        };
+        alignments.push(alignment);
+    }
+    progress.store(95, Ordering::Relaxed);
+
+    JobResult::ReadComparison {
+        reference_doc: job.reference_doc,
+        reference_name: job.reference_name,
+        reads: job.reads,
+        alignments,
     }
 }
 

@@ -9,6 +9,7 @@ pub mod genetic_code;
 pub mod iupac;
 pub mod layout;
 pub mod msa;
+pub mod oligo;
 pub mod orf;
 pub mod orf_score;
 pub mod overlap;

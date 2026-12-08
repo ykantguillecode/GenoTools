@@ -22,6 +22,7 @@ use crate::ui::job::{
 };
 use crate::ui::msa_results_page;
 use crate::ui::msa_results_page::MsaResultsState;
+use crate::ui::read_comparison_page::{self, ReadCompareDialogState, ReadComparisonState};
 use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::seqview::{self, DocId, Document};
@@ -63,6 +64,7 @@ pub enum Tab {
     AlignmentResults(Box<AlignmentResultsState>),
     MsaResults(Box<MsaResultsState>),
     SequencingResults(Box<SequencingResultsState>),
+    ReadComparison(Box<ReadComparisonState>),
 }
 
 impl Tab {
@@ -138,6 +140,11 @@ impl Tab {
             Self::SequencingResults(state) => {
                 let name = &state.report.dataset_name;
                 trf!("Sequencing: {name}", "Secuenciación: {name}")
+            }
+
+            Self::ReadComparison(state) => {
+                let name = &state.reference_name;
+                trf!("Reads vs {name}", "Lecturas vs {name}")
             }
         }
     }
@@ -226,6 +233,9 @@ pub struct GenoTools {
 
     /// Estado efímero del diálogo de secuenciación.
     sequencing_dialog: SequencingDialogState,
+
+    /// Estado efímero del diálogo «Comparar con una referencia».
+    read_compare_dialog: ReadCompareDialogState,
 
     /// Último autoguardado realizado.
     last_autosave: Option<Instant>,
@@ -345,6 +355,8 @@ impl GenoTools {
             alignment_dialog: AlignmentDialogState::new(),
 
             sequencing_dialog: SequencingDialogState::new(),
+
+            read_compare_dialog: ReadCompareDialogState::default(),
 
             last_autosave: None,
             autosave_build: None,

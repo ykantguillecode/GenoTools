@@ -204,7 +204,7 @@ fn show_alignment_result(
     show_alignment_viewer(ui, alignment, state.query_offset);
 }
 
-fn show_alignment_viewer(ui: &mut Ui, alignment: &Alignment, query_offset: usize) {
+pub(crate) fn show_alignment_viewer(ui: &mut Ui, alignment: &Alignment, query_offset: usize) {
     let p = palette(ui);
     let colors = AlignmentColors::for_ui(ui);
     let font = FontId::monospace(13.0);

@@ -478,6 +478,36 @@ fn feature_menu_compact_snapshot_light() {
     );
 }
 
+fn app_with_protein_properties() -> GenoTools {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.data.sequence.features[0]
+            .qualifiers
+            .push(("translation".to_owned(), "MASWYCCK".to_owned()));
+        let feature = document.data.sequence.features[0].clone();
+        document.view.feature_ui.open_properties(&feature);
+    }
+    app
+}
+
+#[test]
+fn feature_properties_protein_snapshot_light() {
+    snapshot_compact(
+        app_with_protein_properties(),
+        egui::Theme::Light,
+        "feature_properties_protein_light_600x400",
+    );
+}
+
+#[test]
+fn feature_properties_protein_snapshot_dark() {
+    snapshot_compact(
+        app_with_protein_properties(),
+        egui::Theme::Dark,
+        "feature_properties_protein_dark_600x400",
+    );
+}
+
 #[test]
 fn common_features_zoom150_snapshot_light() {
     let mut harness = snapshot_harness_zoomed(
@@ -1203,6 +1233,32 @@ fn msa_results_snapshot_light() {
     harness.snapshot("msa_results_light_1280x720");
 }
 
+fn msa_identity_snapshot(mode: egui::Theme, size: egui::Vec2, name: &str) {
+    let mut harness = snapshot_harness_with(app_with_msa(), mode, size, 1.0);
+    harness.run();
+    harness.get_by_label("Identity matrix (%)").click();
+    harness.run();
+    harness.snapshot(name);
+}
+
+#[test]
+fn msa_identity_matrix_snapshot_light() {
+    msa_identity_snapshot(
+        egui::Theme::Light,
+        egui::vec2(1280.0, 720.0),
+        "msa_identity_matrix_light_1280x720",
+    );
+}
+
+#[test]
+fn msa_identity_matrix_snapshot_dark() {
+    msa_identity_snapshot(
+        egui::Theme::Dark,
+        egui::vec2(1280.0, 720.0),
+        "msa_identity_matrix_dark_1280x720",
+    );
+}
+
 #[test]
 fn background_job_card_snapshot_light() {
     let mut app = app_with_document(DocTab::Map);
@@ -1493,6 +1549,27 @@ fn primer_designer_snapshot_dark() {
     harness.snapshot("primer_designer_dark_800x600");
 }
 
+fn primer_designer_with_pairs(theme: egui::Theme) -> Harness<'static, GenoTools> {
+    let mut harness = snapshot_harness(app_with_primer_designer(), theme);
+    harness.run();
+    harness.get_by_label("Generate pairs").click();
+    harness.run();
+    harness
+}
+
+#[test]
+fn primer_designer_pair_shows_worst_dg_light() {
+    let mut harness = primer_designer_with_pairs(egui::Theme::Light);
+    assert!(harness.query_by_label_contains("ΔG ").is_some());
+    harness.snapshot("primer_designer_pairs_light_800x600");
+}
+
+#[test]
+fn primer_designer_pair_shows_worst_dg_dark() {
+    let mut harness = primer_designer_with_pairs(egui::Theme::Dark);
+    harness.snapshot("primer_designer_pairs_dark_800x600");
+}
+
 /// Dos documentos sin guardar, con el diálogo de salida abierto y «Exportar» ya pulsado.
 fn quit_export_harness(directory: &std::path::Path) -> Harness<'static, GenoTools> {
     std::fs::create_dir_all(directory).expect("temporary test directory");
@@ -1665,7 +1742,7 @@ fn sequencing_results_close_button_requests_tab_close() {
         })
         .build_ui_state(
             |ui, s: &mut (SequencingResultsState, bool)| {
-                s.1 |= crate::ui::sequencing_results_page::show(ui, &mut s.0)
+                s.1 |= crate::ui::sequencing_results_page::show(ui, &mut s.0, true)
             },
             (
                 SequencingResultsState::new(make_test_sequencing_report()),
@@ -2313,6 +2390,66 @@ fn map_with_pcr_and_gel_panels_compact_snapshot_light() {
     snapshot_compact(app, egui::Theme::Light, "map_panels_compact_light_600x400");
 }
 
+fn app_with_gc_panel() -> GenoTools {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.gc_panel_open = true;
+        document.view.anchor = Some(100);
+        document.view.head = 220;
+    }
+    app
+}
+
+#[test]
+fn gc_panel_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_gc_panel(), egui::Theme::Light);
+    harness.run();
+    harness.snapshot("gc_panel_light_900x600");
+}
+
+#[test]
+fn gc_panel_snapshot_dark() {
+    let mut harness = snapshot_harness(app_with_gc_panel(), egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("gc_panel_dark_900x600");
+}
+
+fn app_with_primers_tab() -> GenoTools {
+    let mut app = app_with_document(DocTab::Primers);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.data.primers = vec![
+            Primer {
+                name: "P1".to_owned(),
+                sequence: "ATGGCTAGCAAAGGAGAAGA".to_owned(),
+                tail_len: 0,
+                color: None,
+            },
+            Primer {
+                name: "P2".to_owned(),
+                sequence: "GGATCCTTATTTGTATAGTTCATCCATG".to_owned(),
+                tail_len: 6,
+                color: None,
+            },
+        ];
+    }
+    app
+}
+
+#[test]
+fn primers_tab_snapshot_light() {
+    let mut harness = snapshot_harness(app_with_primers_tab(), egui::Theme::Light);
+    harness.run();
+    harness.get_by_label("Export primers (CSV)…");
+    harness.snapshot("primers_tab_light_900x600");
+}
+
+#[test]
+fn primers_tab_snapshot_dark() {
+    let mut harness = snapshot_harness(app_with_primers_tab(), egui::Theme::Dark);
+    harness.run();
+    harness.snapshot("primers_tab_dark_900x600");
+}
+
 #[test]
 fn enter_opens_the_pcr_product_and_escape_closes_the_window() {
     let pcr = || {
@@ -2407,4 +2544,296 @@ fn empty_project_panel_offers_to_open_a_folder() {
     drop(harness);
 
     assert!(opened.get());
+}
+
+fn app_with_mutagenesis() -> GenoTools {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.anchor = Some(60);
+        document.view.head = 62;
+        let mut state =
+            crate::ui::mutagenesis::MutagenesisState::new(&document.data.sequence, 60..63)
+                .expect("DNA selection of 3 bases");
+        state.text = "GCT".to_owned();
+        document.view.mutagenesis = Some(state);
+    }
+    app
+}
+
+#[test]
+fn mutagenesis_snapshot_light() {
+    snapshot_compact(
+        app_with_mutagenesis(),
+        egui::Theme::Light,
+        "mutagenesis_light_600x400",
+    );
+}
+
+#[test]
+fn mutagenesis_snapshot_dark() {
+    snapshot_compact(
+        app_with_mutagenesis(),
+        egui::Theme::Dark,
+        "mutagenesis_dark_600x400",
+    );
+}
+
+#[test]
+fn mutagenesis_command_opens_the_dialog_and_primers_only_adds_two() {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.anchor = Some(60);
+        document.view.head = 62;
+    }
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+    harness
+        .get_by_label(titlebar::menu_title(Menu::Actions))
+        .click();
+    harness.run();
+    harness
+        .get_by_label(Command::OpenMutagenesis.label())
+        .click();
+    harness.run();
+    harness
+        .get_by_label(tr!("Replace codon", "Sustituir codón"))
+        .click();
+    harness.run();
+    harness
+        .get_by_label(tr!("Add primers only", "Añadir solo los primers"))
+        .click();
+    harness.run();
+    harness.run();
+
+    let Some(Tab::Sequence(document)) = harness.state().tabs.first() else {
+        panic!("falta el documento");
+    };
+    assert!(document.view.mutagenesis.is_none());
+    let names: Vec<_> = document.data.primers.iter().map(|p| &p.name[..]).collect();
+    assert_eq!(names, ["P1_mutF", "P1_mutR"]);
+}
+
+#[test]
+fn mutagenesis_create_opens_a_mutated_document_with_its_notice() {
+    let mut harness = snapshot_harness(app_with_mutagenesis(), egui::Theme::Light);
+    harness.run();
+    harness
+        .get_by_label(tr!("Create mutated document", "Crear documento mutado"))
+        .click();
+    harness.run();
+    harness.run();
+
+    let app = harness.state();
+    assert_eq!(app.tabs.len(), 2);
+    let Some(Tab::Sequence(document)) = app.tabs.get(app.active) else {
+        panic!("falta el documento mutado");
+    };
+    assert_eq!(document.data.sequence.name, "GFP demo (61GGT>GCT)");
+    assert_eq!(&document.data.sequence.residues[60..63], "GCT");
+    assert_eq!(document.data.sequence.len(), 720);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("Mutated document created: GFP demo (61GGT>GCT)")
+    );
+}
+
+const COMPARISON_REFERENCE: &str = "ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTCTTGTTGAATTAGATGG";
+
+/// Lectura con dos sustituciones y una deleción respecto a la referencia, con trazas sintéticas.
+fn comparison_read() -> crate::analysis::sequencing::report::SequencingReadView {
+    let mut bases: Vec<u8> = COMPARISON_REFERENCE.as_bytes()[8..56].to_vec();
+    bases[10] = if bases[10] == b'A' { b'C' } else { b'A' };
+    bases[30] = if bases[30] == b'G' { b'T' } else { b'G' };
+    bases.remove(20);
+    let (mut a, mut c, mut g, mut t) = (vec![20; bases.len() * 10], vec![], vec![], vec![]);
+    c.clone_from(&a);
+    g.clone_from(&a);
+    t.clone_from(&a);
+    let mut positions = Vec::new();
+    for (i, base) in bases.iter().enumerate() {
+        let centre = i * 10 + 5;
+        positions.push(centre as f32);
+        let channel = match base {
+            b'A' => &mut a,
+            b'C' => &mut c,
+            b'G' => &mut g,
+            _ => &mut t,
+        };
+        for (offset, height) in [(0, 900), (1, 600), (2, 250)] {
+            channel[centre + offset] = height;
+            channel[centre - offset] = height;
+        }
+    }
+    crate::analysis::sequencing::report::SequencingReadView {
+        name: "sanger_fwd".to_owned(),
+        path: PathBuf::new(),
+        sequence: String::from_utf8(bases.clone()).expect("ASCII"),
+        quality: (0..bases.len()).map(|i| 20 + (i % 20) as u8).collect(),
+        chromatogram: Some(crate::formats::abi::ChromatogramData {
+            a,
+            c,
+            g,
+            t,
+            base_positions: positions,
+        }),
+    }
+}
+
+fn reference_document() -> Document {
+    let mut sequence = crate::model::Sequence::new_empty(SeqKind::Dna);
+    sequence.name = "GFP reference".to_owned();
+    sequence.residues = COMPARISON_REFERENCE.to_owned();
+    let mut document = Document::new(sequence);
+    document.mark_saved();
+    document
+}
+
+fn app_with_read_comparison() -> GenoTools {
+    let read = comparison_read();
+    let alignment = crate::analysis::sequencing::reference::align_read(
+        &read.name,
+        COMPARISON_REFERENCE,
+        false,
+        &read.sequence,
+        &read.quality,
+        true,
+    );
+    let reference = reference_document();
+    let state = crate::ui::read_comparison_page::ReadComparisonState::new(
+        reference.id,
+        "GFP reference".to_owned(),
+        vec![read],
+        vec![alignment],
+    );
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![
+        Tab::sequence(reference),
+        Tab::ReadComparison(Box::new(state)),
+    ];
+    app.active = 1;
+    app
+}
+
+fn app_with_read_compare_dialog() -> GenoTools {
+    let mut report = make_test_sequencing_report();
+    report.reads = vec![comparison_read()];
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![
+        Tab::sequence(reference_document()),
+        Tab::SequencingResults(Box::new(SequencingResultsState::new(report))),
+    ];
+    app.active = 1;
+    app.read_compare_dialog.open_for(1);
+    app
+}
+
+#[test]
+fn read_comparison_snapshot_light() {
+    let mut harness = snapshot_harness_with(
+        app_with_read_comparison(),
+        egui::Theme::Light,
+        egui::vec2(1280.0, 720.0),
+        1.0,
+    );
+    harness.run();
+    harness.snapshot("read_comparison_light_1280x720");
+}
+
+#[test]
+fn read_comparison_snapshot_dark() {
+    let mut harness = snapshot_harness_with(
+        app_with_read_comparison(),
+        egui::Theme::Dark,
+        egui::vec2(1280.0, 720.0),
+        1.0,
+    );
+    harness.run();
+    harness.snapshot("read_comparison_dark_1280x720");
+}
+
+#[test]
+fn read_compare_dialog_snapshot_light() {
+    snapshot_compact(
+        app_with_read_compare_dialog(),
+        egui::Theme::Light,
+        "read_compare_dialog_light_600x400",
+    );
+}
+
+#[test]
+fn read_compare_dialog_snapshot_dark() {
+    snapshot_compact(
+        app_with_read_compare_dialog(),
+        egui::Theme::Dark,
+        "read_compare_dialog_dark_600x400",
+    );
+}
+
+#[test]
+fn read_comparison_next_button_moves_the_selection() {
+    let mut harness = snapshot_harness(app_with_read_comparison(), egui::Theme::Light);
+    harness.run();
+    let selected = |h: &Harness<'_, GenoTools>| match h.state().tabs.get(1) {
+        Some(Tab::ReadComparison(state)) => (state.selected, state.reads[0].diffs.len()),
+        _ => panic!("falta la comparación"),
+    };
+    assert_eq!(selected(&harness), (Some(0), 3));
+
+    harness.get_by_label(tr!("Next", "Siguiente")).click();
+    harness.run();
+    assert_eq!(selected(&harness).0, Some(1));
+}
+
+#[test]
+fn read_comparison_select_in_reference_activates_the_reference_base() {
+    let mut harness = snapshot_harness(app_with_read_comparison(), egui::Theme::Light);
+    harness.run();
+    harness
+        .get_by_label(tr!("Select in reference", "Seleccionar en la referencia"))
+        .click();
+    harness.run();
+    harness.run();
+
+    let app = harness.state();
+    assert_eq!(app.active, 0);
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("falta la referencia");
+    };
+    assert_eq!(document.view.selection(), Some((18, 18)));
+}
+
+#[test]
+fn compare_dialog_starts_a_comparison_job_that_opens_a_tab() {
+    let mut harness = snapshot_harness(app_with_read_compare_dialog(), egui::Theme::Light);
+    harness.run();
+    let label = trf!(
+        "{} ({} bp)",
+        "{} ({} pb)",
+        "GFP reference",
+        COMPARISON_REFERENCE.len()
+    );
+    harness.get_by_label(&label).click();
+    harness.run();
+    harness.get_by_label(tr!("Compare", "Comparar")).click();
+    harness.run();
+
+    for _ in 0..200 {
+        if harness
+            .state()
+            .tabs
+            .iter()
+            .any(|tab| matches!(tab, Tab::ReadComparison(_)))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        harness.step();
+    }
+    assert!(
+        harness
+            .state()
+            .tabs
+            .iter()
+            .any(|tab| matches!(tab, Tab::ReadComparison(_)))
+    );
 }

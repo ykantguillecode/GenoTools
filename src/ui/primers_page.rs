@@ -117,6 +117,10 @@ pub struct PrimersState {
     /// Opciones de exploración, no propiedades del oligo.
     max_mismatches: usize,
     protect_three_prime: bool,
+
+    /// Resultado de la última exportación a CSV.
+    status: Option<String>,
+    error: Option<String>,
 }
 
 impl PrimersState {
@@ -479,6 +483,27 @@ pub(crate) fn show(
              que debe quedar entre los primers."
         ));
 
+        if ui
+            .add_enabled(
+                !data.primers.is_empty(),
+                egui::Button::new(tr!("Export primers (CSV)…", "Exportar primers (CSV)…")),
+            )
+            .clicked()
+        {
+            let state = &mut view.primers;
+            crate::ui::alignment_results_page::export_text(
+                tr!("Export primers", "Exportar primers"),
+                &data.sequence.name,
+                "primers",
+                "csv",
+                "CSV",
+                &["csv"],
+                &primers_csv(&data.primers, &data.reaction),
+                &mut state.status,
+                &mut state.error,
+            );
+        }
+
         if let Some(target) = &target {
             ui.weak(trf!(
                 "Target: {}–{} bp",
@@ -495,9 +520,47 @@ pub(crate) fn show(
         }
     });
 
+    if let Some(error) = &view.primers.error {
+        ui.colored_label(palette(ui).danger, error);
+    } else if let Some(status) = &view.primers.status {
+        ui.weak(status);
+    }
+
     ui.separator();
 
     primer_list(ui, data, view, derived);
+}
+
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+/// CSV con la región de unión: Tm con las condiciones de la reacción y %GC.
+pub(crate) fn primers_csv(primers: &[Primer], reaction: &TmParams) -> String {
+    let mut csv = String::from("name,sequence,length,binding_tm_c,binding_gc_percent\n");
+    for primer in primers {
+        let binding = primer.binding_region();
+        let tm = tm::tm(binding, reaction)
+            .filter(|value| value.is_finite())
+            .map_or(String::new(), |value| format!("{value:.1}"));
+        let gc = binding
+            .bytes()
+            .filter(|base| matches!(base.to_ascii_uppercase(), b'G' | b'C'))
+            .count() as f64
+            * 100.0
+            / binding.len().max(1) as f64;
+        csv.push_str(&format!(
+            "{},{},{},{tm},{gc:.1}\n",
+            csv_field(&primer.name),
+            csv_field(&primer.sequence.to_ascii_uppercase()),
+            primer.sequence.len(),
+        ));
+    }
+    csv
 }
 
 // ---------- Condiciones de PCR ----------
@@ -804,6 +867,26 @@ fn primer_list(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn primers_csv_quotes_fields_and_reports_binding_gc() {
+        let primer = Primer {
+            name: "F,1".to_owned(),
+            sequence: "ACGTACGTACGTACGTACGT".to_owned(),
+            tail_len: 0,
+            color: None,
+        };
+        let csv = primers_csv(&[primer], &TmParams::default());
+        let mut lines = csv.lines();
+
+        assert_eq!(
+            lines.next(),
+            Some("name,sequence,length,binding_tm_c,binding_gc_percent")
+        );
+        let row = lines.next().unwrap();
+        assert!(row.starts_with("\"F,1\",ACGTACGTACGTACGTACGT,20,"), "{row}");
+        assert!(row.ends_with(",50.0"), "{row}");
+    }
     use super::*;
 
     use crate::ui::sequence_viewer::primer_lane_counts;

@@ -55,6 +55,7 @@ pub enum Command {
 
     // Análisis
     OpenAssembly,
+    OpenMutagenesis,
     OpenAlignmentDialog,
     ScanCommonFeatures,
     OpenFeatureLibrary,
@@ -124,7 +125,7 @@ pub const FEATURES_MENU: &[MenuEntry] = &[
     Cmd(ToggleCommonFeatures),
 ];
 
-pub const ACTIONS_MENU: &[MenuEntry] = &[Cmd(OpenAssembly)];
+pub const ACTIONS_MENU: &[MenuEntry] = &[Cmd(OpenAssembly), Cmd(OpenMutagenesis)];
 
 pub const TOOLS_MENU: &[MenuEntry] = &[Cmd(OpenAlignmentDialog), Cmd(OpenSequencingDialog)];
 
@@ -185,6 +186,7 @@ impl Command {
             ToggleProjectPanel => tr!("Project panel", "Panel de proyecto"),
             ResetZoom => tr!("Reset zoom", "Restablecer zoom"),
             OpenAssembly => tr!("Overlap PCR assembly…", "PCR por solapamiento…"),
+            OpenMutagenesis => tr!("Site-directed mutagenesis…", "Mutagénesis dirigida…"),
             OpenAlignmentDialog => tr!("Align sequences…", "Alinear secuencias…"),
             ScanCommonFeatures => tr!("Detect common features", "Buscar features comunes"),
             OpenFeatureLibrary => tr!("Feature library…", "Biblioteca de features…"),
@@ -258,7 +260,7 @@ impl Command {
             | ShowFeatures | ShowEnzymes | ShowPrimers | TogglePcrPanel | ToggleGelPanel => {
                 st.has_doc
             }
-            OpenSelection => st.has_selection,
+            OpenSelection | OpenMutagenesis => st.has_selection,
             SaveVersionedCopy => st.has_session_path,
             ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.has_doc,
             ToggleProjectPanel => true,
@@ -318,6 +320,7 @@ impl Command {
             ToggleProjectPanel => HomeAction::ToggleProjectPanel,
             ResetZoom => HomeAction::ResetZoom,
             OpenAssembly => HomeAction::OpenAssembly,
+            OpenMutagenesis => HomeAction::OpenMutagenesis,
             OpenAlignmentDialog => HomeAction::OpenAlignmentDialog,
             ScanCommonFeatures => HomeAction::ScanCommonFeatures,
             OpenFeatureLibrary => HomeAction::OpenFeatureLibrary,

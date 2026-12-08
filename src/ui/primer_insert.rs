@@ -492,7 +492,7 @@ fn short_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
 
 // ---------- Utilidades ----------
 
-fn codons_for(code_idx: usize, amino_acid: char) -> Vec<String> {
+pub(crate) fn codons_for(code_idx: usize, amino_acid: char) -> Vec<String> {
     let bases = *b"TCAG";
 
     (0..64)

@@ -80,6 +80,10 @@ impl GenoTools {
                     5u8.hash(&mut hasher);
                     state.report.dataset_name.hash(&mut hasher);
                 }
+                Tab::ReadComparison(state) => {
+                    6u8.hash(&mut hasher);
+                    state.reference_name.hash(&mut hasher);
+                }
             }
         }
 
@@ -416,6 +420,7 @@ impl eframe::App for GenoTools {
 
         let mut new_document: Option<Document> = None;
         let mut open_sequence: Option<sequencing_results_page::OpenSequenceRequest> = None;
+        let mut goto_reference: Option<(DocId, usize)> = None;
 
         // Central panel: Document content only
         // Las zonas del documento llegan hasta los bordes.
@@ -538,12 +543,22 @@ impl eframe::App for GenoTools {
                 if close_tab {
                     self.close_tab(index);
                 }
+            } else if let Some(Tab::ReadComparison(state)) = self.tabs.get_mut(index) {
+                let close_tab = read_comparison_page::show(ui, state);
+                goto_reference = state.take_goto();
+                if close_tab {
+                    self.close_tab(index);
+                }
             } else {
                 // Sequencing results tab
                 let mut close_tab = false;
+                let can_compare = self.sequence_doc_infos.iter().any(|d| d.3 == SeqKind::Dna);
                 if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
-                    close_tab = sequencing_results_page::show(ui, state);
+                    close_tab = sequencing_results_page::show(ui, state, can_compare);
                     open_sequence = state.take_open_request();
+                    if state.take_compare_request() {
+                        self.read_compare_dialog.open_for(index);
+                    }
                 }
 
                 if close_tab {
@@ -555,15 +570,19 @@ impl eframe::App for GenoTools {
         if let Some(request) = open_sequence {
             self.open_sequence_in_viewer(request);
         }
+        if let Some((doc, position)) = goto_reference {
+            self.select_reference_base(doc, position);
+        }
 
         // Antes de abrir documentos nuevos, que cambian la pestaña activa.
         let document_message = match self.tabs.get_mut(self.active) {
             Some(Tab::Sequence(doc)) => doc.derived.pending_message.take(),
             _ => None,
         };
+        let had_message = document_message.is_some();
         // `remove_temp` exige `Default`, por eso el valor va dentro de `Option`.
         let gel_message = ui.ctx().data_mut(|data| {
-            data.remove_temp::<Option<Result<String, String>>>(crate::ui::digest_ui::gel_save_id())
+            data.remove_temp::<Option<Result<String, String>>>(crate::ui::digest_ui::png_save_id())
                 .flatten()
         });
 
@@ -577,7 +596,12 @@ impl eframe::App for GenoTools {
         }
 
         if let Some(mut document) = new_document {
-            let name = self.unique_document_name(&document.data.sequence.name);
+            // El producto de PCR siempre es una «copia»; la mutagénesis ya trae su nombre.
+            let name = if had_message {
+                self.available_document_name(&document.data.sequence.name)
+            } else {
+                self.unique_document_name(&document.data.sequence.name)
+            };
 
             document.data.sequence.name = name;
 
@@ -586,13 +610,16 @@ impl eframe::App for GenoTools {
             self.active = self.tabs.len() - 1;
 
             self.error = None;
-            self.notice = Some(
-                tr!(
-                    "PCR product opened in a new tab.",
-                    "Producto de PCR abierto en una pestaña nueva."
-                )
-                .to_owned(),
-            );
+            // Otras vías (mutagénesis) traen su propio aviso.
+            if !had_message {
+                self.notice = Some(
+                    tr!(
+                        "PCR product opened in a new tab.",
+                        "Producto de PCR abierto en una pestaña nueva."
+                    )
+                    .to_owned(),
+                );
+            }
         }
 
         if dismiss_error {
@@ -774,6 +801,25 @@ impl eframe::App for GenoTools {
                 self.create_selection_document();
             }
 
+            HomeAction::OpenMutagenesis => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    let state = document.view.selection().and_then(|(lo, hi)| {
+                        crate::ui::mutagenesis::MutagenesisState::new(
+                            &document.data.sequence,
+                            lo..hi + 1,
+                        )
+                    });
+                    if state.is_none() {
+                        self.error = Some(trf!(
+                            "Select 1 to {} DNA bases first.",
+                            "Selecciona antes de 1 a {} bases de ADN.",
+                            crate::ui::mutagenesis::MAX_TARGET
+                        ));
+                    }
+                    document.view.mutagenesis = state;
+                }
+            }
+
             HomeAction::TogglePcrPanel => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.view.pcr_panel_open = !document.view.pcr_panel_open;
@@ -847,6 +893,7 @@ impl eframe::App for GenoTools {
         self.assembly_dialog(&ctx);
         self.alignment_dialog(&ctx);
         self.sequencing_dialog(&ctx);
+        self.read_compare_dialog(&ctx);
         self.background_job_ui(&ctx);
 
         let any_unsaved = self.refresh_tab_titles(&ctx);
