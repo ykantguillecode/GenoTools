@@ -23,11 +23,11 @@ pub fn to_markdown(report: &SequencingReport) -> String {
                 } => {
                     out.push_str(&trf!("- Reads are longer than the tracked cycle limit ({max_tracked}). Maximum observed length: {actual_max} bp. Extra cycles count towards the global totals but are not shown in the per-position charts.\n", "- Lecturas más largas que el límite de ciclos monitorizados ({max_tracked}). Longitud máxima observada: {actual_max} pb. Los ciclos adicionales se incluyen en los totales globales pero no en los gráficos por posición.\n"));
                 }
-                SequencingWarning::EmptyFile { path } => {
+                SequencingWarning::FileSkipped { path, reason } => {
                     out.push_str(&trf!(
-                        "- Empty file or no valid reads: {}\n",
-                        "- Archivo vacío o sin lecturas válidas: {}\n",
-                        path.display()
+                        "- Skipped {}: {reason}\n",
+                        "- Se omitió {}: {reason}\n",
+                        path.file_name().unwrap_or_default().to_string_lossy()
                     ));
                 }
                 SequencingWarning::PairFailed {
@@ -40,6 +40,21 @@ pub fn to_markdown(report: &SequencingReport) -> String {
                         "- Sin consenso para la pareja {} / {}: {reason}\n",
                         forward.display(),
                         reverse.display()
+                    ));
+                }
+                SequencingWarning::ConsensusSkipped { reason } => {
+                    out.push_str(&trf!(
+                        "- No consensus: {reason}\n",
+                        "- Sin consenso: {reason}\n"
+                    ));
+                }
+                SequencingWarning::ConsensusPartial { used, sampled } => {
+                    out.push_str(&trf!(
+                        "- The consensus matches {} of {} sampled reads ({:.0}%); the rest may be another locus, contamination or failed reads.\n",
+                        "- El consenso coincide con {} de {} lecturas muestreadas ({:.0}%); el resto puede ser otro locus, contaminación o lecturas fallidas.\n",
+                        used,
+                        sampled,
+                        *used as f32 * 100.0 / *sampled as f32
                     ));
                 }
             }
@@ -137,6 +152,30 @@ pub fn to_markdown(report: &SequencingReport) -> String {
         ));
     }
     out.push('\n');
+
+    if let Some(consensus) = &report.consensus {
+        out.push_str(tr!(
+            "## Consensus sequence\n\n",
+            "## Secuencia consenso\n\n"
+        ));
+        out.push_str(&trf!(
+            "- **Length**: {} bp\n",
+            "- **Longitud**: {} pb\n",
+            consensus.length
+        ));
+        if consensus.kit_removed
+            && let Some(kit) = &consensus.kit_trim
+        {
+            out.push_str(&trf!(
+                "- **Removed**: {}\n",
+                "- **Eliminado**: {}\n",
+                kit.summary()
+            ));
+        }
+        out.push_str("\n```\n");
+        out.push_str(&consensus.to_fasta(&format!("{}_consensus", report.dataset_name)));
+        out.push_str("```\n\n");
+    }
 
     out
 }
@@ -243,6 +282,25 @@ mod tests {
         assert!(md.contains("test"));
         assert!(md.contains("100"));
         assert!(md.contains("Q30"));
+    }
+
+    #[test]
+    fn markdown_has_the_consensus() {
+        let mut report = make_test_report();
+        report.consensus = Some(crate::analysis::sequencing::report::ConsensusSequence {
+            sequence: "ACGT".to_string(),
+            length: 4,
+            quality: vec![30.0; 4],
+            confidence: vec![1.0; 4],
+            coverage: vec![1; 4],
+            ambiguities: vec!['A', 'C', 'G', 'T'],
+            reads_used: 1,
+            reads_sampled: 1,
+            kit_trim: None,
+            kit_removed: false,
+        });
+
+        assert!(to_markdown(&report).contains(">test_consensus\nACGT"));
     }
 
     #[test]

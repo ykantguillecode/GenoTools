@@ -22,7 +22,6 @@ use crate::ui::job::{
 };
 use crate::ui::msa_results_page;
 use crate::ui::msa_results_page::MsaResultsState;
-use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::seqview::{self, DocId, Document};
@@ -64,7 +63,6 @@ pub enum Tab {
     AlignmentResults(Box<AlignmentResultsState>),
     MsaResults(Box<MsaResultsState>),
     SequencingResults(Box<SequencingResultsState>),
-    SequenceEditor(Box<SequenceEditorState>),
 }
 
 impl Tab {
@@ -74,12 +72,10 @@ impl Tab {
 
     /// Documento con cambios sin guardar que se perdería con la pestaña.
     fn unsaved_document(&self) -> Option<&Document> {
-        let document = match self {
-            Self::Sequence(document) => document,
-            Self::SequenceEditor(state) => &state.document,
-            _ => return None,
-        };
-        document.is_dirty().then_some(document)
+        match self {
+            Self::Sequence(document) if document.is_dirty() => Some(document),
+            _ => None,
+        }
     }
 
     fn is_dirty(&self) -> bool {
@@ -142,16 +138,6 @@ impl Tab {
             Self::SequencingResults(state) => {
                 let name = &state.report.dataset_name;
                 trf!("Sequencing: {name}", "Secuenciación: {name}")
-            }
-
-            Self::SequenceEditor(state) => {
-                let name = &state.document.data.sequence.name;
-
-                if state.document.is_dirty() {
-                    format!("{name} •")
-                } else {
-                    name.clone()
-                }
             }
         }
     }

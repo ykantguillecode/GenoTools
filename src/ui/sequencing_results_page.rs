@@ -1,11 +1,13 @@
 //! Sequencing analysis results page.
 
 use crate::analysis::sequencing::histogram::length_bin_label;
+use crate::analysis::sequencing::report::ConsensusSequence;
 use crate::analysis::sequencing::{CycleMetrics, SequencingReport, cycles_to_csv, to_markdown};
 use crate::ui::charts::{
-    ChartHighlight, bar_chart, line_chart, multi_line_chart, seq_colors, stacked_bar_chart,
+    ChartHighlight, bar_chart, grouped, line_chart, multi_line_chart, paint_count_scale,
+    seq_colors, stacked_bar_chart,
 };
-use crate::ui::layout::{icon_button, primary_action, section_header};
+use crate::ui::layout::{ActionKind, action_button, icon_button, primary_action, section_header};
 use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui, Vec2};
@@ -45,14 +47,16 @@ impl SequenceSelection {
 pub struct SequencingResultsState {
     pub report: SequencingReport,
     pub export_error: Option<String>,
-    /// Editable view of the first ABI read with traces.
-    pub editor: Option<SequenceEditorState>,
+    // Una vista por lectura para que las ediciones sobrevivan al cambiar de lectura.
+    pub editors: Vec<SequenceEditorState>,
+    pub selected_read: usize,
     /// Selection in the consensus sequence, also highlighted in the charts.
     consensus_selection: SequenceSelection,
-    /// Document requested from a context menu, consumed by the application.
+    /// Trimmed copy of the consensus, when kit ends were found.
+    consensus_without_kit: Option<ConsensusSequence>,
+    pub keep_kit: bool,
+    /// Document requested from a button or context menu, consumed by the application.
     pending_open: Option<OpenSequenceRequest>,
-    /// Paired consensus to open in the editor, consumed by the application.
-    pending_editor: Option<crate::analysis::sequencing::PairedConsensus>,
 }
 
 impl SequencingResultsState {
@@ -60,12 +64,8 @@ impl SequencingResultsState {
         self.pending_open.take()
     }
 
-    pub fn take_editor_request(&mut self) -> Option<crate::analysis::sequencing::PairedConsensus> {
-        self.pending_editor.take()
-    }
-
     pub fn new(report: SequencingReport) -> Self {
-        let editor = report.reads.iter().find_map(|read| {
+        let editors = report.reads.iter().filter_map(|read| {
             let chromatogram = read.chromatogram.as_ref()?;
 
             if chromatogram.base_positions.is_empty() {
@@ -79,15 +79,35 @@ impl SequencingResultsState {
                 read.name.clone(),
             ))
         });
+        let editors = editors.collect();
+
+        let consensus_without_kit = report
+            .consensus
+            .as_ref()
+            .and_then(ConsensusSequence::without_kit);
 
         Self {
+            consensus_without_kit,
+            keep_kit: false,
             report,
             export_error: None,
-            editor,
+            editors,
+            selected_read: 0,
             consensus_selection: SequenceSelection::default(),
             pending_open: None,
-            pending_editor: None,
         }
+    }
+}
+
+/// The consensus the user sees: without kit ends unless the user keeps them.
+fn shown_consensus<'a>(
+    report: &'a SequencingReport,
+    without_kit: &'a Option<ConsensusSequence>,
+    keep_kit: bool,
+) -> Option<&'a ConsensusSequence> {
+    match without_kit {
+        Some(trimmed) if !keep_kit => Some(trimmed),
+        _ => report.consensus.as_ref(),
     }
 }
 
@@ -103,11 +123,7 @@ fn export_error(path: &Path, contents: &str) -> Option<String> {
         })
 }
 
-fn export_consensus(
-    dataset: &str,
-    consensus: &crate::analysis::sequencing::report::ConsensusSequence,
-    error: &mut Option<String>,
-) {
+fn export_consensus(dataset: &str, consensus: &ConsensusSequence, error: &mut Option<String>) {
     if let Some(path) = FileDialog::new()
         .add_filter("FASTA", &["fasta", "fa", "fas"])
         .set_file_name(format!("{dataset}_consensus.fasta"))
@@ -130,14 +146,7 @@ fn quality_color(score: usize) -> Color32 {
 /// `12,345 bp`, `1.2 Mb`, `3.4 Gb`, with the separators of the UI language.
 fn base_count(bases: u64) -> String {
     if bases < 1_000_000 {
-        let digits = bases.to_string();
-        let mut grouped = String::new();
-        for (index, digit) in digits.chars().enumerate() {
-            if index > 0 && (digits.len() - index).is_multiple_of(3) {
-                grouped.push_str(tr!(",", "."));
-            }
-            grouped.push(digit);
-        }
+        let grouped = grouped(bases);
         return trf!("{grouped} bp", "{grouped} pb");
     }
 
@@ -149,6 +158,11 @@ fn base_count(bases: u64) -> String {
     let value = format!("{:.1}", bases as f64 / scale).replace('.', tr!(".", ","));
 
     format!("{value} {unit}")
+}
+
+/// A fraction as a percentage with the decimal mark of the UI language.
+fn percent(fraction: f64, decimals: usize) -> String {
+    format!("{:.*}%", decimals, fraction * 100.0).replace('.', tr!(".", ","))
 }
 
 /// Show the sequencing results page.
@@ -198,13 +212,370 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
             ui.set_max_width(content_width);
             ui.spacing_mut().item_spacing.y = spacing::SP_SM;
 
-            // SnapGene-style sequence view for the first ABI read.
-            if let Some(editor) = &mut state.editor {
+            // Warnings
+            if !state.report.warnings.is_empty() {
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0, p.warning))
+                    .corner_radius(4.0)
+                    .inner_margin(spacing::SP_SM)
+                    .show(ui, |ui| {
+                        for w in &state.report.warnings {
+                            match w {
+                                crate::analysis::sequencing::SequencingWarning::CycleLimitExceeded { max_tracked, actual_max } => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(trf!("⚠ Reads are longer than the tracked cycle limit ({}). Maximum length: {} bp. Extra cycles count towards the global totals but are not shown in the per-position charts.", "⚠ Lecturas más largas que el límite de ciclos monitorizados ({}). Longitud máxima: {} pb. Los ciclos adicionales se incluyen en los totales globales pero no en los gráficos por posición.",
+                                                max_tracked, actual_max
+                                            ))
+                                            .color(p.warning),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                crate::analysis::sequencing::SequencingWarning::FileSkipped { path, reason } => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(trf!("⚠ Skipped {}: {reason}", "⚠ Se omitió {}: {reason}",
+                                                path.file_name().unwrap_or_default().to_string_lossy()
+                                            ))
+                                            .color(p.warning),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                crate::analysis::sequencing::SequencingWarning::PairFailed { forward, reverse, reason } => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(trf!("⚠ No consensus for pair {} / {}: {reason}", "⚠ Sin consenso para la pareja {} / {}: {reason}",
+                                                forward.display(),
+                                                reverse.display()
+                                            ))
+                                            .color(p.warning),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                crate::analysis::sequencing::SequencingWarning::ConsensusSkipped { reason } => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(trf!("⚠ No consensus: {reason}", "⚠ Sin consenso: {reason}"))
+                                                .color(p.warning),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                crate::analysis::sequencing::SequencingWarning::ConsensusPartial { used, sampled } => {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(trf!("⚠ The consensus matches {} of {} sampled reads ({:.0}%); the rest may be another locus, contamination or failed reads.", "⚠ El consenso coincide con {} de {} lecturas muestreadas ({:.0}%); el resto puede ser otro locus, contaminación o lecturas fallidas.",
+                                                used,
+                                                sampled,
+                                                *used as f32 * 100.0 / *sampled as f32
+                                            ))
+                                            .color(p.warning),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(spacing::SP_MD);
+            }
+
+            // Summary cards
+            section_header(ui, tr!("Summary", "Resumen"));
+            ui.add_space(spacing::SP_XS);
+
+            let totals = &state.report.totals;
+            let cards = [
+                (tr!("Reads", "Lecturas"), grouped(totals.reads)),
+                ("Bases", base_count(totals.bases)),
+                (tr!("Mean length", "Long. media"), trf!("{:.0} bp", "{:.0} pb", totals.mean_length)),
+                ("GC", percent(totals.gc_fraction, 1)),
+                ("Q30", percent(totals.q30_fraction, 1)),
+                (tr!("Fidelity", "Fidelidad"), percent(totals.mean_fidelity, 2)),
+            ];
+
+            let gap = spacing::SP_SM;
+            let card_width = 110.0 + spacing::SP_MD * 2.0;
+            let per_row = (((content_width + gap) / (card_width + gap)).floor() as usize)
+                .clamp(1, cards.len());
+
+            for (row_index, row) in cards.chunks(per_row).enumerate() {
+                if row_index > 0 {
+                    ui.add_space(gap);
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (label, value) in row {
+                        egui::Frame::new()
+                            .fill(p.surface)
+                            .stroke(egui::Stroke::new(1.0, p.border))
+                            .corner_radius(6.0)
+                            .inner_margin(spacing::SP_MD)
+                            .show(ui, |ui| {
+                                ui.set_width(110.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new(value.as_str())
+                                            .size(20.0)
+                                            .color(p.fg)
+                                            .strong(),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(*label)
+                                            .size(12.0)
+                                            .color(p.fg_muted),
+                                    );
+                                });
+                            });
+                    }
+                });
+            }
+
+            ui.add_space(spacing::SP_LG);
+
+            // Consensus sequence
+            if let Some(consensus) = shown_consensus(
+                &state.report,
+                &state.consensus_without_kit,
+                state.keep_kit,
+            ) {
+                section_header(ui, tr!("Consensus sequence", "Secuencia consenso"));
+                ui.add_space(spacing::SP_XS);
+
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(4.0)
+                    .inner_margin(spacing::SP_MD)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} pb", consensus.length)).size(13.0).color(p.fg));
+                        if consensus.reads_sampled > 0 {
+                            ui.weak(trf!("Aligned from {} of {} sampled reads. Ends covered by one strand only (such as ligation adapters) are trimmed.", "Alineado a partir de {} de {} lecturas muestreadas. Se recortan los extremos que cubre una sola hebra (como los adaptadores de ligación).",
+                                consensus.reads_used,
+                                consensus.reads_sampled
+                            ));
+                        }
+                        if state.consensus_without_kit.is_some()
+                            && let Some(full) = &state.report.consensus
+                            && let Some(kit) = &full.kit_trim
+                        {
+                            let mut remove = !state.keep_kit;
+                            let label = tr!("Remove ONT barcodes and tails", "Quitar códigos de barras y colas de ONT");
+                            if ui.checkbox(&mut remove, label).changed() {
+                                state.keep_kit = !remove;
+                                // Los índices pertenecen a la otra copia.
+                                state.consensus_selection = SequenceSelection::default();
+                                ui.ctx().request_repaint();
+                            }
+                            ui.weak(kit.summary()).on_hover_text(trf!(
+                                "Start: {}\nEnd: {}",
+                                "Inicio: {}\nFinal: {}",
+                                &full.sequence[..kit.start],
+                                &full.sequence[full.sequence.len() - kit.end..]
+                            ));
+                        }
+                        ui.add_space(spacing::SP_SM);
+
+                        // Selectable sequence display, wrapped to the panel width.
+                        let consensus_name = trf!("{} (consensus)", "{} (consenso)", state.report.dataset_name);
+                        if let Some(request) = selectable_sequence_text(
+                            ui,
+                            &consensus.sequence,
+                            ui.available_width(),
+                            p.fg,
+                            &mut state.consensus_selection,
+                            &consensus_name,
+                        ) {
+                            open_request = Some(request);
+                        }
+
+                        if let Some((lo, hi)) = state.consensus_selection.range() {
+                            ui.weak(trf!("Selection: {}–{} · {} bp", "Selección: {}–{} · {} pb",
+                                lo + 1,
+                                hi + 1,
+                                hi - lo + 1
+                            ));
+                        }
+
+                        ui.add_space(spacing::SP_SM);
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = spacing::SP_SM;
+                            if primary_action(ui, open_consensus_label()) {
+                                open_request = Some(OpenSequenceRequest {
+                                    name: consensus_name.clone(),
+                                    sequence: consensus.sequence.clone(),
+                                });
+                            }
+                            if action_button(ui, tr!("Export consensus (FASTA)", "Exportar consenso (FASTA)"), ActionKind::Secondary, true).clicked() {
+                                export_consensus(&state.report.dataset_name, consensus, &mut state.export_error);
+                            }
+                        });
+
+                        // Quality/confidence chart
+                        if !consensus.quality.is_empty() {
+                            ui.add_space(spacing::SP_MD);
+                            ui.label(RichText::new(tr!("Consensus quality and confidence by position", "Calidad y confianza consenso por posición")).size(13.0).color(p.fg));
+                            let consensus_highlight = state
+                                .consensus_selection
+                                .range()
+                                .map(|(start, end)| ChartHighlight::new(start, end));
+                            multi_line_chart(
+                                ui,
+                                &[
+                                    (tr!("Mean quality (Phred)", "Calidad media (Phred)"), &consensus.quality, seq_colors::MEAN_Q),
+                                    (tr!("Confidence", "Confianza"), &consensus.confidence.iter().map(|c| c * 100.0).collect::<Vec<_>>(), seq_colors::FIDELITY),
+                                ],
+                                tr!("Position", "Posición"),
+                                "Phred / %",
+                                Some((0.0, 100.0)),
+                                &[],
+                                180.0,
+                                false,
+                                consensus_highlight,
+                            );
+                        }
+                    });
+
+                ui.add_space(spacing::SP_LG);
+            }
+
+            // Paired-read consensuses
+            if !state.report.paired_consensuses.is_empty() {
+                section_header(ui, tr!("Paired consensus sequences (Forward/Reverse)", "Consensos pareados (directo/inverso)"));
+                ui.add_space(spacing::SP_XS);
+
+                for paired in &state.report.paired_consensuses {
+                    let paired_name = trf!("{} (consensus)", "{} (consenso)", paired.name);
+                    let paired_response = egui::Frame::new()
+                        .fill(p.surface)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(4.0)
+                        .inner_margin(spacing::SP_MD)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(&paired.name).size(14.0).color(p.fg).strong());
+                            ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} pb", paired.sequence.len())).size(13.0).color(p.fg));
+                            ui.weak(tr!("Low-quality ends trimmed (Mott, error limit 0.05).", "Extremos de baja calidad recortados (Mott, límite de error 0,05)."));
+                            ui.add_space(spacing::SP_SM);
+
+                            // Sequence display
+                            sequence_text(ui, &paired.sequence, ui.available_width(), p.fg);
+
+                            ui.add_space(spacing::SP_SM);
+
+                            // Quality/confidence chart
+                            if !paired.quality.is_empty() {
+                                ui.add_space(spacing::SP_MD);
+                                ui.label(RichText::new(tr!("Quality and confidence by position", "Calidad y confianza por posición")).size(13.0).color(p.fg));
+                                multi_line_chart(
+                                    ui,
+                                    &[
+                                        (tr!("Base quality (Phred)", "Calidad de la base (Phred)"), &paired.quality, seq_colors::MEAN_Q),
+                                        (tr!("Base confidence", "Confianza de la base"), &paired.confidence.iter().map(|c| c * 100.0).collect::<Vec<_>>(), seq_colors::FIDELITY),
+                                    ],
+                                    tr!("Position", "Posición"),
+                                    "Phred / %",
+                                    Some((0.0, 100.0)),
+                                    &[],
+                                    180.0,
+                                    false,
+                                    None,
+                                );
+                            }
+
+                            // Coverage chart
+                            if !paired.coverage.is_empty() {
+                                ui.add_space(spacing::SP_MD);
+                                ui.label(RichText::new(tr!("Coverage by position (1=one read, 2=both)", "Cobertura por posición (1=una lectura, 2=ambas)")).size(13.0).color(p.fg));
+                                let cov_data: Vec<f32> = paired.coverage.iter().map(|&c| c as f32).collect();
+                                line_chart(
+                                    ui,
+                                    &[(tr!("Coverage", "Cobertura"), &cov_data, seq_colors::BASE_A)],
+                                    tr!("Position", "Posición"),
+                                    tr!("Coverage", "Cobertura"),
+                                    Some((0.0, 3.0)),
+                                    &[],
+                                    120.0,
+                                    None,
+                                );
+                            }
+
+                            ui.add_space(spacing::SP_MD);
+                            if primary_action(ui, tr!("Open consensus in a new tab", "Abrir consenso en una pestaña nueva")) {
+                                open_request = Some(OpenSequenceRequest {
+                                    name: paired_name.clone(),
+                                    sequence: paired.sequence.clone(),
+                                });
+                            }
+                        })
+                        .response;
+
+                    let paired_sequence = paired.sequence.clone();
+                    let mut paired_request = None;
+                    paired_response.container_context_menu(|ui| {
+                        ui.label(RichText::new(&paired_name).strong());
+                        ui.weak(trf!("{} bp", "{} pb", paired_sequence.len()));
+                        ui.separator();
+                        if ui.button(tr!("Open paired consensus in sequence viewer", "Abrir pareado en el visor normal")).clicked() {
+                            paired_request = Some(OpenSequenceRequest {
+                                name: paired_name.clone(),
+                                sequence: paired_sequence.clone(),
+                            });
+                            ui.close();
+                        }
+                    });
+                    if let Some(request) = paired_request {
+                        open_request = Some(request);
+                    }
+
+                    ui.add_space(spacing::SP_MD);
+                }
+
+                ui.add_space(spacing::SP_LG);
+            }
+
+            // SnapGene-style sequence view for the selected ABI read.
+            if !state.editors.is_empty() {
                 section_header(
                     ui,
                     tr!("Sequence and chromatogram", "Secuencia y electroferograma"),
                 );
                 ui.add_space(spacing::SP_XS);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = spacing::SP_SM;
+                    if state.editors.len() > 1 {
+                        ui.label(tr!("Read", "Lectura"));
+                        let name = |editor: &SequenceEditorState| {
+                            editor.document.data.sequence.name.clone()
+                        };
+                        egui::ComboBox::from_id_salt("sequencing_read")
+                            .selected_text(name(&state.editors[state.selected_read]))
+                            .show_ui(ui, |ui| {
+                                for (index, editor) in state.editors.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut state.selected_read,
+                                        index,
+                                        name(editor),
+                                    );
+                                }
+                            });
+                    }
+                    let label = tr!("Open read in a new tab", "Abrir lectura en una pestaña nueva");
+                    if action_button(ui, label, ActionKind::Secondary, true).clicked() {
+                        let read = &state.editors[state.selected_read].document.data.sequence;
+                        open_request = Some(OpenSequenceRequest {
+                            name: read.name.clone(),
+                            sequence: read.residues.clone(),
+                        });
+                    }
+                });
+                let editor = &mut state.editors[state.selected_read];
 
                 let response = egui::Frame::new()
                     .fill(p.surface)
@@ -268,281 +639,14 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                     }
                 });
 
-                ui.add_space(spacing::SP_MD);
-            }
-
-            // Warnings
-            if !state.report.warnings.is_empty() {
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(egui::Stroke::new(1.0, p.warning))
-                    .corner_radius(4.0)
-                    .inner_margin(spacing::SP_SM)
-                    .show(ui, |ui| {
-                        for w in &state.report.warnings {
-                            match w {
-                                crate::analysis::sequencing::SequencingWarning::CycleLimitExceeded { max_tracked, actual_max } => {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(trf!("⚠ Reads are longer than the tracked cycle limit ({}). Maximum length: {} bp. Extra cycles count towards the global totals but are not shown in the per-position charts.", "⚠ Lecturas más largas que el límite de ciclos monitorizados ({}). Longitud máxima: {} pb. Los ciclos adicionales se incluyen en los totales globales pero no en los gráficos por posición.",
-                                                max_tracked, actual_max
-                                            ))
-                                            .color(p.warning),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                                crate::analysis::sequencing::SequencingWarning::EmptyFile { path } => {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(trf!("⚠ Empty file or no valid reads: {}", "⚠ Archivo vacío o sin lecturas válidas: {}",
-                                                path.display()
-                                            ))
-                                            .color(p.warning),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                                crate::analysis::sequencing::SequencingWarning::PairFailed { forward, reverse, reason } => {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(trf!("⚠ No consensus for pair {} / {}: {reason}", "⚠ Sin consenso para la pareja {} / {}: {reason}",
-                                                forward.display(),
-                                                reverse.display()
-                                            ))
-                                            .color(p.warning),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            }
-                        }
-                    });
-                ui.add_space(spacing::SP_MD);
-            }
-
-            // Summary cards
-            section_header(ui, tr!("Summary", "Resumen"));
-            ui.add_space(spacing::SP_XS);
-
-            let totals = &state.report.totals;
-            let cards = [
-                (tr!("Reads", "Lecturas"), totals.reads.to_string()),
-                ("Bases", base_count(totals.bases)),
-                (tr!("Mean length", "Long. media"), trf!("{:.0} bp", "{:.0} pb", totals.mean_length)),
-                ("GC", format!("{:.1}%", totals.gc_fraction * 100.0)),
-                ("Q30", format!("{:.1}%", totals.q30_fraction * 100.0)),
-                (tr!("Fidelity", "Fidelidad"), format!("{:.2}%", totals.mean_fidelity * 100.0)),
-            ];
-
-            let gap = spacing::SP_SM;
-            let card_width = 110.0 + spacing::SP_MD * 2.0;
-            let per_row = (((content_width + gap) / (card_width + gap)).floor() as usize)
-                .clamp(1, cards.len());
-
-            for (row_index, row) in cards.chunks(per_row).enumerate() {
-                if row_index > 0 {
-                    ui.add_space(gap);
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for (label, value) in row {
-                        egui::Frame::new()
-                            .fill(p.surface)
-                            .stroke(egui::Stroke::new(1.0, p.border))
-                            .corner_radius(6.0)
-                            .inner_margin(spacing::SP_MD)
-                            .show(ui, |ui| {
-                                ui.set_width(110.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new(value.as_str())
-                                            .size(20.0)
-                                            .color(p.fg)
-                                            .strong(),
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.label(
-                                        RichText::new(*label)
-                                            .size(12.0)
-                                            .color(p.fg_muted),
-                                    );
-                                });
-                            });
-                    }
-                });
-            }
-
-            ui.add_space(spacing::SP_LG);
-
-            // Consensus sequence
-            if let Some(consensus) = &state.report.consensus {
-                section_header(ui, tr!("Consensus sequence", "Secuencia consenso"));
-                ui.add_space(spacing::SP_XS);
-
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(4.0)
-                    .inner_margin(spacing::SP_MD)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} pb", consensus.length)).size(13.0).color(p.fg));
-                        ui.add_space(spacing::SP_SM);
-
-                        // Selectable sequence display, wrapped to the panel width.
-                        let consensus_name = trf!("{} (consensus)", "{} (consenso)", state.report.dataset_name);
-                        if let Some(request) = selectable_sequence_text(
-                            ui,
-                            &consensus.sequence,
-                            ui.available_width(),
-                            p.fg,
-                            &mut state.consensus_selection,
-                            &consensus_name,
-                        ) {
-                            open_request = Some(request);
-                        }
-
-                        if let Some((lo, hi)) = state.consensus_selection.range() {
-                            ui.weak(trf!("Selection: {}–{} · {} bp", "Selección: {}–{} · {} pb",
-                                lo + 1,
-                                hi + 1,
-                                hi - lo + 1
-                            ));
-                        }
-
-                        ui.add_space(spacing::SP_SM);
-
-                        // Export consensus FASTA
-                        if primary_action(ui, tr!("Export consensus (FASTA)", "Exportar consenso (FASTA)")) {
-                            export_consensus(&state.report.dataset_name, consensus, &mut state.export_error);
-                        }
-
-                        // Quality/confidence chart
-                        if !consensus.quality.is_empty() {
-                            ui.add_space(spacing::SP_MD);
-                            ui.label(RichText::new(tr!("Consensus quality and confidence by position", "Calidad y confianza consenso por posición")).size(13.0).color(p.fg));
-                            let consensus_highlight = state
-                                .consensus_selection
-                                .range()
-                                .map(|(start, end)| ChartHighlight::new(start, end));
-                            multi_line_chart(
-                                ui,
-                                &[
-                                    (tr!("Mean quality (Phred)", "Calidad media (Phred)"), &consensus.quality, seq_colors::MEAN_Q),
-                                    (tr!("Confidence", "Confianza"), &consensus.confidence.iter().map(|c| c * 100.0).collect::<Vec<_>>(), seq_colors::FIDELITY),
-                                ],
-                                tr!("Position", "Posición"),
-                                tr!("Value", "Valor"),
-                                Some((0.0, 100.0)),
-                                &[],
-                                180.0,
-                                false,
-                                consensus_highlight,
-                            );
-                        }
-                    });
-
                 ui.add_space(spacing::SP_LG);
             }
 
-            // Paired-read consensuses
-            if !state.report.paired_consensuses.is_empty() {
-                section_header(ui, tr!("Paired consensus sequences (Forward/Reverse)", "Consensos pareados (directo/inverso)"));
-                ui.add_space(spacing::SP_XS);
-
-                for (idx, paired) in state.report.paired_consensuses.iter().enumerate() {
-                    let paired_response = egui::Frame::new()
-                        .fill(p.surface)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .corner_radius(4.0)
-                        .inner_margin(spacing::SP_MD)
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(trf!("Pair {}", "Pareado {}", idx + 1)).size(14.0).color(p.fg).strong());
-                            ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} pb", paired.sequence.len())).size(13.0).color(p.fg));
-                            ui.add_space(spacing::SP_SM);
-
-                            // Sequence display
-                            sequence_text(ui, &paired.sequence, content_width, p.fg);
-
-                            ui.add_space(spacing::SP_SM);
-
-                            // Quality/confidence chart
-                            if !paired.quality.is_empty() {
-                                ui.add_space(spacing::SP_MD);
-                                ui.label(RichText::new(tr!("Quality and confidence by position", "Calidad y confianza por posición")).size(13.0).color(p.fg));
-                                multi_line_chart(
-                                    ui,
-                                    &[
-                                        (tr!("Base quality (Phred)", "Calidad de la base (Phred)"), &paired.quality, seq_colors::MEAN_Q),
-                                        (tr!("Base confidence", "Confianza de la base"), &paired.confidence.iter().map(|c| c * 100.0).collect::<Vec<_>>(), seq_colors::FIDELITY),
-                                    ],
-                                    tr!("Position", "Posición"),
-                                    "Phred / %",
-                                    Some((0.0, 100.0)),
-                                    &[],
-                                    180.0,
-                                    false,
-                                    None,
-                                );
-                            }
-
-                            // Coverage chart
-                            if !paired.coverage.is_empty() {
-                                ui.add_space(spacing::SP_MD);
-                                ui.label(RichText::new(tr!("Coverage by position (1=one read, 2=both)", "Cobertura por posición (1=una lectura, 2=ambas)")).size(13.0).color(p.fg));
-                                let cov_data: Vec<f32> = paired.coverage.iter().map(|&c| c as f32).collect();
-                                line_chart(
-                                    ui,
-                                    &[(tr!("Coverage", "Cobertura"), &cov_data, seq_colors::BASE_A)],
-                                    tr!("Position", "Posición"),
-                                    tr!("Coverage", "Cobertura"),
-                                    Some((0.0, 3.0)),
-                                    &[],
-                                    100.0,
-                                    None,
-                                );
-                            }
-
-                            // Open in Editor button
-                            ui.add_space(spacing::SP_MD);
-                            if primary_action(ui, &trf!("Open in editor (Pair {})", "Abrir en editor (Pareado {})", idx + 1)) {
-                                state.pending_editor = Some(paired.clone());
-                            }
-                        })
-                        .response;
-
-                    let paired_name = trf!("{} (paired consensus {})", "{} (consenso pareado {})",
-                        state.report.dataset_name,
-                        idx + 1
-                    );
-                    let paired_sequence = paired.sequence.clone();
-                    let mut paired_request = None;
-                    paired_response.container_context_menu(|ui| {
-                        ui.label(RichText::new(&paired_name).strong());
-                        ui.weak(trf!("{} bp", "{} pb", paired_sequence.len()));
-                        ui.separator();
-                        if ui.button(tr!("Open paired consensus in sequence viewer", "Abrir pareado en el visor normal")).clicked() {
-                            paired_request = Some(OpenSequenceRequest {
-                                name: paired_name.clone(),
-                                sequence: paired_sequence.clone(),
-                            });
-                            ui.close();
-                        }
-                    });
-                    if let Some(request) = paired_request {
-                        open_request = Some(request);
-                    }
-
-                    ui.add_space(spacing::SP_MD);
-                }
-
-                ui.add_space(spacing::SP_LG);
-            }
-
+            // Consensus positions are not read cycles: only the read selection applies.
             let highlight = state
-                .consensus_selection
-                .range()
-                .or_else(|| state.editor.as_ref().and_then(SequenceEditorState::selection))
+                .editors
+                .get(state.selected_read)
+                .and_then(SequenceEditorState::selection)
                 .map(|(start, end)| ChartHighlight::new(start, end));
 
             // Quality per position
@@ -612,7 +716,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                         (tr!("Other", "Otro"), &other_data, seq_colors::BASE_OTHER),
                     ],
                     tr!("Cycle", "Ciclo"),
-                    tr!("Frequency", "Frecuencia"),
+                    "Bases",
                     200.0,
                     highlight,
                 );
@@ -673,7 +777,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                 .filter(|(_, c)| **c > 0)
                 .map(|(i, &c)| (length_bin_label(i), c))
                 .collect();
-            bar_chart(ui, &len_bins, tr!("Length (bp)", "Longitud (pb)"), tr!("Frequency", "Frecuencia"), 180.0, seq_colors::LENGTH_BAR);
+            bar_chart(ui, &len_bins, tr!("Length (bp)", "Longitud (pb)"), tr!("Reads", "Lecturas"), 180.0, seq_colors::LENGTH_BAR);
 
             ui.add_space(spacing::SP_MD);
 
@@ -691,7 +795,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                 .collect();
 
             if !colored_bins.is_empty() {
-                draw_colored_bar_chart(ui, &colored_bins, tr!("Phred quality", "Calidad Phred"), tr!("Frequency", "Frecuencia"), 180.0);
+                draw_colored_bar_chart(ui, &colored_bins, tr!("Phred quality", "Calidad Phred"), "Bases", 180.0);
             }
 
             ui.add_space(spacing::SP_MD);
@@ -704,7 +808,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                 .filter(|(_, c)| **c > 0)
                 .map(|(i, &c)| (format!("{}%", i), c))
                 .collect();
-            bar_chart(ui, &gc_bins, "GC %", tr!("Frequency", "Frecuencia"), 180.0, seq_colors::GC_BAR);
+            bar_chart(ui, &gc_bins, "GC %", tr!("Reads", "Lecturas"), 180.0, seq_colors::GC_BAR);
 
             ui.add_space(spacing::SP_LG);
 
@@ -718,7 +822,8 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                 .corner_radius(4.0)
                 .inner_margin(spacing::SP_SM)
                 .show(ui, |ui| {
-                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                    // Sin sal propia comparte ID con el desplazamiento del visor de la lectura.
+                    egui::ScrollArea::horizontal().id_salt("files_scroll").show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = spacing::SP_MD;
                         egui::Grid::new("files_table")
                             .striped(true)
@@ -731,11 +836,11 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
 
                                 for f in &state.report.files {
                                     ui.label(f.path.file_name().unwrap_or_default().to_string_lossy().to_string());
-                                    ui.label(f.reads.to_string());
-                                    ui.label(f.bases.to_string());
+                                    ui.label(grouped(f.reads));
+                                    ui.label(grouped(f.bases));
                                     ui.label(trf!("{:.0} bp", "{:.0} pb", f.mean_length));
-                                    ui.label(format!("{:.1}%", f.gc_fraction * 100.0));
-                                    ui.label(format!("{:.1}%", f.q30_fraction * 100.0));
+                                    ui.label(percent(f.gc_fraction, 1));
+                                    ui.label(percent(f.q30_fraction, 1));
                                     ui.end_row();
                                 }
                             });
@@ -751,17 +856,26 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = spacing::SP_SM;
 
-                if primary_action(ui, tr!("Export report (Markdown)", "Exportar informe (Markdown)"))
+                if action_button(ui, tr!("Export report (Markdown)", "Exportar informe (Markdown)"), ActionKind::Secondary, true).clicked()
                     && let Some(path) = FileDialog::new()
                         .add_filter("Markdown", &["md"])
                         .set_file_name(format!("{}_sequencing_report.md", state.report.dataset_name))
                         .save_file()
                     {
-                        let md = to_markdown(&state.report);
+                        let report = SequencingReport {
+                            consensus: shown_consensus(
+                                &state.report,
+                                &state.consensus_without_kit,
+                                state.keep_kit,
+                            )
+                            .cloned(),
+                            ..state.report.clone()
+                        };
+                        let md = to_markdown(&report);
                         state.export_error = export_error(&path, &md);
                     }
 
-                if primary_action(ui, tr!("Export metrics (CSV)", "Exportar métricas (CSV)"))
+                if action_button(ui, tr!("Export metrics (CSV)", "Exportar métricas (CSV)"), ActionKind::Secondary, true).clicked()
                     && let Some(path) = FileDialog::new()
                         .add_filter("CSV", &["csv"])
                         .set_file_name(format!("{}_cycles.csv", state.report.dataset_name))
@@ -770,12 +884,6 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
                         let csv = cycles_to_csv(&state.report);
                         state.export_error = export_error(&path, &csv);
                     }
-
-                if let Some(consensus) = &state.report.consensus
-                    && primary_action(ui, tr!("Export consensus (FASTA)", "Exportar consenso (FASTA)"))
-                {
-                    export_consensus(&state.report.dataset_name, consensus, &mut state.export_error);
-                }
             });
 
             if let Some(error) = &state.export_error {
@@ -990,6 +1098,28 @@ fn selectable_sequence_text(
             });
             ui.close();
         }
+
+        ui.separator();
+        if ui
+            .button(tr!("Copy sequence", "Copiar secuencia"))
+            .clicked()
+        {
+            ui.ctx().copy_text(sequence.to_owned());
+            ui.close();
+        }
+        if let Some((lo, hi)) = selected
+            && ui
+                .button(trf!(
+                    "Copy selection {}–{}",
+                    "Copiar selección {}–{}",
+                    lo + 1,
+                    hi + 1
+                ))
+                .clicked()
+        {
+            ui.ctx().copy_text(sequence[lo..=hi].to_owned());
+            ui.close();
+        }
     });
 
     request
@@ -1053,7 +1183,7 @@ fn draw_colored_bar_chart(
 
     let margin_left = 55.0;
     let margin_bottom = 35.0;
-    let margin_top = 15.0;
+    let margin_top = 24.0;
     let margin_right = 15.0;
 
     let plot_rect = Rect::from_min_max(
@@ -1061,7 +1191,9 @@ fn draw_colored_bar_chart(
         Pos2::new(rect.max.x - margin_right, rect.max.y - margin_bottom),
     );
 
-    let max_count = bins.iter().map(|(_, v, _)| *v).max().unwrap_or(1) as f32;
+    let max = bins.iter().map(|(_, v, _)| *v).max().unwrap_or(1);
+    paint_count_scale(&painter, plot_rect, max, p.fg_muted);
+    let max_count = max as f32;
     let slot_width = plot_rect.width() / bins.len() as f32;
     let bar_width = slot_width * 0.8;
     let label_step = (bins.len() / 10).max(1);
@@ -1098,8 +1230,8 @@ fn draw_colored_bar_chart(
 
     // Axis labels
     painter.text(
-        Pos2::new(rect.min.x + 8.0, rect.min.y + rect.height() / 2.0),
-        egui::Align2::LEFT_CENTER,
+        rect.min + Vec2::new(8.0, 4.0),
+        egui::Align2::LEFT_TOP,
         y_label,
         egui::FontId::proportional(11.0),
         p.fg,
@@ -1206,7 +1338,7 @@ mod tests {
         let report = make_test_report();
         let state = SequencingResultsState::new(report);
         assert_eq!(state.report.dataset_name, "test");
-        assert!(state.editor.is_none());
+        assert!(state.editors.is_empty());
     }
 
     #[test]
@@ -1214,6 +1346,7 @@ mod tests {
         let mut report = make_test_report();
         report.reads = vec![SequencingReadView {
             name: "A_forward".to_string(),
+            path: PathBuf::from("A_forward.ab1"),
             sequence: "ACGT".to_string(),
             quality: vec![30; 4],
             chromatogram: Some(ChromatogramData {
@@ -1226,7 +1359,303 @@ mod tests {
         }];
 
         let state = SequencingResultsState::new(report);
-        assert!(state.editor.is_some());
+        assert_eq!(state.editors.len(), 1);
+    }
+
+    fn results_harness(
+        report: SequencingReport,
+    ) -> egui_kittest::Harness<'static, (SequencingResultsState, Option<OpenSequenceRequest>)> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 1600.0))
+            .with_accessibility_check(false)
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, (state, request)| {
+                    show(ui, state);
+                    if let Some(new) = state.take_open_request() {
+                        *request = Some(new);
+                    }
+                },
+                (SequencingResultsState::new(report), None),
+            )
+    }
+
+    #[test]
+    fn read_selector_switches_reads() {
+        use egui_kittest::kittest::Queryable;
+
+        let read = |name: &str| SequencingReadView {
+            name: name.to_string(),
+            path: PathBuf::from(format!("{name}.ab1")),
+            sequence: "ACGT".to_string(),
+            quality: vec![30; 4],
+            chromatogram: Some(ChromatogramData {
+                a: vec![1; 40],
+                c: vec![1; 40],
+                g: vec![1; 40],
+                t: vec![1; 40],
+                base_positions: vec![0.0, 10.0, 20.0, 30.0],
+            }),
+        };
+        let mut report = make_test_report();
+        report.reads = vec![read("A_forward"), read("A_reverse")];
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.editors.len(), 2);
+
+        harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+        harness.run_steps(3);
+        harness.get_by_label("A_reverse").click();
+        harness.run_steps(3);
+
+        assert_eq!(harness.state().0.selected_read, 1);
+    }
+
+    #[test]
+    fn read_button_opens_the_edited_residues() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = make_test_report();
+        report.reads = vec![SequencingReadView {
+            name: "A_forward".to_string(),
+            path: PathBuf::from("A_forward.ab1"),
+            sequence: "ACGT".to_string(),
+            quality: vec![30; 4],
+            chromatogram: Some(ChromatogramData {
+                a: vec![1; 40],
+                c: vec![1; 40],
+                g: vec![1; 40],
+                t: vec![1; 40],
+                base_positions: vec![0.0, 10.0, 20.0, 30.0],
+            }),
+        }];
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        harness.state_mut().0.editors[0]
+            .document
+            .data
+            .sequence
+            .residues = "ACGTA".to_string();
+
+        harness.get_by_label("Open read in a new tab").click();
+        harness.run_steps(3);
+
+        let request = harness.state().1.as_ref().expect("open request");
+        assert_eq!(request.name, "A_forward");
+        assert_eq!(request.sequence, "ACGTA");
+    }
+
+    #[test]
+    fn warnings_come_before_the_chromatogram() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = make_test_report();
+        report.reads = vec![SequencingReadView {
+            name: "A_forward".to_string(),
+            path: PathBuf::from("A_forward.ab1"),
+            sequence: "ACGT".to_string(),
+            quality: vec![30; 4],
+            chromatogram: Some(ChromatogramData {
+                a: vec![1; 40],
+                c: vec![1; 40],
+                g: vec![1; 40],
+                t: vec![1; 40],
+                base_positions: vec![0.0, 10.0, 20.0, 30.0],
+            }),
+        }];
+        report.warnings = vec![
+            crate::analysis::sequencing::SequencingWarning::ConsensusPartial {
+                used: 1,
+                sampled: 2,
+            },
+        ];
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+
+        let warning = harness
+            .get_by_label_contains("The consensus matches")
+            .rect();
+        let chromatogram = harness.get_by_label("Sequence and chromatogram").rect();
+        assert!(warning.top() < chromatogram.top());
+    }
+
+    #[test]
+    fn consensus_button_requests_open() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = make_test_report();
+        report.consensus = Some(crate::analysis::sequencing::report::ConsensusSequence {
+            sequence: "ACGT".to_string(),
+            length: 4,
+            quality: vec![30.0; 4],
+            confidence: vec![1.0; 4],
+            coverage: vec![1; 4],
+            ambiguities: vec!['A', 'C', 'G', 'T'],
+            reads_used: 0,
+            reads_sampled: 0,
+            kit_trim: None,
+            kit_removed: false,
+        });
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+
+        harness.get_by_label(open_consensus_label()).click();
+        harness.run_steps(3);
+
+        let request = harness.state().1.as_ref().expect("open request");
+        assert_eq!(request.sequence, "ACGT");
+    }
+
+    #[test]
+    fn consensus_card_shows_read_support() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = make_test_report();
+        report.consensus = Some(crate::analysis::sequencing::report::ConsensusSequence {
+            sequence: "ACGT".to_string(),
+            length: 4,
+            quality: vec![30.0; 4],
+            confidence: vec![1.0; 4],
+            coverage: vec![1; 4],
+            ambiguities: vec!['A', 'C', 'G', 'T'],
+            reads_used: 23,
+            reads_sampled: 25,
+            kit_trim: None,
+            kit_removed: false,
+        });
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+
+        harness.get_by_label_contains("23 of 25");
+    }
+
+    #[test]
+    fn paired_button_requests_a_document() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = make_test_report();
+        report.paired_consensuses = vec![crate::analysis::sequencing::report::PairedConsensus {
+            name: "A_forward + A_reverse".to_string(),
+            sequence: "ACMGT".to_string(),
+            quality: vec![30.0; 5],
+            confidence: vec![1.0; 5],
+            coverage: vec![2; 5],
+        }];
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+
+        harness.get_by_label("Open consensus in a new tab").click();
+        harness.run_steps(3);
+
+        let request = harness.state().1.as_ref().expect("open request");
+        assert_eq!(request.name, "A_forward + A_reverse (consensus)");
+        assert_eq!(request.sequence, "ACMGT");
+    }
+
+    const KIT_INSERT: &str = "GATTCAGGCATAGCTTACGGATCCAGTTGACACGTAGGCTAACCGTTAGCAATGCGTCAT";
+
+    /// BC07 + tails around `KIT_INSERT`, 49 bases per end.
+    fn kit_report() -> SequencingReport {
+        let bc07 = "GTGTTACCGTGGGAATGAATCCTT";
+        let rc = |s| crate::analysis::iupac::reverse_complement(s, false);
+        let sequence = format!(
+            "GAC{bc07}TTTCTGTTGGTGCTGATATTGC{KIT_INSERT}{}{}GTC",
+            rc("ACTTGCCTGTCGCTCTATCTTC"),
+            rc(bc07)
+        );
+        let len = sequence.len();
+        let mut report = make_test_report();
+        report.consensus = Some(ConsensusSequence {
+            length: len,
+            quality: vec![30.0; len],
+            confidence: vec![1.0; len],
+            coverage: vec![1; len],
+            ambiguities: sequence.chars().collect(),
+            sequence,
+            reads_used: 23,
+            reads_sampled: 25,
+            kit_trim: Some(crate::analysis::sequencing::report::KitTrim {
+                start: 49,
+                end: 49,
+                ..Default::default()
+            }),
+            kit_removed: false,
+        });
+        report
+    }
+
+    #[test]
+    fn kit_toggle_switches_the_shown_consensus() {
+        use egui_kittest::kittest::Queryable;
+
+        let report = kit_report();
+        let full = report.consensus.as_ref().unwrap().sequence.clone();
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+
+        harness.get_by_label(open_consensus_label()).click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().1.as_ref().unwrap().sequence, KIT_INSERT);
+
+        harness
+            .get_by_label("Remove ONT barcodes and tails")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label(open_consensus_label()).click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().1.as_ref().unwrap().sequence, full);
+    }
+
+    #[test]
+    fn kit_toggle_hidden_without_kit_ends() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = kit_report();
+        report.consensus.as_mut().unwrap().kit_trim = None;
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+
+        harness.get_by_label(open_consensus_label());
+        assert!(
+            harness
+                .query_by_label("Remove ONT barcodes and tails")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn copy_sequence_copies_the_shown_consensus() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = results_harness(kit_report());
+        harness.run_steps(3);
+
+        // El texto está pintado, sin etiqueta: se pulsa justo debajo del resumen del kit.
+        let summary = harness.get_by_label_contains("ONT kit sequences").rect();
+        let position = summary.left_bottom() + egui::vec2(20.0, 20.0);
+        harness.hover_at(position);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.run_steps(3);
+        harness.get_by_label("Copy sequence").click();
+
+        // El comando solo está en la salida del fotograma que atiende el clic.
+        let mut copied = None;
+        for _ in 0..3 {
+            harness.step();
+            for command in &harness.output().platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copied = Some(text.clone());
+                }
+            }
+        }
+        assert_eq!(copied.as_deref(), Some(KIT_INSERT));
     }
 
     #[derive(Default)]
@@ -1397,7 +1826,11 @@ mod tests {
         assert_eq!(base_count(12_345), "12,345 bp");
         assert_eq!(base_count(1_234_567), "1.2 Mb");
         assert_eq!(base_count(3_400_000_000), "3.4 Gb");
+        assert_eq!(grouped(883_678), "883,678");
+        assert_eq!(percent(0.455, 1), "45.5%");
         set_lang(Lang::Es);
+        assert_eq!(grouped(883_678), "883.678");
+        assert_eq!(percent(0.455, 1), "45,5%");
         assert_eq!(base_count(12_345), "12.345 pb");
         assert_eq!(base_count(1_234_567), "1,2 Mb");
         set_lang(Lang::En);

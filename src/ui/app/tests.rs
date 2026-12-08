@@ -1028,70 +1028,20 @@ fn recovered_documents_are_unsaved() {
     std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
 }
 
-fn app_with_consensus() -> GenoTools {
+#[test]
+fn opened_consensus_is_protected_on_close() {
     let mut app = GenoTools::for_tests();
-    app.tabs.push(Tab::SequenceEditor(Box::new(
-        SequenceEditorState::from_sequence("ACGT".to_owned(), "consenso".to_owned()),
-    )));
-    app.active = 1;
-    app
-}
-
-fn edit_consensus(app: &mut GenoTools) {
-    let Some(Tab::SequenceEditor(state)) = app.tabs.get_mut(1) else {
-        panic!("consensus editor");
-    };
-    state.document.data.sequence.residues.push('A');
-}
-
-#[test]
-fn unedited_consensus_closes_without_asking() {
-    let mut app = app_with_consensus();
-
-    assert!(!app.has_unsaved());
-    app.request_close(1);
-
-    assert_eq!(app.pending_close, None);
-    assert_eq!(app.tabs.len(), 1);
-}
-
-#[test]
-fn edited_consensus_is_protected_on_close() {
-    let mut app = app_with_consensus();
-    edit_consensus(&mut app);
+    app.open_sequence_in_viewer(OpenSequenceRequest {
+        name: "A_forward + A_reverse (consensus)".to_owned(),
+        sequence: "ACMGT".to_owned(),
+    });
 
     assert!(app.has_unsaved());
     app.request_close(1);
 
     assert_eq!(app.pending_close, Some(1));
     assert_eq!(app.tabs.len(), 2);
-}
-
-#[test]
-fn consensus_opened_as_a_document_is_unsaved_even_without_edits() {
-    let mut app = app_with_consensus();
-
-    app.editor_to_document(1);
-
-    assert!(matches!(app.tabs.get(1), Some(Tab::Sequence(_))));
-    assert!(app.has_unsaved());
-}
-
-#[test]
-fn save_all_writes_an_edited_consensus() {
-    let directory = temp_dir("save-all-consensus");
-    let path = directory.join("session.grsx");
-    let mut app = app_with_consensus();
-    edit_consensus(&mut app);
-
-    super::session_actions::TEST_DIALOG.with(|dialog| *dialog.borrow_mut() = Some(path.clone()));
-    app.save_all();
-
-    let loaded = session::load_session(&path).expect("reload saved session");
-    assert_eq!(loaded.documents[0].data.sequence.residues, "ACGTA");
-    assert!(!app.has_unsaved());
-
-    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+    assert_eq!(app.tabs[1].title(), "A_forward + A_reverse (consensus) •");
 }
 
 #[test]

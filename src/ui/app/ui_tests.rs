@@ -996,6 +996,10 @@ fn make_test_sequencing_report_with_consensus() -> SequencingReport {
         confidence: vec![0.999; 100],
         coverage: vec![100; 100],
         ambiguities: vec!['N'; 100],
+        reads_used: 0,
+        reads_sampled: 0,
+        kit_trim: None,
+        kit_removed: false,
     });
     report
 }

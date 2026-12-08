@@ -68,6 +68,61 @@ fn paint_range_highlight(
     );
 }
 
+/// Integer with the thousands separator of the UI language.
+pub fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push_str(tr!(",", "."));
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// Paso redondo (1, 2 o 5 × 10^k) para unas 5 divisiones.
+fn nice_step(span: f32) -> f32 {
+    let raw = (span.max(1e-6)) / 5.0;
+    let magnitude = 10f32.powf(raw.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * magnitude)
+        .find(|&s| s >= raw)
+        .unwrap_or(raw)
+}
+
+// En el margen superior: dentro del área tapaba los datos.
+fn paint_legend(painter: &egui::Painter, rect: Rect, items: &[(&str, Color32)], text: Color32) {
+    let top = rect.min.y + 6.0;
+    let mut right = rect.max.x - 8.0;
+    for (name, color) in items.iter().rev() {
+        let label = painter.text(
+            Pos2::new(right, top + 5.0),
+            egui::Align2::RIGHT_CENTER,
+            *name,
+            egui::FontId::proportional(10.0),
+            text,
+        );
+        let swatch = Pos2::new(label.min.x - 14.0, top);
+        painter.rect_filled(Rect::from_min_size(swatch, Vec2::splat(10.0)), 2.0, *color);
+        right = swatch.x - 12.0;
+    }
+}
+
+/// Max and zero beside the y axis of a count histogram.
+pub fn paint_count_scale(painter: &egui::Painter, plot_rect: Rect, max: u64, color: Color32) {
+    for (position, value) in [(plot_rect.left_top(), max), (plot_rect.left_bottom(), 0)] {
+        painter.text(
+            position - Vec2::new(6.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            grouped(value),
+            egui::FontId::proportional(10.0),
+            color,
+        );
+    }
+}
+
 /// Draw a line chart with one or more series.
 #[allow(clippy::too_many_arguments)]
 pub fn line_chart(
@@ -89,7 +144,6 @@ pub fn line_chart(
         reference_lines,
         height,
         highlight,
-        1,
         6,
         false,
     )
@@ -151,7 +205,6 @@ pub fn multi_line_chart(
         reference_lines,
         height,
         highlight,
-        0,
         10,
         fill,
     )
@@ -167,7 +220,6 @@ fn draw_lines(
     reference_lines: &[(f32, Color32, &str)],
     height: f32,
     highlight: Option<ChartHighlight>,
-    y_decimals: usize,
     x_ticks: usize,
     fill: bool,
 ) -> Rect {
@@ -213,25 +265,32 @@ fn draw_lines(
         }
     }
 
+    let data_min = min_y;
+
     // Apply reference lines to y range
     for (y, _, _) in reference_lines {
         min_y = f32::min(min_y, *y);
         max_y = f32::max(max_y, *y);
     }
 
-    // Override with provided range
-    let explicit_y_range = y_range.is_some();
-    if let Some((y_min, y_max)) = y_range {
+    // A caller range is exact; otherwise round outwards to whole steps.
+    let step = if let Some((y_min, y_max)) = y_range {
         min_y = y_min;
         max_y = y_max;
-    }
-
-    // Add padding only when the caller did not choose an exact range.
-    if !explicit_y_range {
-        let y_padding = f32::max(max_y - min_y, 1.0) * 0.05;
-        min_y -= y_padding;
-        max_y += y_padding;
-    }
+        nice_step(max_y - min_y)
+    } else {
+        let step = nice_step((max_y - min_y).max(1.0));
+        min_y = (min_y / step).floor() * step;
+        // Phred y porcentajes no bajan de 0.
+        if data_min >= 0.0 {
+            min_y = min_y.max(0.0);
+        }
+        max_y = (max_y / step).ceil() * step;
+        if max_y <= min_y {
+            max_y = min_y + step;
+        }
+        step
+    };
 
     let x_padding = f32::max(max_x - min_x, 1.0) * 0.02;
     min_x -= x_padding;
@@ -251,11 +310,11 @@ fn draw_lines(
     paint_range_highlight(&painter, plot_rect, min_x, max_x, highlight, p.selection);
 
     // Draw grid lines and Y axis labels
-    let num_y_ticks = 5;
+    let num_y_ticks = ((max_y - min_y) / step).round() as usize;
+    let decimals = if step >= 1.0 { 0 } else { 1 };
     for i in 0..=num_y_ticks {
-        let t = i as f32 / num_y_ticks as f32;
-        let y = plot_rect.max.y - t * plot_rect.height();
-        let value = min_y + t * (max_y - min_y);
+        let value = min_y + i as f32 * step;
+        let y = plot_rect.max.y - (value - min_y) / (max_y - min_y) * plot_rect.height();
 
         // Grid line
         painter.line_segment(
@@ -270,7 +329,7 @@ fn draw_lines(
         painter.text(
             plot_rect.min - Vec2::new(8.0, 0.0) + Vec2::new(0.0, y - plot_rect.min.y),
             egui::Align2::RIGHT_CENTER,
-            format!("{:.*}", y_decimals, value),
+            format!("{value:.decimals$}"),
             egui::FontId::proportional(10.0),
             p.fg_muted,
         );
@@ -283,7 +342,7 @@ fn draw_lines(
         .map(|(_, data, _)| data.len().saturating_sub(1))
         .max()
         .unwrap_or(0);
-    let num_x_ticks = x_ticks;
+    let num_x_ticks = x_ticks.min(max_data_index.max(1));
     for i in 0..=num_x_ticks {
         let t = i as f32 / num_x_ticks as f32;
         let x = plot_rect.min.x + t * plot_rect.width();
@@ -386,32 +445,17 @@ fn draw_lines(
                 fill_under_curve(&painter, &points, plot_rect.max.y, fill_color);
             }
 
-            // Draw line
-            for i in 0..points.len() - 1 {
-                painter.line_segment([points[i], points[i + 1]], Stroke::new(2.0, *color));
-            }
+            // Un solo trazo: segmento a segmento, los tramos planos salían discontinuos.
+            painter.add(egui::Shape::line(points, Stroke::new(2.0, *color)));
         }
     }
 
-    // Legend
     if series.len() > 1 {
-        let legend_x = plot_rect.min.x + 10.0;
-        let legend_y = plot_rect.min.y + 10.0;
-        for (i, (name, _, color)) in series.iter().enumerate() {
-            let item_y = legend_y + i as f32 * 18.0;
-            painter.rect_filled(
-                Rect::from_min_size(egui::pos2(legend_x, item_y), Vec2::new(12.0, 12.0)),
-                2.0,
-                *color,
-            );
-            painter.text(
-                egui::pos2(legend_x + 16.0, item_y + 6.0),
-                egui::Align2::LEFT_CENTER,
-                *name,
-                egui::FontId::proportional(10.0),
-                p.fg,
-            );
-        }
+        let items: Vec<_> = series
+            .iter()
+            .map(|(name, _, color)| (*name, *color))
+            .collect();
+        paint_legend(&painter, rect, &items, p.fg);
     }
 
     rect
@@ -462,7 +506,9 @@ pub fn bar_chart(
         egui::pos2(rect.max.x - margin_right, rect.max.y - margin_bottom),
     );
 
-    let max_count = bins.iter().map(|(_, v)| *v).max().unwrap_or(1) as f32;
+    let max = bins.iter().map(|(_, v)| *v).max().unwrap_or(1);
+    paint_count_scale(&painter, plot_rect, max, p.fg_muted);
+    let max_count = max as f32;
     let bar_width = plot_rect.width() / bins.len() as f32 * 0.8;
     let gap = plot_rect.width() / bins.len() as f32 * 0.2;
 
@@ -476,8 +522,8 @@ pub fn bar_chart(
 
         painter.rect_filled(bar_rect, 2.0, color);
 
-        // Value on top
-        if h > 15.0 {
+        // Value on top, only when neighbouring values cannot collide
+        if h > 15.0 && bar_width + gap >= 28.0 {
             painter.text(
                 bar_rect.center_top() + Vec2::new(0.0, -8.0),
                 egui::Align2::CENTER_BOTTOM,
@@ -618,7 +664,10 @@ pub fn stacked_bar_chart(
         }
 
         // X label
-        if cycle % label_step == 0 || cycle == num_cycles - 1 {
+        // The last cycle only when it is far enough from the previous label.
+        if cycle % label_step == 0
+            || (cycle == num_cycles - 1 && cycle % label_step > label_step / 2)
+        {
             painter.text(
                 Pos2::new(x + bar_width / 2.0, plot_rect.max.y + 8.0),
                 egui::Align2::CENTER_TOP,
@@ -656,24 +705,11 @@ pub fn stacked_bar_chart(
         p.fg,
     );
 
-    // Legend
-    let legend_x = plot_rect.min.x + 10.0;
-    let legend_y = plot_rect.min.y + 10.0;
-    for (i, (name, _, color)) in series.iter().enumerate() {
-        let item_y = legend_y + i as f32 * 18.0;
-        painter.rect_filled(
-            Rect::from_min_size(Pos2::new(legend_x, item_y), Vec2::new(12.0, 12.0)),
-            2.0,
-            *color,
-        );
-        painter.text(
-            Pos2::new(legend_x + 16.0, item_y + 6.0),
-            egui::Align2::LEFT_CENTER,
-            *name,
-            egui::FontId::proportional(10.0),
-            p.fg,
-        );
-    }
+    let items: Vec<_> = series
+        .iter()
+        .map(|(name, _, color)| (*name, *color))
+        .collect();
+    paint_legend(&painter, rect, &items, p.fg);
 
     rect
 }
@@ -705,6 +741,14 @@ pub mod seq_colors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nice_step_rounds_to_1_2_5() {
+        assert_eq!(nice_step(100.0), 20.0);
+        assert_eq!(nice_step(3.0), 1.0);
+        assert_eq!(nice_step(17.4), 5.0);
+        assert_eq!(nice_step(0.5), 0.1);
+    }
 
     #[test]
     fn chart_highlight_normalizes_reversed_ranges() {

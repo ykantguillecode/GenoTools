@@ -758,6 +758,7 @@ fn show_parameters(
                     .selected_text(match state.config.mode {
                         AlignmentMode::Global => tr!("Global (Needleman-Wunsch)", "Global (Needleman-Wunsch)"),
                         AlignmentMode::Local => tr!("Local (Smith-Waterman)", "Local (Smith-Waterman)"),
+                        AlignmentMode::SemiGlobal => tr!("Semi-global (free end gaps)", "Semiglobal (extremos libres)"),
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(

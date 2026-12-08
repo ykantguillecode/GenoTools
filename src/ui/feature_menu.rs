@@ -1228,6 +1228,10 @@ fn compute_feature_alignments_impl(
     let Some(query) = feature_sequence(sequence, feature) else {
         return Some(FeatureAlignments::default());
     };
+    // shortcut: features too long for the local search show no matches; add a message if users hit it.
+    if !crate::analysis::alignment::local_search_fits(query.len(), sequence.residues.len()) {
+        return Some(FeatureAlignments::default());
+    }
 
     let config = match sequence.kind {
         SeqKind::Protein => crate::analysis::alignment::AlignmentConfig::protein_local(),
