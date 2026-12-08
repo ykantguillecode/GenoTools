@@ -254,6 +254,35 @@ pub(crate) fn side_strip(
                     if strip_button(ui, icons::zoom_reset(), label, blocked, false) {
                         view.zoom = 1.0;
                     }
+                    let label = tr!("Save map as PNG…", "Guardar mapa como PNG…");
+                    let rect = ui.data(|data| data.get_temp(crate::ui::mapview::map_rect_id()));
+                    let blocked = (sequence.is_empty() || rect.is_none()).then_some(label);
+                    if strip_button(ui, icons::save(), label, blocked, false)
+                        && let Some(rect) = rect
+                    {
+                        let name: String = sequence
+                            .name
+                            .chars()
+                            .map(|c| {
+                                if c.is_alphanumeric() || "-_ ".contains(c) {
+                                    c
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        let name = if name.trim().is_empty() {
+                            "map"
+                        } else {
+                            name.trim()
+                        };
+                        crate::ui::digest_ui::save_png(
+                            ui.ctx(),
+                            rect,
+                            &format!("{name}.png"),
+                            crate::ui::mapview::map_save_message,
+                        );
+                    }
                 });
         });
 
@@ -309,7 +338,7 @@ fn display_contents(
 
     if !nucleotide {
         ui.separator();
-        panel_toggles(ui, view);
+        panel_toggles(ui, view, false);
         return;
     }
 
@@ -437,10 +466,10 @@ fn display_contents(
     });
 
     ui.separator();
-    panel_toggles(ui, view);
+    panel_toggles(ui, view, true);
 }
 
-fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState) {
+fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState, nucleotide: bool) {
     ui.checkbox(&mut view.pcr_panel_open, tr!("PCR panel", "Panel de PCR"))
         .on_hover_text(tr!(
             "Show or hide the PCR primer panel at the bottom",
@@ -452,4 +481,12 @@ fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState) {
             "Show or hide the agarose gel panel on the right",
             "Mostrar u ocultar el panel de gel de agarosa a la derecha"
         ));
+
+    if nucleotide {
+        ui.checkbox(&mut view.gc_panel_open, tr!("GC plot", "Gráfico de GC"))
+            .on_hover_text(tr!(
+                "Show or hide the GC content plot at the bottom",
+                "Mostrar u ocultar el gráfico de contenido en GC en la parte inferior"
+            ));
+    }
 }

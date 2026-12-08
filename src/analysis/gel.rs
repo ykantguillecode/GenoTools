@@ -135,6 +135,9 @@ pub struct Lane {
     pub cuts: usize,
 
     pub frags: Vec<Fragment>, // ordenados de mayor a menor
+
+    /// Círculo sin cortar: su movilidad no es la de un fragmento lineal.
+    pub intact_circle: bool,
 }
 
 pub fn make_lane(label: String, n: usize, circular: bool, mut cuts: Vec<usize>) -> Lane {
@@ -153,6 +156,8 @@ pub fn make_lane(label: String, n: usize, circular: bool, mut cuts: Vec<usize>) 
         cuts: cuts.len(),
 
         frags,
+
+        intact_circle: circular && cuts.is_empty(),
     }
 }
 
@@ -199,6 +204,8 @@ pub fn product_lane(
 
             len: product_len,
         }],
+
+        intact_circle: false,
     })
 }
 
@@ -224,7 +231,7 @@ pub fn build_lanes(seq: &Sequence, selected: &[usize], sites: &[Site]) -> Vec<La
             .filter(|s| selected.contains(&s.enzyme))
             .map(|s| s.top_cut)
             .collect();
-        lanes.push(make_lane("All".to_owned(), n, circular, cuts));
+        lanes.push(make_lane(tr!("All", "Todos").to_owned(), n, circular, cuts));
     }
     lanes
 }
@@ -343,5 +350,37 @@ mod tests {
         let lane = make_lane("EcoRI".to_owned(), 10, false, Vec::new());
 
         assert_eq!(lane.kind, LaneKind::Digest);
+    }
+
+    #[test]
+    fn only_an_uncut_circle_is_intact() {
+        assert!(make_lane("x".to_owned(), 3000, true, vec![]).intact_circle);
+        assert!(!make_lane("x".to_owned(), 3000, true, vec![10]).intact_circle);
+        assert!(!make_lane("x".to_owned(), 3000, false, vec![]).intact_circle);
+    }
+
+    #[test]
+    fn combined_lane_label_follows_the_language() {
+        let mut seq = Sequence::new_empty(crate::model::SeqKind::Dna);
+        seq.residues = "A".repeat(100);
+        let sites = [(0, 30), (1, 60)].map(|(enzyme, top_cut)| Site {
+            enzyme,
+            start: top_cut,
+            len: 6,
+            forward: true,
+            top_cut,
+            bottom_cut: top_cut,
+        });
+        let last = || {
+            build_lanes(&seq, &[0, 1], &sites)
+                .pop()
+                .expect("lane")
+                .label
+        };
+
+        assert_eq!(last(), "All");
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(last(), "Todos");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
     }
 }

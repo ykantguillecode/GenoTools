@@ -57,7 +57,7 @@ fn complement(base: u8) -> u8 {
     }
 }
 
-fn nn(first: u8, second: u8) -> (f64, f64) {
+pub(crate) fn nn(first: u8, second: u8) -> (f64, f64) {
     match (first, second) {
         (b'A', b'A') | (b'T', b'T') => (-7.9, -22.2),
 
@@ -80,6 +80,15 @@ fn nn(first: u8, second: u8) -> (f64, f64) {
         (b'G', b'G') | (b'C', b'C') => (-8.0, -19.9),
 
         _ => (0.0, 0.0),
+    }
+}
+
+/// Corrección de extremo (ΔH kcal/mol, ΔS cal/(mol·K)) según la base terminal.
+pub(crate) fn terminal(base: u8) -> (f64, f64) {
+    if matches!(base, b'G' | b'C') {
+        (0.1, -2.8)
+    } else {
+        (2.3, 4.1)
     }
 }
 
@@ -117,13 +126,10 @@ pub fn thermo(sequence: &str, params: &TmParams) -> Option<Thermo> {
     }
 
     for end in [bases[0], bases[bases.len() - 1]] {
-        if matches!(end, b'G' | b'C') {
-            dh += 0.1;
-            ds += -2.8;
-        } else {
-            dh += 2.3;
-            ds += 4.1;
-        }
+        let (end_dh, end_ds) = terminal(end);
+
+        dh += end_dh;
+        ds += end_ds;
     }
 
     let n = bases.len();
@@ -160,8 +166,35 @@ pub fn tm(sequence: &str, params: &TmParams) -> Option<f64> {
     thermo(sequence, params).map(|result| result.tm)
 }
 
+/// %GC de cada ventana de `window` bases desplazada de `step` en `step`; G, C y S cuentan.
+/// shortcut: la última ventana termina en el final, sin dar la vuelta al origen; hacerlo si lo piden.
+pub fn gc_profile(residues: &str, window: usize, step: usize) -> Vec<f32> {
+    let bases = residues.as_bytes();
+    if window == 0 || step == 0 || window > bases.len() {
+        return Vec::new();
+    }
+    (0..=bases.len() - window)
+        .step_by(step)
+        .map(|start| {
+            let gc = bases[start..start + window]
+                .iter()
+                .filter(|b| matches!(b.to_ascii_uppercase(), b'G' | b'C' | b'S'))
+                .count();
+            100.0 * gc as f32 / window as f32
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn gc_profile_windows() {
+        assert_eq!(gc_profile("GGGGAAAA", 4, 4), [100.0, 0.0]);
+        assert_eq!(gc_profile("GCAT", 2, 1), [100.0, 50.0, 0.0]);
+        assert!(gc_profile("ACGT", 5, 1).is_empty());
+        assert_eq!(gc_profile("ssaa", 2, 2), [100.0, 0.0]);
+    }
     use super::*;
 
     fn close(first: f64, second: f64) -> bool {

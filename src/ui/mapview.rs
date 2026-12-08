@@ -20,8 +20,36 @@ use crate::ui::common_features;
 use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
 use crate::ui::feature_draw::{INSERTION_REACH, draw_insertion, feature_hit};
 use crate::ui::feature_menu::selection_feature;
-use crate::ui::map_panels::{show_gel_panel, show_pcr_panel};
+use crate::ui::map_panels::{show_gc_panel, show_gel_panel, show_pcr_panel};
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
+
+/// Id temporal con el rectángulo del mapa en pantalla, para «Guardar mapa como PNG…».
+pub(crate) fn map_rect_id() -> egui::Id {
+    egui::Id::NULL.with("map_rect")
+}
+
+/// `written` es `None` si el mapa no se veía entero y no se intentó escribir.
+pub(crate) fn map_save_message(
+    path: &std::path::Path,
+    written: Option<Result<(), image::ImageError>>,
+) -> Result<String, String> {
+    match written {
+        Some(Ok(())) => Ok(trf!(
+            "Map saved to {}",
+            "Mapa guardado en {}",
+            path.display()
+        )),
+        Some(Err(error)) => Err(trf!(
+            "Could not save the map: {error}",
+            "No se pudo guardar el mapa: {error}"
+        )),
+        None => Err(tr!(
+            "The whole map must be visible to save it. Enlarge the window and try again.",
+            "El mapa tiene que verse entero para guardarlo. Amplía la ventana y vuelve a intentarlo."
+        )
+        .to_owned()),
+    }
+}
 
 const BAND_W: f32 = 14.0;
 const BAND_GAP: f32 = 3.0;
@@ -52,6 +80,10 @@ pub(crate) fn show(
     // Bottom PCR panel (must be created before central content)
     if view.pcr_panel_open {
         show_pcr_panel(ui, seq, view, derived, primers, reaction);
+    }
+
+    if view.gc_panel_open && seq.kind != SeqKind::Protein {
+        show_gc_panel(ui, seq, view);
     }
 
     if view.feature_ui.common.panel_open {
@@ -223,6 +255,7 @@ fn show_linear(
     let circular = seq.topology == Topology::Circular;
 
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    ui.data_mut(|data| data.insert_temp(map_rect_id(), rect));
 
     // Accessibility: clickable map for pan/zoom
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_label()));
@@ -1117,6 +1150,7 @@ fn show_circular(
     let n = seq.len();
 
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    ui.data_mut(|data| data.insert_temp(map_rect_id(), rect));
 
     // Accessibility: clickable map for pan/zoom
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_label()));
@@ -1532,5 +1566,37 @@ mod tests {
         let site = pt(center, 80.0, ang(25_000, 100_000));
         let near = |dy: f32| near_angle(center, site + vec2(0.0, dy), 25_000, 100_000);
         assert!(near(0.0) && near(3.5) && !near(6.0));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn map_save_messages_follow_the_language() {
+        let path = std::path::Path::new("/tmp/m.png");
+        assert_eq!(
+            map_save_message(path, Some(Ok(()))),
+            Ok("Map saved to /tmp/m.png".to_owned())
+        );
+        assert_eq!(
+            map_save_message(path, None),
+            Err(
+                "The whole map must be visible to save it. Enlarge the window and try again."
+                    .to_owned()
+            )
+        );
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(
+            map_save_message(path, Some(Ok(()))),
+            Ok("Mapa guardado en /tmp/m.png".to_owned())
+        );
+        assert_eq!(
+            map_save_message(path, None),
+            Err("El mapa tiene que verse entero para guardarlo. Amplía la ventana y vuelve a intentarlo.".to_owned())
+        );
+        crate::i18n::set_lang(crate::i18n::Lang::En);
     }
 }

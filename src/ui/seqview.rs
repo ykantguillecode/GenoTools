@@ -833,6 +833,8 @@ pub struct SeqViewState {
     pub(crate) pcr_panel_open: bool,
     pub(crate) pcr_page_open: bool,
     pub(crate) gel_panel_open: bool,
+    /// No se guarda en el `.grsx`.
+    pub(crate) gc_panel_open: bool,
 
     pub zoom: f32,
     pub view_start: f32,
@@ -850,6 +852,9 @@ pub struct SeqViewState {
     ///
     /// La lista de oligos pertenece a DocumentData.
     pub(crate) primers: PrimersState,
+
+    /// Diálogo de mutagénesis abierto; no se guarda.
+    pub(crate) mutagenesis: Option<crate::ui::mutagenesis::MutagenesisState>,
 
     pub request_tab: Option<DocTab>,
 }
@@ -907,6 +912,7 @@ impl SeqViewState {
             pcr_panel_open: false,
             pcr_page_open: false,
             gel_panel_open: false,
+            gc_panel_open: false,
 
             zoom: 1.0,
             view_start: 0.0,
@@ -919,6 +925,8 @@ impl SeqViewState {
             feature_ui: FeatureUi::default(),
 
             primers: PrimersState::default(),
+
+            mutagenesis: None,
 
             request_tab: None,
         }
@@ -1254,6 +1262,39 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         }
 
         primers_page::show_editor(ui.ctx(), data, view);
+
+        if let Some(mut state) = view.mutagenesis.take() {
+            use crate::ui::mutagenesis::{self, Outcome};
+            match mutagenesis::show(ui.ctx(), &mut state, data, view.code_idx) {
+                None => view.mutagenesis = Some(state),
+                Some(Outcome::Cancel) => ui.ctx().request_repaint(),
+                Some(Outcome::PrimersOnly(edit)) => {
+                    data.primers.extend(mutagenesis::primers_for(
+                        data,
+                        |taken, suffix| view.primers.next_name(taken, suffix),
+                        &edit,
+                        state.flank,
+                    ));
+                    ui.ctx().request_repaint();
+                    derived.pending_message = Some(Ok(tr!(
+                        "Mutagenesis primers added.",
+                        "Primers de mutagénesis añadidos."
+                    )
+                    .to_owned()));
+                }
+                Some(Outcome::Create(edit)) => {
+                    let (document, name) =
+                        mutagenesis::mutated_document(data, &edit, &state.original);
+                    derived.pending_message = Some(Ok(trf!(
+                        "Mutated document created: {}",
+                        "Documento mutado creado: {}",
+                        name
+                    )));
+                    new_document = Some(document);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
     }
 
     if document.view.pcr_page_open {

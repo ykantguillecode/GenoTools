@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::ui::job::ReadComparisonJob;
 use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::sequencing_dialog;
@@ -283,6 +284,101 @@ impl GenoTools {
         }
     }
 
+    pub(super) fn read_compare_dialog(&mut self, ctx: &egui::Context) {
+        if !self.read_compare_dialog.open {
+            return;
+        }
+
+        let docs = Arc::clone(&self.sequence_doc_infos);
+        let Some(request) =
+            read_comparison_page::show_dialog(ctx, &mut self.read_compare_dialog, docs.as_slice())
+        else {
+            return;
+        };
+
+        if self.background_job.is_some() {
+            self.error = Some(
+                tr!(
+                    "A job is already running. Wait for it or cancel it.",
+                    "Ya hay un trabajo en curso. Espera o cancélalo."
+                )
+                .to_owned(),
+            );
+            return;
+        }
+
+        let reads: Vec<_> = match self.tabs.get(self.read_compare_dialog.source_tab) {
+            Some(Tab::SequencingResults(state)) => state
+                .report
+                .reads
+                .iter()
+                .filter(|read| !read.sequence.is_empty())
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        let reference = docs.iter().find(|d| d.0 == request.reference);
+        let circular = self
+            .document_index(request.reference)
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|tab| {
+                matches!(tab, Tab::Sequence(d) if d.data.sequence.topology == crate::model::Topology::Circular)
+            });
+        let (Some((_, name, residues, _)), false) = (reference, reads.is_empty()) else {
+            self.error = Some(
+                tr!(
+                    "There are no reads to compare.",
+                    "No hay lecturas que comparar."
+                )
+                .to_owned(),
+            );
+            return;
+        };
+
+        let job = ReadComparisonJob {
+            reference_doc: request.reference,
+            reference_name: name.clone(),
+            reference: residues.clone(),
+            circular,
+            reverse_allowed: request.reverse,
+            reads,
+        };
+        self.background_job = Some(BackgroundJob::start(JobRequest::ReadComparison(job)));
+        self.error = None;
+        self.notice = Some(
+            tr!(
+                "Comparison started in the background.",
+                "Comparación iniciada en segundo plano."
+            )
+            .to_owned(),
+        );
+    }
+
+    /// Activa el documento de referencia y selecciona la base `position` (0-based).
+    pub(super) fn select_reference_base(&mut self, doc: DocId, position: usize) {
+        let Some(index) = self.document_index(doc) else {
+            self.error = Some(
+                tr!(
+                    "The reference document is no longer open.",
+                    "El documento de referencia ya no está abierto."
+                )
+                .to_owned(),
+            );
+            return;
+        };
+        if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
+            let last = document.data.sequence.len().saturating_sub(1);
+            let at = position.min(last);
+            let view = &mut document.view;
+            view.anchor = Some(at);
+            view.head = at;
+            view.caret = None;
+            view.scroll_to = Some(at);
+            view.tab = crate::ui::doc_tabs::DocTab::Sequence;
+        }
+        self.active = index;
+    }
+
     pub(super) fn sequencing_dialog(&mut self, ctx: &egui::Context) {
         if !self.sequencing_dialog.open {
             return;
@@ -554,6 +650,29 @@ impl GenoTools {
                     tr!(
                         "Alignment complete. Results opened in a new tab.",
                         "Alineamiento completado. Resultados abiertos en una pestaña nueva."
+                    )
+                    .to_owned(),
+                );
+            }
+            JobResult::ReadComparison {
+                reference_doc,
+                reference_name,
+                reads,
+                alignments,
+            } => {
+                self.tabs
+                    .push(Tab::ReadComparison(Box::new(ReadComparisonState::new(
+                        reference_doc,
+                        reference_name,
+                        reads,
+                        alignments,
+                    ))));
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+                self.notice = Some(
+                    tr!(
+                        "Comparison complete. Results opened in a new tab.",
+                        "Comparación completada. Resultados abiertos en una pestaña nueva."
                     )
                     .to_owned(),
                 );

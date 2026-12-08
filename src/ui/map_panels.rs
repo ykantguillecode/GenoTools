@@ -12,6 +12,60 @@ use crate::ui::seqview::{DocumentDerived, SeqViewState};
 use crate::ui::theme::{palette, spacing};
 use eframe::egui;
 
+pub(crate) fn show_gc_panel(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) {
+    // O(n) cada fotograma; por encima de 2 Mb no se dibuja.
+    const MAX_BASES: usize = 2_000_000;
+
+    let n = seq.len();
+    let window = (n / 100).clamp(20, 1000).min(n);
+    let step = (n / 500).max(1);
+    let p = palette(ui);
+    let highlight = view
+        .selection()
+        .map(|(lo, hi)| crate::ui::charts::ChartHighlight::new(lo / step, hi / step));
+
+    egui::Panel::bottom("gc_panel")
+        .resizable(false)
+        .show_separator_line(true)
+        .show_collapsible(ui, &mut view.gc_panel_open, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(tr!("GC content", "Contenido en GC"))
+                        .family(crate::ui::fonts::bold()),
+                );
+                ui.weak(trf!("window {} bp", "ventana {} pb", window));
+            });
+            ui.add_space(spacing::SP_XS);
+
+            if n > MAX_BASES {
+                ui.weak(tr!(
+                    "The sequence is too long for the GC plot.",
+                    "La secuencia es demasiado larga para el gráfico de GC."
+                ));
+                return;
+            }
+
+            let values = crate::analysis::tm::gc_profile(&seq.residues, window, step);
+            let whole = seq
+                .residues
+                .bytes()
+                .filter(|b| matches!(b.to_ascii_uppercase(), b'G' | b'C' | b'S'))
+                .count() as f32
+                * 100.0
+                / n as f32;
+            crate::ui::charts::line_chart(
+                ui,
+                &[("GC %", &values, p.accent)],
+                tr!("Window", "Ventana"),
+                "GC %",
+                Some((0.0, 100.0)),
+                &[(whole, p.fg_muted, tr!("mean", "media"))],
+                110.0,
+                highlight,
+            );
+        });
+}
+
 pub(crate) fn show_pcr_panel(
     ui: &mut egui::Ui,
     seq: &Sequence,

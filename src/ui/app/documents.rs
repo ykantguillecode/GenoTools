@@ -356,7 +356,18 @@ impl GenoTools {
                 return ExportOutcome::Cancelled;
             };
 
-            export::write_path(&document.data.sequence, &path).map(|()| {
+            let genbank =
+                formats::GENBANK_EXTENSIONS.contains(&formats::lowercase_extension(&path).as_str());
+            let with_primers;
+            let sequence = if genbank {
+                with_primers =
+                    export::with_primer_features(&document.data.sequence, &document.data.primers);
+                &with_primers
+            } else {
+                &document.data.sequence
+            };
+
+            export::write_path(sequence, &path).map(|()| {
                 document.record_export(path.clone());
                 document.id
             })
@@ -369,11 +380,23 @@ impl GenoTools {
                 }
                 self.error = None;
 
-                self.notice = Some(trf!(
-                    "Sequence exported to {}. This does not save primers, PCR conditions or the working state.",
-                    "Secuencia exportada a {}. Esta operación no guarda primers, condiciones de PCR ni el estado de trabajo.",
-                    path.display(),
-                ));
+                self.notice = Some(
+                    if formats::GENBANK_EXTENSIONS
+                        .contains(&formats::lowercase_extension(&path).as_str())
+                    {
+                        trf!(
+                            "Sequence exported to {}. Primers are written as primer_bind features; PCR conditions and the working state are not saved.",
+                            "Secuencia exportada a {}. Los primers se escriben como features primer_bind; no se guardan las condiciones de PCR ni el estado de trabajo.",
+                            path.display(),
+                        )
+                    } else {
+                        trf!(
+                            "Sequence exported to {}. This does not save primers, PCR conditions or the working state.",
+                            "Secuencia exportada a {}. Esta operación no guarda primers, condiciones de PCR ni el estado de trabajo.",
+                            path.display(),
+                        )
+                    },
+                );
 
                 ExportOutcome::Exported
             }
@@ -505,10 +528,17 @@ impl GenoTools {
             "GenBank"
         };
         let mut lost = vec![
-            tr!(
-                "primers, their colors and 5′ tails",
-                "primers, sus colores y colas 5′"
-            )
+            if format == "FASTA" {
+                tr!(
+                    "primers, their colors and 5′ tails",
+                    "primers, sus colores y colas 5′"
+                )
+            } else {
+                tr!(
+                    "primer colors, and primers without an exact site",
+                    "los colores de los primers y los primers sin sitio exacto"
+                )
+            }
             .to_owned(),
             tr!("PCR conditions", "condiciones de PCR").to_owned(),
             tr!("working state", "estado de trabajo").to_owned(),

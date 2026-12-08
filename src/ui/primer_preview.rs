@@ -10,6 +10,7 @@ use eframe::egui;
 use crate::analysis::anneal::{self, AnnealMatch, BindingSite, MatchOptions};
 use crate::analysis::iupac::is_acgt;
 use crate::analysis::layout::{HIDDEN, LaneFilter, compute_lanes};
+use crate::analysis::oligo::{self, Severity, Structure};
 use crate::analysis::tm::{self, TmParams};
 use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::ui::primers_page::THREE_PRIME_WINDOW;
@@ -145,6 +146,21 @@ impl<'a> PrimerPreview<'a> {
                      por los desapareamientos del sitio."
                 ));
                 ui.end_row();
+
+                let full = format!("{}{}", self.tail, self.binding);
+                let palette = crate::ui::theme::palette(ui);
+
+                for (label, structure) in [
+                    (tr!("Hairpin ΔG", "ΔG horquilla"), oligo::hairpin(&full)),
+                    (
+                        tr!("Self-dimer ΔG", "ΔG autodímero"),
+                        oligo::self_dimer(&full),
+                    ),
+                ] {
+                    ui.weak(label);
+                    structure_label(ui, structure, &palette);
+                    ui.end_row();
+                }
             });
     }
 
@@ -680,6 +696,37 @@ fn site_label(site: &BindingSite, template_len: usize) -> String {
         site.last_base(template_len) + 1,
         direction,
     )
+}
+
+/// ΔG de una estructura coloreado por gravedad; «—» si no hay estructura.
+fn structure_label(
+    ui: &mut egui::Ui,
+    structure: Option<Structure>,
+    palette: &crate::ui::theme::Palette,
+) {
+    let Some(s) = structure else {
+        ui.label("—");
+        return;
+    };
+
+    let mut text = format!("{:.1} kcal/mol", s.dg);
+
+    if s.three_prime {
+        text.push_str(tr!(" · 3′ end", " · zona 3′"));
+    }
+
+    let mut rich = egui::RichText::new(text);
+
+    match oligo::severity(&s) {
+        Severity::Bad => rich = rich.color(palette.danger),
+        Severity::Watch => rich = rich.color(palette.warning),
+        Severity::Ok => {}
+    }
+
+    ui.label(rich).on_hover_text(tr!(
+        "Estimate at 1 M salt, 37 °C. Nearest-neighbour stacks only; no salt or loop-geometry correction.",
+        "Estimación a 1 M de sal y 37 °C. Solo apilamientos de vecino más próximo; sin corrección de sal ni de geometría del bucle."
+    ));
 }
 
 #[cfg(test)]

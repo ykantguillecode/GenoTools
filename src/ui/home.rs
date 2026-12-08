@@ -47,6 +47,7 @@ pub enum HomeAction {
     GenerateReport,
     SaveVersionedCopy,
     OpenSelection,
+    OpenMutagenesis,
     Undo,
     Redo,
     Copy,

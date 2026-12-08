@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use crate::analysis::anneal::BindingSite;
+use crate::analysis::oligo::{self, Severity};
 use crate::analysis::primer_design::{self, DesignOptions, DesignReport, PrimerPair};
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
@@ -170,8 +171,8 @@ impl PrimerDesigner {
         crate::ui::components::help_text(
             ui,
             tr!(
-                "Does not design products that cross the origin. Does not check hairpins, dimers or pair specificity.",
-                "No diseña productos que crucen el origen. No evalúa horquillas, dímeros ni especificidad de la pareja."
+                "Does not design products that cross the origin. Does not check pair specificity. Hairpins and dimers are reported but do not change the ranking.",
+                "No diseña productos que crucen el origen. No evalúa la especificidad de la pareja. Las horquillas y los dímeros se informan pero no cambian la ordenación."
             ),
         );
 
@@ -703,6 +704,7 @@ fn selected_pair_info(ui: &mut egui::Ui, pair: &PrimerPair, selected: usize) {
         ui.separator();
         ui.label(trf!("{} bp", "{} pb", pair.product_len()));
         ui.label(format!("ΔTm {:.2} °C", pair.tm_difference));
+        worst_dg(ui, pair);
         ui.label(trf!("Score {:.2}", "Puntuación {:.2}", pair.score));
     });
 
@@ -739,6 +741,39 @@ fn selected_pair_info(ui: &mut egui::Ui, pair: &PrimerPair, selected: usize) {
     ui.weak(tr!(
         "Both oligos are shown 5′→3′. Tm is for the perfect duplex.",
         "Ambos oligos se muestran en 5′→3′. La Tm corresponde al dúplex perfecto."
+    ));
+}
+
+/// Peor ΔG entre horquillas, autodímeros y dímero cruzado de la pareja.
+fn worst_dg(ui: &mut egui::Ui, pair: &PrimerPair) {
+    let (f, r) = (&pair.forward.sequence, &pair.reverse.sequence);
+
+    let Some(worst) = [
+        oligo::hairpin(f),
+        oligo::hairpin(r),
+        oligo::self_dimer(f),
+        oligo::self_dimer(r),
+        oligo::cross_dimer(f, r),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by(|a, b| a.dg.total_cmp(&b.dg)) else {
+        return;
+    };
+
+    let palette = crate::ui::theme::palette(ui);
+
+    let text = egui::RichText::new(format!("ΔG {:.1}", worst.dg));
+
+    let text = match oligo::severity(&worst) {
+        Severity::Bad => text.color(palette.danger),
+        Severity::Watch => text.color(palette.warning),
+        Severity::Ok => text,
+    };
+
+    ui.label(text).on_hover_text(tr!(
+        "Worst hairpin, self-dimer or cross-dimer of the pair.",
+        "Peor horquilla, autodímero o dímero cruzado de la pareja."
     ));
 }
 

@@ -3,6 +3,7 @@
 use eframe::egui::{self, Rect, pos2};
 
 use crate::analysis::search::Mode;
+use crate::model::SeqKind;
 use crate::ui::icons;
 use crate::ui::layout::{SMALL_BUTTON, icon_button, svg_button};
 use crate::ui::overlay;
@@ -75,9 +76,17 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
             });
 
             ui.horizontal(|ui| {
+                // La búsqueda en proteínas es texto exacto, sin códigos ambiguos.
+                let hint = if document.search.mode == Mode::Sequence
+                    && document.derived.display_sequence.kind == SeqKind::Protein
+                {
+                    tr!("Exact residues…", "Residuos exactos…")
+                } else {
+                    tr!("Search…", "Buscar…")
+                };
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut document.search.query)
-                        .hint_text(tr!("Search…", "Buscar…"))
+                        .hint_text(hint)
                         .desired_width(190.0),
                 );
 

@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Layout, Pos2, RichText};
 
-use crate::analysis::codons::{protein_kda, translation_of};
+use crate::analysis::codons::{
+    extinction_280, isoelectric_point, protein_kda, protein_mono_da, translation_of,
+};
 use crate::analysis::genetic_code::CODES;
 use crate::analysis::iupac::complement;
 use crate::model::primer::Primer;
@@ -328,6 +330,7 @@ enum Action {
     AddPrimerForward,
     AddPrimerReverse,
     DesignPrimerPair,
+    Mutagenesis,
 }
 
 pub fn show(ctx: &egui::Context, data: &DocumentData, display: &Sequence, view: &mut SeqViewState) {
@@ -371,6 +374,8 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
     let is_dna = sequence.kind == SeqKind::Dna;
 
     let can_design = design_target(&data.sequence, &feature).is_some();
+
+    let can_mutate = mutagenesis_state(&data.sequence, &feature).is_some();
 
     let can_use_feature = feature_sequence(sequence, &feature).is_some();
 
@@ -565,6 +570,12 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                             tr!("Design pair…", "Diseñar pareja…"),
                             Action::DesignPrimerPair,
                         );
+                        item(
+                            ui,
+                            can_mutate,
+                            tr!("Mutagenesis…", "Mutagénesis…"),
+                            Action::Mutagenesis,
+                        );
                     }
                 });
         });
@@ -699,6 +710,10 @@ fn perform(
             add_primer(view, data, feature, false);
         }
 
+        Action::Mutagenesis => {
+            view.mutagenesis = mutagenesis_state(&data.sequence, feature);
+        }
+
         Action::DesignPrimerPair => {
             if let Some(target) = design_target(&data.sequence, feature) {
                 view.primers.begin_design(target, &data.primers);
@@ -723,6 +738,14 @@ fn design_target(sequence: &Sequence, feature: &Feature) -> Option<std::ops::Ran
     sequence.residues.get(range.clone())?;
 
     Some(range.clone())
+}
+
+fn mutagenesis_state(
+    sequence: &Sequence,
+    feature: &Feature,
+) -> Option<crate::ui::mutagenesis::MutagenesisState> {
+    let range = design_target(sequence, feature)?;
+    crate::ui::mutagenesis::MutagenesisState::new(sequence, range)
 }
 
 fn add_primer(view: &mut SeqViewState, data: &DocumentData, feature: &Feature, forward: bool) {
@@ -967,6 +990,48 @@ fn properties(
                                         ui,
                                         tr!("Mass", "Masa"),
                                         format!("{:.1} kDa", protein_kda(protein),),
+                                    );
+
+                                    row(
+                                        ui,
+                                        tr!("Monoisotopic mass", "Masa monoisotópica"),
+                                        format!("{:.2} Da", protein_mono_da(protein)),
+                                    );
+
+                                    ui.label(RichText::new("pI").weak());
+                                    ui.label(
+                                        isoelectric_point(protein)
+                                            .map_or("—".to_owned(), |pi| format!("{pi:.2}")),
+                                    )
+                                    .on_hover_text(tr!(
+                                        "EMBOSS pKa set. Estimate; ignores neighbours and modifications.",
+                                        "pKa de EMBOSS. Estimación; no considera vecinos ni modificaciones."
+                                    ));
+                                    ui.end_row();
+
+                                    let (reduced, cystines) = extinction_280(protein);
+                                    row(
+                                        ui,
+                                        tr!("ε280 (cystines)", "ε280 (cistinas)"),
+                                        format!("{cystines} M⁻¹ cm⁻¹"),
+                                    );
+                                    row(
+                                        ui,
+                                        tr!("ε280 (reduced)", "ε280 (reducida)"),
+                                        format!("{reduced} M⁻¹ cm⁻¹"),
+                                    );
+                                    row(
+                                        ui,
+                                        tr!("A280 of 1 g/L", "A280 de 1 g/L"),
+                                        if cystines == 0 {
+                                            "—".to_owned()
+                                        } else {
+                                            format!(
+                                                "{:.3}",
+                                                f64::from(cystines)
+                                                    / (f64::from(protein_kda(protein)) * 1000.0)
+                                            )
+                                        },
                                     );
                                 }
 

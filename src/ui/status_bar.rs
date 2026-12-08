@@ -84,7 +84,15 @@ fn selection_text(
         sequence.kind.unit()
     );
 
-    if sequence.kind != SeqKind::Protein {
+    if sequence.kind == SeqKind::Protein {
+        text.push_str(&format!(
+            " · {:.1} kDa",
+            crate::analysis::codons::protein_kda(selected)
+        ));
+        if let Some(pi) = crate::analysis::codons::isoelectric_point(selected) {
+            text.push_str(&format!(" · pI {pi:.2}"));
+        }
+    } else {
         let gc = selected
             .bytes()
             .filter(|base| matches!(base, b'G' | b'C' | b'g' | b'c'))
