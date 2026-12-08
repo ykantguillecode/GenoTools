@@ -782,10 +782,10 @@ fn primer_label(primer: &Primer) -> String {
 
 fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
     layout::form_grid(ui, |ui| {
-        ui.label(tr!("Max. mismatches", "Diferencias máx."))
+        ui.label(tr!("Max. mismatches", "Desapareamientos máx."))
             .on_hover_text(tr!(
                 "Maximum mismatches in each binding region.",
-                "Diferencias máximas en cada región de unión."
+                "Desapareamientos máximos en cada región de unión."
             ));
         ui.add(
             egui::DragValue::new(&mut state.options.max_mismatches)
@@ -800,7 +800,7 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
             .checkbox(&mut protect, tr!("Protect 3′ end", "Proteger zona 3′"))
             .on_hover_text(tr!(
                 "No mismatches allowed in the 3′ window.",
-                "No admite diferencias en la ventana 3′."
+                "No admite desapareamientos en la ventana 3′."
             ))
             .changed()
         {
@@ -902,7 +902,7 @@ fn product_details(
 
         ui.label(trf!(
             "3′ mismatches: {}/{}",
-            "Diferencias 3′: {}/{}",
+            "Desapareamientos 3′: {}/{}",
             product.forward_three_prime_mismatches(three_prime_window),
             product.reverse_three_prime_mismatches(three_prime_window),
         ));
@@ -981,8 +981,8 @@ fn mismatch_details(ui: &mut egui::Ui, label: &str, mismatches: &[Mismatch], pri
         mismatches.len(),
         "{label} “{}”: {} mismatch in the binding region.",
         "{label} “{}”: {} mismatches in the binding region.",
-        "{label} «{}»: {} diferencia en la región de unión.",
-        "{label} «{}»: {} diferencias en la región de unión.",
+        "{label} «{}»: {} desapareamiento en la región de unión.",
+        "{label} «{}»: {} desapareamientos en la región de unión.",
         primer.name,
         mismatches.len()
     ));
@@ -1228,7 +1228,7 @@ mod tests {
         };
         assert_eq!(
             reason.to_string(),
-            "hay 1 diferencia en la unión y se admiten 0"
+            "hay 1 desapareamiento en la unión y se admiten 0"
         );
     }
 

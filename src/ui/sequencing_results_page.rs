@@ -257,7 +257,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                                 crate::analysis::sequencing::SequencingWarning::CycleLimitExceeded { max_tracked, actual_max } => {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(trf!("⚠ Reads are longer than the tracked cycle limit ({}). Maximum length: {} bp. Extra cycles count towards the global totals but are not shown in the per-position charts.", "⚠ Lecturas más largas que el límite de ciclos monitorizados ({}). Longitud máxima: {} bp. Los ciclos adicionales se incluyen en los totales globales pero no en los gráficos por posición.",
+                                            RichText::new(trf!("⚠ Reads are longer than the tracked cycle limit ({}). Maximum length: {} bp. Extra cycles count towards the global totals but are not shown in the per-position charts.", "⚠ Lecturas más largas que el límite de ciclos monitorizados ({}). Longitud máxima: {} pb. Los ciclos adicionales se incluyen en los totales globales pero no en los gráficos por posición.",
                                                 max_tracked, actual_max
                                             ))
                                             .color(p.warning),
@@ -302,7 +302,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
             let cards = [
                 (tr!("Reads", "Lecturas"), totals.reads.to_string()),
                 ("Bases", base_count(totals.bases)),
-                (tr!("Mean length", "Long. media"), format!("{:.0} bp", totals.mean_length)),
+                (tr!("Mean length", "Long. media"), trf!("{:.0} bp", "{:.0} pb", totals.mean_length)),
                 ("GC", format!("{:.1}%", totals.gc_fraction * 100.0)),
                 ("Q30", format!("{:.1}%", totals.q30_fraction * 100.0)),
                 (tr!("Fidelity", "Fidelidad"), format!("{:.2}%", totals.mean_fidelity * 100.0)),
@@ -359,7 +359,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                     .corner_radius(4.0)
                     .inner_margin(spacing::SP_MD)
                     .show(ui, |ui| {
-                        ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} bp", consensus.length)).size(13.0).color(p.fg));
+                        ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} pb", consensus.length)).size(13.0).color(p.fg));
                         ui.add_space(spacing::SP_SM);
 
                         // Selectable sequence display, wrapped to the panel width.
@@ -426,7 +426,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
 
             // Paired-read consensuses
             if !state.report.paired_consensuses.is_empty() {
-                section_header(ui, tr!("Paired consensus sequences (Forward/Reverse)", "Consensos pareados (Forward/Reverse)"));
+                section_header(ui, tr!("Paired consensus sequences (Forward/Reverse)", "Consensos pareados (directo/inverso)"));
                 ui.add_space(spacing::SP_XS);
 
                 for (idx, paired) in state.report.paired_consensuses.iter().enumerate() {
@@ -437,7 +437,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                         .inner_margin(spacing::SP_MD)
                         .show(ui, |ui| {
                             ui.label(RichText::new(trf!("Pair {}", "Pareado {}", idx + 1)).size(14.0).color(p.fg).strong());
-                            ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} bp", paired.sequence.len())).size(13.0).color(p.fg));
+                            ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} pb", paired.sequence.len())).size(13.0).color(p.fg));
                             ui.add_space(spacing::SP_SM);
 
                             // Sequence display
@@ -658,7 +658,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                 .filter(|(_, c)| **c > 0)
                 .map(|(i, &c)| (length_bin_label(i), c))
                 .collect();
-            bar_chart(ui, &len_bins, tr!("Length (bp)", "Longitud (bp)"), tr!("Frequency", "Frecuencia"), 180.0, seq_colors::LENGTH_BAR);
+            bar_chart(ui, &len_bins, tr!("Length (bp)", "Longitud (pb)"), tr!("Frequency", "Frecuencia"), 180.0, seq_colors::LENGTH_BAR);
 
             ui.add_space(spacing::SP_MD);
 
@@ -718,7 +718,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                                     ui.label(f.path.file_name().unwrap_or_default().to_string_lossy().to_string());
                                     ui.label(f.reads.to_string());
                                     ui.label(f.bases.to_string());
-                                    ui.label(format!("{:.0} bp", f.mean_length));
+                                    ui.label(trf!("{:.0} bp", "{:.0} pb", f.mean_length));
                                     ui.label(format!("{:.1}%", f.gc_fraction * 100.0));
                                     ui.label(format!("{:.1}%", f.q30_fraction * 100.0));
                                     ui.end_row();

@@ -397,8 +397,9 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                         .iter()
                         .map(|range| range.end - range.start)
                         .sum();
-                    ui.weak(format!(
+                    ui.weak(trf!(
                         "{} · {} · {} bp",
+                        "{} · {} · {} pb",
                         feature.kind,
                         feature.strand.symbol(),
                         length
@@ -544,13 +545,13 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                         item(
                             ui,
                             true,
-                            tr!("Add forward primer", "Añadir primer forward"),
+                            tr!("Add forward primer", "Añadir primer directo"),
                             Action::AddPrimerForward,
                         );
                         item(
                             ui,
                             true,
-                            tr!("Add reverse primer", "Añadir primer reverse"),
+                            tr!("Add reverse primer", "Añadir primer inverso"),
                             Action::AddPrimerReverse,
                         );
                         item(

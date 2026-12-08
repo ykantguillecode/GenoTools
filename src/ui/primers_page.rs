@@ -183,7 +183,7 @@ impl PrimersState {
 pub(crate) fn search_controls(ui: &mut egui::Ui, state: &mut PrimersState, items: &[Primer]) {
     ui.horizontal_wrapped(|ui| {
         ui.label(tr!("Primer binding sites", "Sitios de primers"));
-        ui.label(tr!("Max. mismatches", "Máx. mismatches"));
+        ui.label(tr!("Max. mismatches", "Desapareamientos máx."));
 
         ui.add(
             egui::DragValue::new(&mut state.max_mismatches)
@@ -193,12 +193,12 @@ pub(crate) fn search_controls(ui: &mut egui::Ui, state: &mut PrimersState, items
         .on_hover_text(
             tr!("Zero searches exact sites only. Substitutions are allowed, gaps are not. Options shared between Sequence and Primers.", "Cero busca solo sitios exactos. \
              Se permiten sustituciones, no huecos. \
-             Opciones compartidas entre Sequence y Primers."),
+             Opciones compartidas entre Secuencia y Primers."),
         );
 
         ui.checkbox(&mut state.protect_three_prime, tr!("Protect 3′ end", "Proteger zona 3′"))
             .on_hover_text(
-                tr!("Excludes mismatches in the last five binding bases. A shorter region is protected entirely.", "Excluye diferencias en las últimas cinco \
+                tr!("Excludes mismatches in the last five binding bases. A shorter region is protected entirely.", "Excluye desapareamientos en las últimas cinco \
              bases de unión. Si la región es más corta, \
              la protege entera."),
             );
@@ -338,7 +338,7 @@ pub(crate) fn matched_primer_tooltip(
 
     text.push_str(&trf!(
         "\nMismatches: {} · in 3′ end: {}",
-        "\nDiferencias: {} · en zona 3′: {}",
+        "\nDesapareamientos: {} · en zona 3′: {}",
         mismatches.len(),
         terminal,
     ));
@@ -474,7 +474,7 @@ pub(crate) fn show(
 
         response.on_hover_text(tr!(
             "First select in Sequence the region that must lie between the primers.",
-            "Selecciona primero en Sequence la región \
+            "Selecciona primero en Secuencia la región \
              que debe quedar entre los primers."
         ));
 
@@ -488,7 +488,7 @@ pub(crate) fn show(
         } else {
             ui.weak(tr!(
                 "Select a region in Sequence to design a primer pair.",
-                "Selecciona una región en Sequence \
+                "Selecciona una región en Secuencia \
                  para diseñar una pareja."
             ));
         }
@@ -587,7 +587,7 @@ fn primer_list(
     ui.weak(
         tr!("Tm and GC of the binding region. Tm assumes a perfect duplex. Click the site count to go to Sequence.", "Tm y GC de la región de unión. \
          La Tm supone un dúplex perfecto. \
-         Pulsa el número de sitios para ir a Sequence."),
+         Pulsa el número de sitios para ir a Secuencia."),
     );
 
     let results = derived.search_results(&data.sequence, &data.primers, &view.primers);
@@ -698,7 +698,7 @@ fn primer_list(
                                 ui.label(
                                     tr!("Click to go to the best site: exact first, then fewest mismatches.", "Clic para ir al mejor sitio: \
                                  exactos primero, después \
-                                 menos diferencias."),
+                                 menos desapareamientos."),
                                 );
 
                                 ui.weak(
@@ -722,8 +722,8 @@ fn primer_list(
     hit.mismatch_count(),
     "{}..{} {} · {} mismatch · {} in 3′ end{}",
     "{}..{} {} · {} mismatches · {} in 3′ end{}",
-    "{}..{} {} · {} diferencia · {} en zona 3′{}",
-    "{}..{} {} · {} diferencias · {} en zona 3′{}",
+    "{}..{} {} · {} desapareamiento · {} en zona 3′{}",
+    "{}..{} {} · {} desapareamientos · {} en zona 3′{}",
     hit.site.start + 1,
     hit.site.last_base(data.sequence.len()) + 1,
     arrow,

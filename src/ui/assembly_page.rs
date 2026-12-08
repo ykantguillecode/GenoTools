@@ -350,7 +350,7 @@ fn resolve_external_pair<'a>(
 
         (Some(_), None) | (None, Some(_)) => Err(tr!(
             "Select both a forward and a reverse primer, or neither.",
-            "Selecciona primer forward y reverse, o ninguno."
+            "Selecciona primer directo e inverso, o ninguno."
         )
         .to_owned()),
 
@@ -358,7 +358,7 @@ fn resolve_external_pair<'a>(
             let forward = resolve_primer(candidates, forward).ok_or_else(|| {
                 tr!(
                     "The forward primer no longer exists.",
-                    "El primer forward ya no existe."
+                    "El primer directo ya no existe."
                 )
                 .to_owned()
             })?;
@@ -366,7 +366,7 @@ fn resolve_external_pair<'a>(
             let reverse = resolve_primer(candidates, reverse).ok_or_else(|| {
                 tr!(
                     "The reverse primer no longer exists.",
-                    "El primer reverse ya no existe."
+                    "El primer inverso ya no existe."
                 )
                 .to_owned()
             })?;
@@ -723,7 +723,7 @@ pub(crate) fn show(
                             ui.label(RichText::new(tr!("bp", "pb")).size(13.0).color(palette(ui).fg_subtle));
 
                             ui.label(RichText::new(
-                                tr!("The 3′ end of each left fragment is added as a tail to the right fragment's forward primer. The right fragment does not need to overlap.", "El extremo 3′ de cada fragmento izquierdo se añade como cola al forward del derecho. El derecho no necesita solapar.")
+                                tr!("The 3′ end of each left fragment is added as a tail to the right fragment's forward primer. The right fragment does not need to overlap.", "El extremo 3′ de cada fragmento izquierdo se añade como cola al primer directo del derecho. El derecho no necesita solapar.")
                             ).size(12.0).color(palette(ui).fg_muted));
 
                             if overlap_changed {
@@ -893,11 +893,11 @@ pub(crate) fn show(
 
                 ui.label(RichText::new(match state.mode {
                     AssemblyMode::Automatic => {
-                        tr!("The right fragment's forward primer carries the overlap as a 5′ tail; the left fragment's reverse primer carries its reverse complement.", "El forward del fragmento derecho lleva el solapamiento como cola 5′; el reverse del izquierdo lleva su reverso complementario.")
+                        tr!("The right fragment's forward primer carries the overlap as a 5′ tail; the left fragment's reverse primer carries its reverse complement.", "El primer directo del fragmento derecho lleva el solapamiento como cola 5′; el primer inverso del izquierdo lleva su reverso complementario.")
                     }
 
                     AssemblyMode::Designed => {
-                        tr!("Only the right fragment's forward primer is designed: the left fragment already ends in the homology and needs no tail.", "Solo se diseña el forward del fragmento derecho: el izquierdo ya termina en la homología y no necesita una cola.")
+                        tr!("Only the right fragment's forward primer is designed: the left fragment already ends in the homology and needs no tail.", "Solo se diseña el primer directo del fragmento derecho: el izquierdo ya termina en la homología y no necesita una cola.")
                     }
                 }).size(12.0).color(palette(ui).fg_muted));
 

@@ -34,7 +34,7 @@ pub fn to_markdown(report: &SequencingReport) -> String {
                     max_tracked,
                     actual_max,
                 } => {
-                    out.push_str(&trf!("- Reads are longer than the tracked cycle limit ({max_tracked}). Maximum observed length: {actual_max} bp. Extra cycles count towards the global totals but are not shown in the per-position charts.\n", "- Lecturas más largas que el límite de ciclos monitorizados ({max_tracked}). Longitud máxima observada: {actual_max} bp. Los ciclos adicionales se incluyen en los totales globales pero no en los gráficos por posición.\n"));
+                    out.push_str(&trf!("- Reads are longer than the tracked cycle limit ({max_tracked}). Maximum observed length: {actual_max} bp. Extra cycles count towards the global totals but are not shown in the per-position charts.\n", "- Lecturas más largas que el límite de ciclos monitorizados ({max_tracked}). Longitud máxima observada: {actual_max} pb. Los ciclos adicionales se incluyen en los totales globales pero no en los gráficos por posición.\n"));
                 }
                 SequencingWarning::EmptyFile { path } => {
                     out.push_str(&trf!(
@@ -79,22 +79,22 @@ pub fn to_markdown(report: &SequencingReport) -> String {
     ));
     out.push_str(&trf!(
         "- **Minimum length**: {} bp\n",
-        "- **Longitud mínima**: {} bp\n",
+        "- **Longitud mínima**: {} pb\n",
         report.totals.min_length
     ));
     out.push_str(&trf!(
         "- **Maximum length**: {} bp\n",
-        "- **Longitud máxima**: {} bp\n",
+        "- **Longitud máxima**: {} pb\n",
         report.totals.max_length
     ));
     out.push_str(&trf!(
         "- **Mean length**: {:.1} bp\n",
-        "- **Longitud media**: {:.1} bp\n",
+        "- **Longitud media**: {:.1} pb\n",
         report.totals.mean_length
     ));
     out.push_str(&trf!(
         "- **Median length**: {} bp\n",
-        "- **Longitud mediana**: {} bp\n",
+        "- **Longitud mediana**: {} pb\n",
         report.median_length()
     ));
     out.push_str(&trf!(

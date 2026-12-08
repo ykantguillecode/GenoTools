@@ -74,7 +74,7 @@ impl std::fmt::Display for ExternalPrimerError {
                 "{}",
                 trf!(
                     "the forward primer does not match the start of the product exactly",
-                    "el primer forward no coincide exactamente con el inicio del producto"
+                    "el primer directo no coincide exactamente con el inicio del producto"
                 )
             ),
 
@@ -83,7 +83,7 @@ impl std::fmt::Display for ExternalPrimerError {
                 "{}",
                 trf!(
                     "the reverse primer does not match the end of the product exactly",
-                    "el primer reverse no coincide exactamente con el final del producto"
+                    "el primer inverso no coincide exactamente con el final del producto"
                 )
             ),
 
@@ -195,8 +195,8 @@ pub enum InternalSide {
 impl InternalSide {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Forward => "Forward",
-            Self::Reverse => "Reverse",
+            Self::Forward => tr!("Forward", "Directo"),
+            Self::Reverse => tr!("Reverse", "Inverso"),
         }
     }
 }
@@ -305,7 +305,7 @@ pub fn design_internal_primers(
             best_forward_binding(&right, 0, reaction, options).ok_or_else(|| {
                 trf!(
                     "There is no valid internal forward primer for fragment {}.",
-                    "No hay un primer forward interno válido para el fragmento {}.",
+                    "No hay un primer directo interno válido para el fragmento {}.",
                     right_index + 1,
                 )
             })?
@@ -338,7 +338,7 @@ pub fn design_internal_primers(
                 .ok_or_else(|| {
                     trf!(
                         "There is no valid internal reverse primer for fragment {}.",
-                        "No hay un primer reverse interno válido para el fragmento {}.",
+                        "No hay un primer inverso interno válido para el fragmento {}.",
                         left_index + 1,
                     )
                 })?;
@@ -363,7 +363,7 @@ pub fn design_internal_primers(
             best_forward_binding(&right, overlap.len(), reaction, options).ok_or_else(|| {
                 trf!(
                     "There is no valid internal forward primer for fragment {}.",
-                    "No hay un primer forward interno válido para el fragmento {}.",
+                    "No hay un primer directo interno válido para el fragmento {}.",
                     right_index + 1,
                 )
             })?

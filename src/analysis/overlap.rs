@@ -44,8 +44,8 @@ pub enum Orientation {
 impl Orientation {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Forward => "Forward",
-            Self::Reverse => "Reverse",
+            Self::Forward => tr!("Forward", "Directo"),
+            Self::Reverse => tr!("Reverse", "Inverso"),
         }
     }
 }

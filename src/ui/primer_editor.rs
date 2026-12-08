@@ -256,7 +256,7 @@ impl PrimerEditor {
         } else {
             ui.weak(tr!("Automatic", "Automático")).on_hover_text(tr!(
                 "Blue for forward, pink for reverse.",
-                "Azul para forward y rosa para reverse."
+                "Azul para el directo y rosa para el inverso."
             ));
         }
 

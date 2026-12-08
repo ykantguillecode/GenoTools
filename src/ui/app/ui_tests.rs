@@ -806,8 +806,8 @@ fn project_panel_is_visible_without_folder() {
         harness
             .get_all_by_label_contains(Command::OpenFolder.label())
             .count(),
-        1,
-        "solo Home debe ofrecer Abrir carpeta mientras el panel está vacío"
+        2,
+        "Home y el panel vacío ofrecen Abrir carpeta"
     );
 }
 
@@ -2174,4 +2174,31 @@ fn escape_closes_the_assembly_dialog() {
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert!(!harness.state().assembly.open);
+}
+
+#[test]
+fn empty_project_panel_offers_to_open_a_folder() {
+    use crate::ui::home::{HomeAction, project_panel};
+
+    let app = GenoTools::for_tests();
+    let opened = std::cell::Cell::new(false);
+    let mut harness = Harness::builder()
+        .with_context_setup(|ctx| {
+            fonts::setup(ctx);
+            theme::setup_text_styles(ctx);
+        })
+        .build_ui(|ui| {
+            let mut action = HomeAction::None;
+            project_panel(ui, &app, &mut action);
+            if matches!(action, HomeAction::OpenFolder) {
+                opened.set(true);
+            }
+        });
+    harness.run();
+
+    harness.get_by_label(Command::OpenFolder.label()).click();
+    harness.run();
+    drop(harness);
+
+    assert!(opened.get());
 }

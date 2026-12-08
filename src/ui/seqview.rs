@@ -482,15 +482,25 @@ impl Document {
 
         if start >= end {
             self.derived.common_feature_matches.clear();
-            self.view.feature_ui.common.message =
-                Some("El rango de búsqueda está vacío.".to_owned());
+            self.view.feature_ui.common.message = Some(
+                tr!(
+                    "The search range is empty.",
+                    "El rango de búsqueda está vacío."
+                )
+                .to_owned(),
+            );
             return 0;
         }
 
         if sequence.kind == SeqKind::Protein {
             self.derived.common_feature_matches.clear();
-            self.view.feature_ui.common.message =
-                Some("La biblioteca de features comunes es de nucleótidos.".to_owned());
+            self.view.feature_ui.common.message = Some(
+                tr!(
+                    "The common feature library is for nucleotides.",
+                    "La biblioteca de features comunes es de nucleótidos."
+                )
+                .to_owned(),
+            );
             return 0;
         }
 

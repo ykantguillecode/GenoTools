@@ -74,11 +74,11 @@ impl MatrixChoice {
             Self::Nuc44 => tr!("NUC.4.4 (DNA)", "NUC.4.4 (ADN)"),
             Self::DnaSimple => tr!(
                 "Simple DNA (match=1, mismatch=-1)",
-                "ADN simple (coincidencia=1, diferencia=-1)"
+                "ADN simple (coincidencia=1, desapareamiento=-1)"
             ),
             Self::Blosum62 => tr!(
                 "BLOSUM62-like (protein; match/mismatch only)",
-                "BLOSUM62-like (proteína; solo coincidencia/diferencia)"
+                "BLOSUM62-like (proteína; solo coincidencia/desapareamiento)"
             ),
             Self::Blosum62Full => tr!(
                 "Full BLOSUM62 (protein, all substitutions)",
@@ -829,7 +829,7 @@ fn show_parameters(
             if state.matrix_choice == MatrixChoice::Blosum62 {
                 ui.label("");
                 ui.weak(
-                    tr!("BLOSUM62-like is a match/mismatch approximation; use full BLOSUM62 for conservative substitutions.", "BLOSUM62-like es una aproximación de coincidencia/diferencia; usa BLOSUM62 completa para sustituciones conservativas."),
+                    tr!("BLOSUM62-like is a match/mismatch approximation; use full BLOSUM62 for conservative substitutions.", "BLOSUM62-like es una aproximación de coincidencia/desapareamiento; usa BLOSUM62 completa para sustituciones conservativas."),
                 );
                 ui.end_row();
             }

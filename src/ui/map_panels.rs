@@ -435,8 +435,9 @@ fn render_gel(ui: &mut egui::Ui, lanes: &[Lane], ladder: Ladder, agarose: Agaros
             String::new()
         };
 
-        response.clone().on_hover_text(format!(
+        response.clone().on_hover_text(trf!(
             "{} bp{}\n{}..{}",
+            "{} pb{}\n{}..{}",
             band.size,
             count,
             band.range.0 + 1,
