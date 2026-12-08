@@ -353,6 +353,9 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
             if let Some(notice) = &notice {
                 ui.colored_label(ui.visuals().warn_fg_color, notice);
             }
+            for warning in library.warnings() {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            }
 
             let filter_key = BrowserFilterKey {
                 query: common.browser_query.trim().to_lowercase(),

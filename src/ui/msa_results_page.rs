@@ -741,18 +741,22 @@ fn draw_sequence_row(
         p.fg_subtle,
     );
 
-    let residues = row
-        .sequence
-        .bytes()
-        .filter(|base| *base != b'-' && *base != b'.')
-        .count();
-    response.on_hover_text(trf!(
-        "{}\n{} aligned columns · {} residues",
-        "{}\n{} columnas alineadas · {} residuos",
-        display_name,
-        row.sequence.len(),
-        residues
-    ));
+    response.on_hover_ui(|ui| {
+        let residues = row
+            .sequence
+            .bytes()
+            .filter(|base| *base != b'-' && *base != b'.')
+            .count();
+        // Same width rule as `on_hover_text`.
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(trf!(
+            "{}\n{} aligned columns · {} residues",
+            "{}\n{} columnas alineadas · {} residuos",
+            display_name,
+            row.sequence.len(),
+            residues
+        ));
+    });
 }
 
 fn truncate_with_ellipsis(

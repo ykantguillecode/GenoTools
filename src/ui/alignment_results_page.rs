@@ -23,6 +23,8 @@ pub struct AlignmentResultsState {
     pub query_doc: Option<DocId>,
     /// Desplazamiento 0-based del rango alineado dentro del documento query.
     pub query_offset: usize,
+    /// Nombre del documento o secuencia target (para "Save as Feature").
+    pub target_name: String,
     /// Último mensaje de exportación correcta.
     pub status: Option<String>,
     /// Último error de exportación.
@@ -35,12 +37,14 @@ impl AlignmentResultsState {
         query_doc_name: String,
         query_doc: Option<DocId>,
         query_offset: usize,
+        target_name: String,
     ) -> Self {
         Self {
             alignment: Some(alignment),
             query_doc_name,
             query_doc,
             query_offset,
+            target_name,
             status: None,
             error: None,
         }
@@ -54,10 +58,9 @@ pub fn show(
     on_save_feature: &mut dyn FnMut(&Alignment, &str),
     on_close: &mut dyn FnMut(),
 ) {
-    // Clone alignment to avoid borrow issues
-    let alignment = state.alignment.clone();
-    if let Some(alignment) = alignment {
+    if let Some(alignment) = state.alignment.take() {
         show_alignment_result(ui, &alignment, state, on_save_feature, on_close);
+        state.alignment = Some(alignment);
     } else {
         // Estado vacío
         let p = palette(ui);

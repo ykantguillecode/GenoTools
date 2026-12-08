@@ -249,6 +249,7 @@ impl GenoTools {
         };
         let query_offset = state.query_offset;
         let query_name = state.query_doc_name.clone();
+        let target_name = state.target_name.clone();
 
         // El documento puede haberse cerrado durante el trabajo o cambiado de nombre.
         if let Some(Tab::Sequence(doc)) = self
@@ -270,12 +271,12 @@ impl GenoTools {
                 );
             } else {
                 let feature = crate::model::Feature {
-                    name: trf!("Alignment: {}", "Alineamiento: {}", alignment.target),
+                    name: trf!("Alignment: {}", "Alineamiento: {}", target_name),
                     kind: "alignment".to_owned(),
                     strand: crate::model::Strand::Forward,
                     ranges: crate::model::single_range(start..end),
                     qualifiers: vec![
-                        ("target".to_owned(), alignment.target.clone()),
+                        ("target".to_owned(), target_name.clone()),
                         ("identity".to_owned(), format!("{:.1}%", alignment.identity)),
                         ("score".to_owned(), alignment.score.to_string()),
                     ],
@@ -378,11 +379,15 @@ impl GenoTools {
 
             export::write_path(&document.data.sequence, &path).map(|()| {
                 document.record_export(path.clone());
+                document.id
             })
         };
 
         match result {
-            Ok(()) => {
+            Ok(exported) => {
+                if let Some(queue) = &mut self.quit_exports {
+                    queue.retain(|&id| id != exported);
+                }
                 self.error = None;
 
                 self.notice = Some(trf!(
@@ -444,8 +449,12 @@ impl GenoTools {
 
         if let Some(continue_export) = choice {
             self.pending_export = None;
-            if continue_export {
-                self.perform_export(index, path);
+            if continue_export
+                && matches!(self.perform_export(index, path), ExportOutcome::Exported)
+            {
+                self.continue_quit_export(ctx);
+            } else {
+                self.quit_exports = None;
             }
         }
     }
@@ -465,6 +474,23 @@ impl GenoTools {
                 .to_owned(),
             );
             return;
+        }
+        // Con el diálogo de secuenciación abierto, las lecturas van a su lista, no a una pestaña.
+        if self.sequencing_dialog.open {
+            let reads: Vec<PathBuf> = dropped
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .filter(|path| {
+                    matches!(
+                        formats::lowercase_extension(path).as_str(),
+                        "fastq" | "fq" | "gz" | "ab1" | "abi"
+                    )
+                })
+                .collect();
+            if !reads.is_empty() {
+                self.sequencing_dialog.add_single_files(reads);
+                return;
+            }
         }
         let extension = formats::lowercase_extension(&path);
         match extension.as_str() {
@@ -567,6 +593,56 @@ impl GenoTools {
         self.quit(ctx);
     }
 
+    /// Dos documentos con el mismo destino se pisarían al salir: sin ruta
+    /// recordada, la exportación vuelve a preguntar dónde guardar.
+    pub(super) fn forget_shared_export_path(&mut self, index: usize) {
+        let Some(Tab::Sequence(document)) = self.tabs.get(index) else {
+            return;
+        };
+        let Some(path) = document.storage.export_path.clone() else {
+            return;
+        };
+        let users = self
+            .tabs
+            .iter()
+            .filter(|tab| matches!(tab, Tab::Sequence(d) if d.storage.export_path.as_ref() == Some(&path)))
+            .count();
+        if users > 1
+            && let Some(Tab::Sequence(document)) = self.tabs.get_mut(index)
+        {
+            document.storage.export_path = None;
+        }
+    }
+
+    /// Exporta uno a uno los documentos en cola y después sale. Cancelar un
+    /// diálogo o fallar una exportación vacía la cola y deja la app abierta.
+    fn continue_quit_export(&mut self, ctx: &egui::Context) {
+        while let Some(&id) = self.quit_exports.as_ref().and_then(|queue| queue.last()) {
+            let Some(index) = self.document_index(id) else {
+                if let Some(queue) = &mut self.quit_exports {
+                    queue.pop();
+                }
+                continue;
+            };
+            self.active = index;
+            // Un aviso anterior sin responder no debe pasar por el de este documento.
+            self.pending_export = None;
+            self.forget_shared_export_path(index);
+            match self.export_active() {
+                ExportOutcome::Exported => {}
+                // El diálogo de aviso vuelve aquí cuando se responde.
+                ExportOutcome::Cancelled if self.pending_export.is_some() => return,
+                ExportOutcome::Cancelled | ExportOutcome::Failed => {
+                    self.quit_exports = None;
+                    return;
+                }
+            }
+        }
+        if self.quit_exports.take().is_some() {
+            self.quit(ctx);
+        }
+    }
+
     pub(super) fn quit_dialog(&mut self, ctx: &egui::Context) {
         if !self.quit_pending {
             return;
@@ -638,37 +714,27 @@ impl GenoTools {
             choice = Some(Choice::Cancel);
         }
 
+        // Una decisión nueva anula la cola de exportación anterior.
+        if choice.is_some() {
+            self.quit_exports = None;
+        }
+
         match choice {
             Some(Choice::Export) => {
                 self.convert_dirty_editors();
-                let previous_active = self.active;
-
-                for index in 0..self.tabs.len() {
-                    let dirty = matches!(
-                        self.tabs.get(index),
-                        Some(Tab::Sequence(document))
-                            if document.is_dirty()
-                    );
-
-                    if !dirty {
-                        continue;
-                    }
-
-                    self.active = index;
-
-                    match self.export_active() {
-                        ExportOutcome::Exported => {}
-                        ExportOutcome::Cancelled | ExportOutcome::Failed => {
-                            break;
-                        }
-                    }
-                }
-
-                self.active = previous_active.min(self.tabs.len().saturating_sub(1));
-
-                // No cerrar tras una exportación incompleta
-                // del contenido de los documentos.
                 self.quit_pending = false;
+                // Se consume desde el final: primero la pestaña más a la izquierda.
+                self.quit_exports = Some(
+                    self.tabs
+                        .iter()
+                        .rev()
+                        .filter_map(|tab| match tab {
+                            Tab::Sequence(document) if document.is_dirty() => Some(document.id),
+                            _ => None,
+                        })
+                        .collect(),
+                );
+                self.continue_quit_export(ctx);
             }
 
             Some(Choice::SaveSession) => {

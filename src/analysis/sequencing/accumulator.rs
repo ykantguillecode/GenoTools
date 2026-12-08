@@ -103,6 +103,7 @@ impl SequencingAccumulator {
     fn process_any(
         &mut self,
         path: &Path,
+        own: Option<&mut SequencingAccumulator>,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
@@ -112,8 +113,8 @@ impl SequencingAccumulator {
             .unwrap_or_default();
 
         match ext.as_str() {
-            "fastq" | "fq" | "gz" => self.process_file(path, cancel, progress),
-            "ab1" | "abi" => self.process_abi_file(path, cancel, progress),
+            "fastq" | "fq" | "gz" => self.process_file(path, own, cancel, progress),
+            "ab1" | "abi" => self.process_abi_file(path, own, cancel, progress),
             _ => Err(trf!(
                 "Unsupported format: .{ext}",
                 "Formato no soportado: .{ext}"
@@ -125,6 +126,7 @@ impl SequencingAccumulator {
     pub fn process_file(
         &mut self,
         path: &Path,
+        mut own: Option<&mut SequencingAccumulator>,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
@@ -156,6 +158,9 @@ impl SequencingAccumulator {
             }
 
             self.process_record(&record);
+            if let Some(own) = own.as_deref_mut() {
+                own.process_record(&record);
+            }
             file_reads += 1;
             file_bases += record.sequence.len() as u64;
 
@@ -218,6 +223,7 @@ impl SequencingAccumulator {
     pub fn process_abi_file(
         &mut self,
         path: &Path,
+        own: Option<&mut SequencingAccumulator>,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
@@ -257,6 +263,9 @@ impl SequencingAccumulator {
         };
 
         self.process_record(&record);
+        if let Some(own) = own {
+            own.process_record(&record);
+        }
 
         self.read_views.push(SequencingReadView {
             name: record.id.clone(),
@@ -634,14 +643,20 @@ fn iupac_ambiguity(b1: char, b2: char) -> char {
     }
 }
 
-/// Analyze multiple sequencing files (FASTQ and/or ABI).
-pub fn analyze_paths(
+/// Consensus of one input file on its own, if it has one.
+type FileConsensus = (PathBuf, Option<ConsensusSequence>);
+
+/// Analyze multiple sequencing files (FASTQ and/or ABI). Files listed in `keep`
+/// also get their own consensus, from the same read.
+fn analyze_paths(
     paths: &[PathBuf],
+    keep: &[PathBuf],
     options: &SequencingOptions,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(SequencingProgress),
-) -> Result<SequencingReport, String> {
+) -> Result<(SequencingReport, Vec<FileConsensus>), String> {
     let mut accumulator = SequencingAccumulator::new(options.clone(), paths);
+    let mut kept = Vec::new();
 
     for path in paths {
         progress(SequencingProgress {
@@ -653,7 +668,13 @@ pub fn analyze_paths(
             phase: tr!("Reading", "Leyendo").to_string(),
         });
 
-        accumulator.process_any(path, cancel, progress)?;
+        let mut own = keep
+            .contains(path)
+            .then(|| SequencingAccumulator::new(options.clone(), &[]));
+        accumulator.process_any(path, own.as_mut(), cancel, progress)?;
+        if let Some(own) = own {
+            kept.push((path.clone(), own.finalize().consensus));
+        }
 
         if cancel.load(Ordering::Relaxed) {
             return Err(tr!("Cancelled", "Cancelado").to_string());
@@ -669,7 +690,7 @@ pub fn analyze_paths(
         phase: tr!("Finishing", "Finalizando").to_string(),
     });
 
-    Ok(accumulator.finalize())
+    Ok((accumulator.finalize(), kept))
 }
 
 /// Analyze paired sequencing files and generate paired consensuses.
@@ -691,7 +712,23 @@ pub fn analyze_paired_paths(
         })
         .collect();
 
-    let mut report = analyze_paths(&all_paths, options, cancel, progress)?;
+    let keep: Vec<PathBuf> = pairs
+        .iter()
+        .filter(|p| p.is_paired)
+        .filter_map(|p| {
+            p.reverse
+                .as_ref()
+                .map(|rev| [p.forward.clone(), rev.clone()])
+        })
+        .flatten()
+        .collect();
+
+    let (mut report, kept) = analyze_paths(&all_paths, &keep, options, cancel, progress)?;
+    let consensus_of = |path: &Path| {
+        kept.iter()
+            .find(|(kept, _)| kept == path)
+            .and_then(|(_, consensus)| consensus.clone())
+    };
 
     // Now generate paired consensuses for each pair
     let mut paired_consensuses = Vec::new();
@@ -700,7 +737,12 @@ pub fn analyze_paired_paths(
         if pair.is_paired
             && let Some(reverse_path) = &pair.reverse
         {
-            match process_paired_files(&pair.forward, reverse_path, options, cancel) {
+            let result = paired_consensus(
+                consensus_of(&pair.forward),
+                consensus_of(reverse_path),
+                cancel,
+            );
+            match result {
                 Ok(paired_consensus) => paired_consensuses.push(paired_consensus),
                 Err(_) if cancel.load(Ordering::Relaxed) => {
                     return Err(tr!("Cancelled", "Cancelado").to_string());
@@ -718,35 +760,16 @@ pub fn analyze_paired_paths(
     Ok(report)
 }
 
-/// Process a single forward/reverse pair and generate a paired consensus.
-fn process_paired_files(
-    forward_path: &Path,
-    reverse_path: &Path,
-    options: &SequencingOptions,
+/// Merge the consensuses of a forward/reverse pair.
+fn paired_consensus(
+    forward: Option<ConsensusSequence>,
+    reverse: Option<ConsensusSequence>,
     cancel: &AtomicBool,
 ) -> Result<PairedConsensus, String> {
-    // Read forward file
-    let mut forward_progress = |_p: SequencingProgress| {};
-    let mut forward_accumulator =
-        SequencingAccumulator::new(options.clone(), &[forward_path.to_path_buf()]);
-    forward_accumulator.process_any(forward_path, cancel, &mut forward_progress)?;
-
-    // Read reverse file
-    let mut reverse_progress = |_p: SequencingProgress| {};
-    let mut reverse_accumulator =
-        SequencingAccumulator::new(options.clone(), &[reverse_path.to_path_buf()]);
-    reverse_accumulator.process_any(reverse_path, cancel, &mut reverse_progress)?;
-
-    // Get consensus sequences from accumulators
-    let forward_report = forward_accumulator.finalize();
-    let reverse_report = reverse_accumulator.finalize();
-
-    let forward_consensus = forward_report
-        .consensus
-        .ok_or(tr!("No forward consensus", "No hay consenso directo"))?;
-    let reverse_consensus = reverse_report
-        .consensus
-        .ok_or(tr!("No reverse consensus", "No hay consenso inverso"))?;
+    let forward_consensus =
+        forward.ok_or(tr!("No forward consensus", "No hay consenso directo"))?;
+    let reverse_consensus =
+        reverse.ok_or(tr!("No reverse consensus", "No hay consenso inverso"))?;
 
     // Reverse complement the reverse consensus
     let reverse_complement_seq = reverse_complement(&reverse_consensus.sequence, false);
@@ -963,7 +986,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut progress = |_progress: SequencingProgress| {};
 
-        analyze_paths(&paths, &options, &cancel, &mut progress)
+        analyze_paths(&paths, &[], &options, &cancel, &mut progress)
+            .map(|(report, _)| report)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
     }
 
@@ -1027,12 +1051,37 @@ mod tests {
         let mut accumulator = SequencingAccumulator::new(SequencingOptions::default(), &paths);
         let cancel = AtomicBool::new(false);
         for input in &paths {
-            accumulator.process_any(input, &cancel, &mut |_| {})?;
+            accumulator.process_any(input, None, &cancel, &mut |_| {})?;
         }
         let _ = std::fs::remove_file(&path);
 
         assert!(accumulator.total_bytes > 0);
         assert_eq!(accumulator.bytes_processed, accumulator.total_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn paired_consensus_matches_single_file_analysis() -> Result<(), Box<dyn std::error::Error>> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1");
+        let (forward, reverse) = (root.join("A_forward.ab1"), root.join("A_reverse.ab1"));
+        let cancel = AtomicBool::new(false);
+        let pair = crate::analysis::sequencing::SequencingFilePair::paired(
+            forward.clone(),
+            reverse.clone(),
+        );
+        let report =
+            analyze_paired_paths(&[pair], &SequencingOptions::default(), &cancel, &mut |_| {})?;
+        let expected = paired_consensus(
+            analyze_one(&forward)?.consensus,
+            analyze_one(&reverse)?.consensus,
+            &cancel,
+        )?;
+
+        let actual = &report.paired_consensuses[0];
+        assert_eq!(actual.sequence, expected.sequence);
+        assert_eq!(actual.quality, expected.quality);
+        assert_eq!(actual.confidence, expected.confidence);
+        assert_eq!(actual.coverage, expected.coverage);
         Ok(())
     }
 

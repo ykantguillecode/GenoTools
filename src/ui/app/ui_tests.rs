@@ -239,9 +239,9 @@ fn home_folder_compact_snapshot_light() {
     let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
     app.project_files = vec![
-        PathBuf::from("/tmp/genoma/plasmido.gb"),
-        PathBuf::from("/tmp/genoma/lecturas.fa"),
-        PathBuf::from("/tmp/genoma/sesion.grsx"),
+        (PathBuf::from("/tmp/genoma/plasmido.gb"), false),
+        (PathBuf::from("/tmp/genoma/lecturas.fa"), false),
+        (PathBuf::from("/tmp/genoma/sesion.grsx"), false),
     ];
 
     let mut harness = snapshot_harness_with(app, egui::Theme::Light, egui::vec2(600.0, 400.0), 1.0);
@@ -619,7 +619,10 @@ fn home_toolbar_and_new_sequence_cards_activate_with_keyboard() {
 fn project_file_row_activates_with_keyboard() {
     let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genotools-keyboard-project"));
-    app.project_files = vec![PathBuf::from("/tmp/genotools-keyboard-project/missing.fa")];
+    app.project_files = vec![(
+        PathBuf::from("/tmp/genotools-keyboard-project/missing.fa"),
+        false,
+    )];
 
     let mut harness = snapshot_harness(app, egui::Theme::Light);
     harness.run();
@@ -829,7 +832,7 @@ fn home_follows_language() {
 fn project_panel_auto_collapses_below_760_points() {
     let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
-    app.project_files = vec![PathBuf::from("/tmp/genoma/plasmido.gb")];
+    app.project_files = vec![(PathBuf::from("/tmp/genoma/plasmido.gb"), false)];
 
     let mut harness = snapshot_harness_with(app, egui::Theme::Light, egui::vec2(600.0, 400.0), 1.0);
     harness.run();
@@ -848,7 +851,7 @@ fn project_panel_auto_collapses_below_760_points() {
 fn project_panel_can_reopen_manually_on_compact_window() {
     let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
-    app.project_files = vec![PathBuf::from("/tmp/genoma/plasmido.gb")];
+    app.project_files = vec![(PathBuf::from("/tmp/genoma/plasmido.gb"), false)];
     app.project_panel_open = true;
     app.project_panel_manual_override = true;
 
@@ -899,10 +902,13 @@ fn project_panel_long_name_snapshot_light() {
     let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
     app.project_files = vec![
-        PathBuf::from(
-            "/tmp/genoma/plasmido_con_un_nombre_extraordinariamente_largo_para_comprobar_el_truncado_con_ellipsis.gb",
+        (
+            PathBuf::from(
+                "/tmp/genoma/plasmido_con_un_nombre_extraordinariamente_largo_para_comprobar_el_truncado_con_ellipsis.gb",
+            ),
+            false,
         ),
-        PathBuf::from("/tmp/genoma/carpeta_de_lecturas"),
+        (PathBuf::from("/tmp/genoma/carpeta_de_lecturas"), false),
     ];
 
     let mut harness = snapshot_harness(app, egui::Theme::Light);
@@ -1104,6 +1110,7 @@ fn app_with_alignment() -> GenoTools {
         "GFP demo".to_owned(),
         Some(DocId(0)),
         0,
+        "Target".to_owned(),
     )))];
     app.active = 0;
     app
@@ -1212,7 +1219,7 @@ fn background_job_card_snapshot_light() {
 fn ui_frame_does_not_rescan_project_or_rebuild_sequence_cache() {
     let mut app = app_with_document(DocTab::Map);
     app.project_folder = Some(PathBuf::from("/genotools-missing-project-folder"));
-    app.project_files = vec![PathBuf::from("kept.fa")];
+    app.project_files = vec![(PathBuf::from("kept.fa"), false)];
     app.refresh_sequence_doc_infos();
     let cache = Arc::clone(&app.sequence_doc_infos);
 
@@ -1220,7 +1227,7 @@ fn ui_frame_does_not_rescan_project_or_rebuild_sequence_cache() {
     harness.run();
 
     let state = harness.state();
-    assert_eq!(state.project_files, vec![PathBuf::from("kept.fa")]);
+    assert_eq!(state.project_files, vec![(PathBuf::from("kept.fa"), false)]);
     assert!(
         Arc::ptr_eq(&cache, &state.sequence_doc_infos),
         "el frame no debe reconstruir la cache de secuencias"
@@ -1482,23 +1489,18 @@ fn primer_designer_snapshot_dark() {
     harness.snapshot("primer_designer_dark_800x600");
 }
 
-#[test]
-fn quit_export_writes_the_document_it_was_asked_for() {
-    let directory =
-        std::env::temp_dir().join(format!("genotools-test-quit-export-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).expect("temporary test directory");
-    let target = directory.join("A.gb");
-
-    let mut a = demo_document(DocTab::Sequence);
-    a.data.sequence.name = "AlfaDoc".to_owned();
-    a.storage.saved_content = None;
-    a.storage.export_path = Some(target.clone());
-    let mut b = demo_document(DocTab::Sequence);
-    b.data.sequence.name = "BetaDoc".to_owned();
-    b.storage.saved_content = None;
-
+/// Dos documentos sin guardar, con el diálogo de salida abierto y «Exportar» ya pulsado.
+fn quit_export_harness(directory: &std::path::Path) -> Harness<'static, GenoTools> {
+    std::fs::create_dir_all(directory).expect("temporary test directory");
     let mut app = GenoTools::for_tests();
-    app.tabs = vec![Tab::Home, Tab::sequence(a), Tab::sequence(b)];
+    app.tabs = vec![Tab::Home];
+    for (name, file) in [("AlfaDoc", "A.gb"), ("BetaDoc", "B.gb")] {
+        let mut document = demo_document(DocTab::Sequence);
+        document.data.sequence.name = name.to_owned();
+        document.storage.saved_content = None;
+        document.storage.export_path = Some(directory.join(file));
+        app.tabs.push(Tab::sequence(document));
+    }
     app.active = 2;
     app.quit_pending = true;
 
@@ -1509,13 +1511,88 @@ fn quit_export_writes_the_document_it_was_asked_for() {
         .click();
     harness.run();
     harness
+}
+
+fn confirm_export_warning(harness: &mut Harness<'static, GenoTools>) {
+    harness
         .get_by_label(super::documents::continue_label())
         .click();
     harness.run();
+}
 
-    let text = std::fs::read_to_string(&target).expect("exported file");
-    assert!(text.contains("AlfaDoc"), "{text}");
-    assert!(!text.contains("BetaDoc"), "{text}");
+#[test]
+fn quit_export_writes_every_unsaved_document_then_quits() {
+    let directory =
+        std::env::temp_dir().join(format!("genotools-test-quit-export-{}", std::process::id()));
+    let mut harness = quit_export_harness(&directory);
+
+    confirm_export_warning(&mut harness);
+    assert!(!harness.state().allow_close);
+    confirm_export_warning(&mut harness);
+
+    for (file, name) in [("A.gb", "AlfaDoc"), ("B.gb", "BetaDoc")] {
+        let text = std::fs::read_to_string(directory.join(file)).expect("exported file");
+        assert!(text.contains(name), "{text}");
+    }
+    assert!(harness.state().allow_close);
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn quit_export_does_not_reuse_a_shared_export_path() {
+    let directory = std::env::temp_dir().join(format!(
+        "genotools-test-quit-export-shared-{}",
+        std::process::id()
+    ));
+    let mut harness = quit_export_harness(&directory);
+    let app = harness.state_mut();
+    let paths = |app: &GenoTools| -> Vec<Option<std::path::PathBuf>> {
+        app.tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Sequence(d) => Some(d.storage.export_path.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let shared = Some(directory.join("A.gb"));
+    for tab in &mut app.tabs {
+        if let Tab::Sequence(d) = tab {
+            d.storage.export_path = shared.clone();
+        }
+    }
+    let first = app
+        .tabs
+        .iter()
+        .position(|tab| matches!(tab, Tab::Sequence(_)))
+        .expect("a document tab");
+
+    app.forget_shared_export_path(first);
+
+    assert_eq!(paths(app), vec![None, shared]);
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn cancelling_a_quit_export_keeps_the_app_open() {
+    let directory = std::env::temp_dir().join(format!(
+        "genotools-test-quit-export-cancel-{}",
+        std::process::id()
+    ));
+    let mut harness = quit_export_harness(&directory);
+
+    confirm_export_warning(&mut harness);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    assert!(harness.state().pending_export.is_none());
+    assert!(harness.state().quit_exports.is_none());
+    assert!(!harness.state().allow_close);
+    assert!(!harness.state().quit_pending);
+    assert!(directory.join("A.gb").exists());
+    assert!(!directory.join("B.gb").exists());
 
     std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
 }
@@ -1953,8 +2030,8 @@ fn project_filter_hides_other_files_and_double_click_is_needed_to_open() {
     let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
     app.project_files = vec![
-        PathBuf::from("/tmp/genoma/gfp.gb"),
-        PathBuf::from("/tmp/genoma/puc19.dna"),
+        (PathBuf::from("/tmp/genoma/gfp.gb"), false),
+        (PathBuf::from("/tmp/genoma/puc19.dna"), false),
     ];
     let mut harness = snapshot_harness(app, egui::Theme::Light);
     harness.run();

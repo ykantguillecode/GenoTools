@@ -293,8 +293,12 @@ impl Document {
     ///
     /// Establece como referencia el contenido importado.
     /// Esto no lo convierte en un archivo nativo de GenoTools.
-    pub fn from_import(sequence: Sequence, source: PathBuf) -> Self {
-        let mut document = Self::new(sequence);
+    pub fn from_import(imported: crate::formats::ImportedSequence, source: PathBuf) -> Self {
+        let mut data = DocumentData::new(imported.sequence);
+        data.reaction = settings::current().reaction;
+        data.primers = imported.primers;
+
+        let mut document = Self::from_data(data);
 
         document.storage.source = Some(source);
 
@@ -1403,9 +1407,20 @@ mod tests {
 
     #[test]
     fn imported_document_starts_clean() {
-        let document = Document::from_import(sequence(), PathBuf::from("example.gb"));
+        let imported = crate::formats::ImportedSequence {
+            sequence: sequence(),
+            primers: vec![Primer {
+                name: "P1".to_owned(),
+                sequence: "ATGAAA".to_owned(),
+                tail_len: 0,
+                color: None,
+            }],
+        };
+
+        let document = Document::from_import(imported, PathBuf::from("example.gb"));
 
         assert!(!document.is_dirty());
+        assert_eq!(document.data.primers.len(), 1);
     }
 
     #[test]

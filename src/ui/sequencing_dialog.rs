@@ -20,6 +20,18 @@ pub struct SequencingDialogState {
     pub error: Option<String>,
 }
 
+const MAX_PAIRS: usize = 16;
+
+fn limit_notice(skipped: usize) -> String {
+    trn!(
+        skipped,
+        "{skipped} file was not added: the list holds at most {MAX_PAIRS} entries.",
+        "{skipped} files were not added: the list holds at most {MAX_PAIRS} entries.",
+        "No se añadió {skipped} archivo: la lista admite como máximo {MAX_PAIRS} entradas.",
+        "No se añadieron {skipped} archivos: la lista admite como máximo {MAX_PAIRS} entradas."
+    )
+}
+
 impl SequencingDialogState {
     pub fn new() -> Self {
         Self {
@@ -62,18 +74,27 @@ impl SequencingDialogState {
 
     /// Add files as single-ended entries.
     pub fn add_single_files(&mut self, paths: Vec<PathBuf>) {
+        let mut skipped = 0;
         for path in paths {
-            if !self.all_paths().contains(&path) && self.pairs.len() < 16 {
+            if self.all_paths().contains(&path) {
+                continue;
+            }
+            if self.pairs.len() < MAX_PAIRS {
                 self.pairs.push(SequencingFilePair::single(path));
+            } else {
+                skipped += 1;
             }
         }
+        self.error = (skipped > 0).then(|| limit_notice(skipped));
     }
 
     /// Add a paired-end entry.
     pub fn add_pair(&mut self, forward: PathBuf, reverse: PathBuf) {
-        if self.pairs.len() < 16 {
+        if self.pairs.len() < MAX_PAIRS {
             self.pairs
                 .push(SequencingFilePair::paired(forward, reverse));
+        } else {
+            self.error = Some(limit_notice(2));
         }
     }
 
@@ -81,6 +102,7 @@ impl SequencingDialogState {
     pub fn remove_pair(&mut self, idx: usize) {
         if idx < self.pairs.len() {
             self.pairs.remove(idx);
+            self.error = None;
         }
     }
 
@@ -463,6 +485,16 @@ mod tests {
         assert_eq!(format_size(1500), "1.5 KB");
         assert_eq!(format_size(1024 * 1024), "1.0 MB");
         assert_eq!(format_size(1024 * 1024 * 1024), "1.0 GB");
+    }
+
+    #[test]
+    fn files_beyond_the_limit_are_reported() {
+        let mut state = SequencingDialogState::new();
+
+        state.add_single_files((0..17).map(|i| PathBuf::from(format!("{i}.ab1"))).collect());
+
+        assert_eq!(state.pairs.len(), 16);
+        assert!(state.error.unwrap().contains("1 file"));
     }
 
     #[test]

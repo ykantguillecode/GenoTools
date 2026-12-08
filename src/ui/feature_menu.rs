@@ -623,7 +623,7 @@ fn perform(
         }
 
         Action::CopyAnnotation => {
-            ctx.copy_text(crate::export::feature_annotation(feature));
+            ctx.copy_text(crate::export::feature_annotation(feature, sequence));
         }
 
         Action::Select => {

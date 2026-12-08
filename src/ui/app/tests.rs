@@ -521,6 +521,56 @@ fn imported_sequence_opens_as_a_document() {
     std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
 }
 
+fn ab1_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1/A_forward.ab1")
+}
+
+#[test]
+fn ab1_files_open_as_clean_sequence_documents() {
+    assert!(formats::openable_extensions().contains(&"ab1"));
+
+    let mut app = GenoTools::for_tests();
+    app.open_sequence(ab1_fixture());
+
+    let Some(Tab::Sequence(document)) = app.tabs.last() else {
+        panic!("an ABI file must open in a document");
+    };
+    assert_eq!(document.data.sequence.name, "A_forward");
+    assert!(!document.data.sequence.residues.is_empty());
+    assert!(!document.is_dirty());
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|error| error.to_string())
+    }
+}
+
+#[test]
+fn ab1_dropped_on_the_sequencing_dialog_is_added_to_it() {
+    let mut app = GenoTools::for_tests();
+    app.sequencing_dialog.open();
+    let tabs = app.tabs.len();
+
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput {
+        dropped_files: vec![std::sync::Arc::new(Dropped(ab1_fixture()))],
+        ..Default::default()
+    });
+    app.handle_dropped_files(&ctx);
+    ctx.end_pass().textures_delta.clear();
+
+    assert_eq!(app.sequencing_dialog.all_paths(), vec![ab1_fixture()]);
+    assert_eq!(app.tabs.len(), tabs);
+}
+
 #[test]
 fn sequence_info_cache_keeps_unchanged_documents_untouched() {
     let mut app = GenoTools::for_tests();
@@ -705,7 +755,10 @@ fn project_files_are_sorted_and_hide_dotfiles() {
     std::fs::create_dir(directory.join("subfolder")).unwrap();
 
     let files = read_project_files(&directory).expect("project files");
-    let names: Vec<String> = files.iter().map(|path| home::file_name(path)).collect();
+    let names: Vec<String> = files
+        .iter()
+        .map(|(path, _)| home::file_name(path))
+        .collect();
 
     assert_eq!(
         names,
@@ -823,6 +876,7 @@ fn finished_job_does_not_end_with_a_false_error() {
         query_doc_name: "q".to_owned(),
         query_doc: None,
         query_offset: 0,
+        target_name: "t".to_owned(),
     })));
 
     // Mismo orden que en cada frame: el trabajo y después el autoguardado.
@@ -1069,6 +1123,7 @@ fn app_with_alignment_of_b() -> (GenoTools, crate::analysis::alignment::Alignmen
             "B".to_owned(),
             Some(document_id(&app, 2)),
             0,
+            "TargetDoc".to_owned(),
         ),
     )));
     (app, alignment)
@@ -1131,6 +1186,24 @@ fn alignment_feature_is_not_added_to_another_document() {
     };
     assert_eq!((features(1), features(2)), (1, 0));
     assert!(app.error.is_none());
+}
+
+#[test]
+fn alignment_feature_is_named_after_the_target_document() {
+    let (mut app, alignment) = app_with_alignment_of_b();
+
+    app.save_alignment_feature(3, &alignment);
+
+    let Some(Tab::Sequence(document)) = app.tabs.get(2) else {
+        panic!("query document");
+    };
+    let feature = &document.data.sequence.features[0];
+    assert!(feature.name.ends_with("TargetDoc"), "{}", feature.name);
+    assert!(
+        feature
+            .qualifiers
+            .contains(&("target".to_owned(), "TargetDoc".to_owned()))
+    );
 }
 
 fn frame_harness(app: GenoTools) -> egui_kittest::Harness<'static, GenoTools> {

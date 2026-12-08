@@ -138,7 +138,7 @@ pub fn to_genbank(sequence: &Sequence) -> String {
         .iter()
         .filter(|feature| !feature.ranges.is_empty())
     {
-        output.push_str(&feature_annotation(feature));
+        output.push_str(&feature_annotation(feature, sequence));
     }
 
     output.push_str("ORIGIN\n");
@@ -163,12 +163,16 @@ pub fn to_genbank(sequence: &Sequence) -> String {
 }
 
 /// Formatea una feature como bloque GenBank, sin la cabecera del registro.
-pub fn feature_annotation(feature: &Feature) -> String {
+pub fn feature_annotation(feature: &Feature, sequence: &Sequence) -> String {
     let mut output = String::new();
 
     chunked(
         &format!("     {:<15} ", feature.kind),
-        &location_string(&feature.ranges, feature.strand),
+        &location_string(
+            &feature.ranges,
+            feature.strand,
+            (sequence.topology == Topology::Circular).then_some(sequence.len()),
+        ),
         &mut output,
     );
 
@@ -380,6 +384,29 @@ mod tests {
     }
 
     #[test]
+    fn origin_insertion_uses_the_standard_location_and_round_trips() {
+        let mut sequence = Sequence::new_empty(crate::model::SeqKind::Dna);
+        sequence.residues = "ACGTACGTACGTACGTACGT".into();
+        sequence.topology = Topology::Circular;
+        sequence.features.push(Feature {
+            name: "site".into(),
+            kind: "misc_feature".into(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..0),
+            qualifiers: Vec::new(),
+        });
+
+        let text = to_genbank(&sequence);
+
+        assert!(text.contains(" 20^1"));
+        assert!(!text.contains(" 0^1"));
+
+        let back = formats::genbank::parse(&text).unwrap();
+
+        assert_eq!(back[0].features[0].ranges, crate::model::single_range(0..0));
+    }
+
+    #[test]
     fn fasta_round_trip() {
         let sequence = sample();
 
@@ -419,7 +446,7 @@ mod tests {
     #[test]
     fn feature_annotation_contains_location_and_qualifiers() {
         let sequence = sample();
-        let text = feature_annotation(&sequence.features[0]);
+        let text = feature_annotation(&sequence.features[0], &sequence);
 
         assert!(text.contains("CDS"));
         assert!(text.contains("complement(join(4..30,41..60))"));
