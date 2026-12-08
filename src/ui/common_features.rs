@@ -9,7 +9,7 @@ use crate::model::{SeqKind, Sequence};
 use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::window_frame::{self, WindowFrame};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ScanScope {
@@ -302,16 +302,14 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
         true,
         &mut open,
         |ui| {
+            let enter = window_frame::is_front_window(ui) && window_frame::enter_is_free(ui.ctx());
             let search_width = (ui.available_width() * 0.35).clamp(140.0, 280.0);
             let list_width = (ui.available_width() * 0.38).clamp(160.0, 300.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("Search", "Buscar"));
                 ui.add(
                     egui::TextEdit::singleline(&mut common.browser_query)
-                        .hint_text(tr!(
-                            "name, description, tag or organism",
-                            "nombre, descripción, etiqueta u organismo"
-                        ))
+                        .hint_text(tr!("Search features", "Buscar features"))
                         .desired_width(search_width),
                 );
 
@@ -404,7 +402,7 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                     let can_add = sequence.kind != SeqKind::Protein && !sequence.is_empty();
 
                     if let Some(entry) = library.entries().get(selected)
-                        && layout::action_button(
+                        && (layout::action_button(
                             ui,
                             tr!("Add to document", "Añadir al documento"),
                             layout::ActionKind::Primary,
@@ -415,6 +413,7 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                             "Añade la feature en el cursor o en la selección actual"
                         ))
                         .clicked()
+                            || (enter && can_add && filtered.contains(&selected)))
                     {
                         match placement_for_add(
                             sequence.len(),

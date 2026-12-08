@@ -12,7 +12,7 @@ use crate::ui::layout;
 use crate::ui::overlay;
 use crate::ui::primer_insert::{self, InsertState};
 use crate::ui::primer_preview::PrimerPreview;
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::window_frame::{self, WindowFrame};
 
 /// Separador, línea de error y botones, fuera del scroll.
 const FOOTER_HEIGHT: f32 = 64.0;
@@ -87,6 +87,8 @@ impl PrimerEditor {
 
         let max_height = (overlay::body_max_height(ctx) - FOOTER_HEIGHT).max(120.0);
 
+        let free_enter = window_frame::enter_is_free(ctx);
+
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::unique("primer_editor"),
@@ -100,7 +102,7 @@ impl PrimerEditor {
                         enter = self.contents(ui, seq, reaction);
                     });
 
-                self.footer(ui, items, enter)
+                self.footer(ui, items, enter || free_enter)
             },
         );
 

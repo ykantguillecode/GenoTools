@@ -15,7 +15,7 @@ use crate::ui::sequence_viewer::{
     PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_primers, draw_ruler, draw_strands,
 };
 use crate::ui::theme::spacing;
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui;
 
 const PANEL_GAP: f32 = 14.0;
@@ -104,6 +104,8 @@ impl PrimerDesigner {
         let mut add = false;
         let mut cancel = false;
 
+        let enter = window_frame::enter_is_free(ctx);
+
         let response = WindowFrame::show_modal(
             ctx,
             egui::Id::NULL.with("primer_designer"),
@@ -121,7 +123,7 @@ impl PrimerDesigner {
                 ui.add_space(spacing::SP_SM);
                 ui.separator();
                 ui.add_space(spacing::SP_XS);
-                self.footer_ui(ui, &mut add, &mut cancel);
+                self.footer_ui(ui, enter, &mut add, &mut cancel);
             },
         );
 
@@ -157,7 +159,9 @@ impl PrimerDesigner {
         ui.spacing_mut().item_spacing.y = 5.0;
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(trf!("Target: {}–{} bp", "Objetivo: {}–{} pb",
+            ui.label(trf!(
+                "Target: {}–{} bp",
+                "Objetivo: {}–{} pb",
                 self.target.start + 1,
                 self.target.end,
             ));
@@ -170,12 +174,19 @@ impl PrimerDesigner {
             ));
 
             ui.separator();
-            ui.weak(tr!("Primers outside the selection", "Primers externos a la selección"));
-
-            ui.label(tr!("Limitations", "Limitaciones")).on_hover_text(
-                tr!("Does not design products that cross the origin. Does not check hairpins, dimers or pair specificity.", "No diseña productos que crucen el origen. No evalúa horquillas, dímeros ni especificidad de la pareja."),
-            );
+            ui.weak(tr!(
+                "Primers outside the selection",
+                "Primers externos a la selección"
+            ));
         });
+
+        crate::ui::components::help_text(
+            ui,
+            tr!(
+                "Does not design products that cross the origin. Does not check hairpins, dimers or pair specificity.",
+                "No diseña productos que crucen el origen. No evalúa horquillas, dímeros ni especificidad de la pareja."
+            ),
+        );
 
         collapsing_header(
             ui,
@@ -443,7 +454,7 @@ impl PrimerDesigner {
             });
     }
 
-    fn footer_ui(&mut self, ui: &mut egui::Ui, add: &mut bool, cancel: &mut bool) {
+    fn footer_ui(&mut self, ui: &mut egui::Ui, enter: bool, add: &mut bool, cancel: &mut bool) {
         ui.horizontal(|ui| {
             if let Some(error) = &self.error {
                 ui.add(
@@ -454,7 +465,10 @@ impl PrimerDesigner {
                 )
                 .on_hover_text(error);
             } else {
-                ui.label(" ");
+                ui.weak(tr!(
+                    "Select a pair to see its details.",
+                    "Selecciona una pareja para ver su detalle."
+                ));
             }
         });
 
@@ -462,26 +476,16 @@ impl PrimerDesigner {
             .report
             .as_ref()
             .is_some_and(|report| !report.pairs.is_empty());
+        let reason = (!can_add).then_some(tr!("Generate pairs first.", "Genera parejas primero."));
 
-        ui.horizontal(|ui| {
-            ui.weak(tr!(
-                "Select a pair to see its details.",
-                "Selecciona una pareja para ver su detalle."
-            ));
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(can_add, egui::Button::new(tr!("Add pair", "Añadir pareja")))
-                    .clicked()
-                {
-                    *add = true;
-                }
-
-                if ui.button(cancel_label()).clicked() {
-                    *cancel = true;
-                }
-            });
-        });
+        let (clicked, secondary) = crate::ui::layout::action_bar(
+            ui,
+            tr!("Add pair", "Añadir pareja"),
+            reason,
+            &[cancel_label()],
+        );
+        *add = clicked || (enter && can_add);
+        *cancel = secondary.first().copied().unwrap_or(false);
     }
 
     fn options_ui(&mut self, ui: &mut egui::Ui) {

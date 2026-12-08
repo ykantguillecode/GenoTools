@@ -151,7 +151,7 @@ pub fn line_chart(
     // Margins for axes
     let margin_left = 55.0;
     let margin_bottom = 35.0;
-    let margin_top = 15.0;
+    let margin_top = 24.0;
     let margin_right = 15.0;
 
     let plot_rect = Rect::from_min_max(
@@ -244,8 +244,9 @@ pub fn line_chart(
 
     // Axis labels
     painter.text(
-        rect.min + Vec2::new(8.0, rect.height() / 2.0),
-        egui::Align2::LEFT_CENTER,
+        // Above the plot: at mid height it painted over the tick values.
+        rect.min + Vec2::new(8.0, 4.0),
+        egui::Align2::LEFT_TOP,
         y_label,
         egui::FontId::proportional(11.0),
         p.fg,
@@ -433,7 +434,7 @@ pub fn multi_line_chart(
     // Margins for axes
     let margin_left = 55.0;
     let margin_bottom = 35.0;
-    let margin_top = 15.0;
+    let margin_top = 24.0;
     let margin_right = 15.0;
 
     let plot_rect = Rect::from_min_max(
@@ -526,8 +527,9 @@ pub fn multi_line_chart(
 
     // Axis labels
     painter.text(
-        rect.min + Vec2::new(8.0, rect.height() / 2.0),
-        egui::Align2::LEFT_CENTER,
+        // Above the plot: at mid height it painted over the tick values.
+        rect.min + Vec2::new(8.0, 4.0),
+        egui::Align2::LEFT_TOP,
         y_label,
         egui::FontId::proportional(11.0),
         p.fg,
@@ -646,7 +648,7 @@ pub fn bar_chart(
 
     let margin_left = 55.0;
     let margin_bottom = 35.0;
-    let margin_top = 15.0;
+    let margin_top = 24.0;
     let margin_right = 15.0;
 
     let plot_rect = Rect::from_min_max(
@@ -703,8 +705,9 @@ pub fn bar_chart(
 
     // Axis labels
     painter.text(
-        rect.min + Vec2::new(8.0, rect.height() / 2.0),
-        egui::Align2::LEFT_CENTER,
+        // Above the plot: at mid height it painted over the tick values.
+        rect.min + Vec2::new(8.0, 4.0),
+        egui::Align2::LEFT_TOP,
         y_label,
         egui::FontId::proportional(11.0),
         p.fg,
@@ -758,7 +761,7 @@ pub fn stacked_bar_chart(
     let num_cycles = series[0].1.len();
     let margin_left = 55.0;
     let margin_bottom = 35.0;
-    let margin_top = 15.0;
+    let margin_top = 24.0;
     let margin_right = 15.0;
 
     let plot_rect = Rect::from_min_max(
@@ -832,8 +835,9 @@ pub fn stacked_bar_chart(
 
     // Axis labels
     painter.text(
-        rect.min + Vec2::new(8.0, rect.height() / 2.0),
-        egui::Align2::LEFT_CENTER,
+        // Above the plot: at mid height it painted over the tick values.
+        rect.min + Vec2::new(8.0, 4.0),
+        egui::Align2::LEFT_TOP,
         y_label,
         egui::FontId::proportional(11.0),
         p.fg,

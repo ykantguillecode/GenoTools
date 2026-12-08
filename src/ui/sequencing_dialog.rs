@@ -6,9 +6,9 @@ pub use crate::analysis::sequencing::SequencingFilePair;
 use crate::analysis::sequencing::SequencingOptions;
 use crate::formats::fastq::QualityEncoding;
 use crate::ui::components::help_text;
-use crate::ui::layout::{dialog_action_bar, icon_button, primary_action};
+use crate::ui::layout::{action_bar, icon_button, primary_action};
 use crate::ui::theme::{palette, spacing};
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, RichText};
 
 /// State for the sequencing import dialog.
@@ -175,11 +175,13 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
     let mut request = None;
 
+    let enter = window_frame::enter_is_free(ctx);
+
     let response = WindowFrame::show_modal(
         ctx,
         egui::Id::unique("sequencing_dialog"),
         tr!("Analyze sequencing data", "Analizar secuenciación"),
-        600.0,
+        crate::ui::overlay::dialog_width(ctx, 600.0),
         |ui| {
             ui.set_min_height(350.0);
 
@@ -401,36 +403,28 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
             ui.add_space(spacing::SP_MD);
 
-            // Action bar
-            let (analyze, cancel, _) = dialog_action_bar(
+            let reason = state.pairs.is_empty().then_some(tr!(
+                "Select at least one sequencing file (FASTQ or Sanger).",
+                "Selecciona al menos un archivo de secuenciación (FASTQ o Sanger)."
+            ));
+            let (analyze, secondary) = action_bar(
                 ui,
                 tr!("Analyze", "Analizar"),
-                Some(tr!("Cancel", "Cancelar")),
-                &[],
+                reason,
+                &[tr!("Cancel", "Cancelar")],
             );
 
-            if analyze {
-                if state.pairs.is_empty() {
-                    state.error = Some(
-                        tr!(
-                            "Select at least one sequencing file (FASTQ or Sanger).",
-                            "Selecciona al menos un archivo de secuenciación (FASTQ o Sanger)."
-                        )
-                        .to_string(),
-                    );
-                } else {
-                    let options = SequencingOptions {
+            if analyze || (enter && !state.pairs.is_empty()) {
+                request = Some(SequencingRequest {
+                    pairs: state.pairs.clone(),
+                    options: SequencingOptions {
                         quality_encoding: state.quality_encoding,
-                    };
-                    request = Some(SequencingRequest {
-                        pairs: state.pairs.clone(),
-                        options,
-                    });
-                    state.close();
-                }
+                    },
+                });
+                state.close();
             }
 
-            if cancel {
+            if secondary.first().copied().unwrap_or(false) {
                 state.close();
             }
         },

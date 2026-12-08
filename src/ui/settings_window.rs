@@ -13,7 +13,7 @@ use crate::ui::layout::{self, SETTINGS_SIDEBAR_W};
 use crate::ui::overlay;
 use crate::ui::settings::{AUTOSAVE_MINUTES, RECENT_LIMITS, Settings, ThemeChoice};
 use crate::ui::theme::{palette, spacing};
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::window_frame::{self, WindowFrame};
 
 /// Alto de la cabecera, los márgenes y el pie del diálogo.
 const CHROME_H: f32 = 112.0;
@@ -86,8 +86,7 @@ pub(crate) enum Outcome {
 pub(crate) fn show(ctx: &egui::Context, draft: &mut SettingsDraft) -> Outcome {
     // Antes de dibujar: Enter dentro de un campo suelta el foco en este mismo frame.
     // Con un control enfocado o un desplegable abierto, Enter es de ese control.
-    let enter_is_free =
-        ctx.memory(|memory| memory.focused().is_none()) && !egui::Popup::is_any_open(ctx);
+    let enter = window_frame::enter_is_free(ctx);
 
     let response = WindowFrame::show_modal(
         ctx,
@@ -101,10 +100,7 @@ pub(crate) fn show(ctx: &egui::Context, draft: &mut SettingsDraft) -> Outcome {
         return Outcome::Cancel;
     }
 
-    if enter_is_free
-        && invalid_ranges(&draft.settings).iter().all(Option::is_none)
-        && ctx.input(|input| input.key_pressed(egui::Key::Enter))
-    {
+    if enter && invalid_ranges(&draft.settings).iter().all(Option::is_none) {
         return Outcome::Accept;
     }
 

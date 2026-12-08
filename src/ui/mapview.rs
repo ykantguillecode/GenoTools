@@ -1116,7 +1116,10 @@ fn show_circular(
     }
 
     let p = palette(ui);
-    let radius = ((rect.width() * 0.5 - 170.0).min(rect.height() * 0.5 - 50.0)).max(60.0);
+    // The 60 px floor yields to the view size, so side panels never clip the circle.
+    let radius = ((rect.width() * 0.5 - 170.0).min(rect.height() * 0.5 - 50.0))
+        .max(60.0)
+        .min((rect.size().min_elem() * 0.5 - 30.0).max(20.0));
 
     let text_color = ui.visuals().text_color();
 
@@ -1366,6 +1369,11 @@ fn show_circular(
                 .x
         })
         .fold(0.0, f32::max);
+
+    // Cut labels are worse than none; the sites stay in the Enzymes view.
+    if rect.width() * 0.5 < radius + widest_label + 24.0 {
+        labels.clear();
+    }
 
     let label_offset =
         (radius + 60.0).min((rect.width() * 0.5 - widest_label - 8.0).max(radius + 16.0));

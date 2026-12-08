@@ -1344,20 +1344,15 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
             false,
             &mut open,
             |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("pcr_page_body_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(document) = pcr_page::show(
-                            ui,
-                            &document.data,
-                            &mut document.view,
-                            &mut document.derived,
-                            document.storage.source.clone(),
-                        ) {
-                            new_document = Some(document);
-                        }
-                    });
+                if let Some(document) = pcr_page::show(
+                    ui,
+                    &document.data,
+                    &mut document.view,
+                    &mut document.derived,
+                    document.storage.source.clone(),
+                ) {
+                    new_document = Some(document);
+                }
             },
         );
 

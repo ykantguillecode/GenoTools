@@ -22,6 +22,9 @@ pub(crate) fn show_pcr_panel(
     primers: &[Primer],
     reaction: &crate::analysis::tm::TmParams,
 ) {
+    // In a short view only the summary line stays, so the map has room.
+    let short = ui.available_height() < 300.0;
+
     egui::Panel::bottom("pcr_panel")
         .resizable(false)
         .show_separator_line(true)
@@ -127,6 +130,10 @@ pub(crate) fn show_pcr_panel(
                 return;
             };
 
+            if short {
+                return;
+            }
+
             ui.weak(trf!(
                 "Product: {} bp · {}..{}",
                 "Producto: {} pb · {}..{}",
@@ -156,99 +163,106 @@ pub(crate) fn show_gel_panel(
     view: &mut SeqViewState,
     derived: &mut DocumentDerived,
 ) {
-    let panel_width = 280.0;
+    // The map keeps most of a narrow window.
+    let panel_width = (ui.available_width() * 0.4).min(280.0);
 
     egui::Panel::right("gel_panel")
         .exact_size(panel_width)
         .resizable(true)
         .show_separator_line(true)
         .show_collapsible(ui, &mut view.gel_panel_open, |ui| {
-            ui.set_min_height(300.0);
-
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(tr!("Agarose gel", "Gel de agarosa"))
-                        .family(crate::ui::fonts::bold()),
-                );
-            });
-
-            ui.separator();
-
-            // Ladder and agarose selection
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr!("Ladder:", "Marcador:"));
-
-                egui::ComboBox::from_id_salt("gel_ladder_combo")
-                    .selected_text(view.ladder.label())
-                    .show_ui(ui, |ui| {
-                        for ladder in Ladder::ALL {
-                            ui.selectable_value(&mut view.ladder, ladder, ladder.label());
-                        }
+            egui::ScrollArea::vertical()
+                .id_salt("gel_panel_scroll")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr!("Agarose gel", "Gel de agarosa"))
+                                .family(crate::ui::fonts::bold()),
+                        );
                     });
 
-                ui.label(tr!("Agarose:", "Agarosa:"));
+                    ui.separator();
 
-                egui::ComboBox::from_id_salt("gel_agarose_combo")
-                    .selected_text(view.agarose.label())
-                    .show_ui(ui, |ui| {
-                        for agarose in Agarose::ALL {
-                            ui.selectable_value(&mut view.agarose, agarose, agarose.label());
-                        }
+                    // Ladder and agarose selection
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr!("Ladder:", "Marcador:"));
+
+                        egui::ComboBox::from_id_salt("gel_ladder_combo")
+                            .selected_text(view.ladder.label())
+                            .show_ui(ui, |ui| {
+                                for ladder in Ladder::ALL {
+                                    ui.selectable_value(&mut view.ladder, ladder, ladder.label());
+                                }
+                            });
+
+                        ui.label(tr!("Agarose:", "Agarosa:"));
+
+                        egui::ComboBox::from_id_salt("gel_agarose_combo")
+                            .selected_text(view.agarose.label())
+                            .show_ui(ui, |ui| {
+                                for agarose in Agarose::ALL {
+                                    ui.selectable_value(
+                                        &mut view.agarose,
+                                        agarose,
+                                        agarose.label(),
+                                    );
+                                }
+                            });
                     });
-            });
 
-            ui.checkbox(
-                &mut view.show_uncut,
-                tr!("Uncut lane", "Carril sin digerir"),
-            );
+                    ui.checkbox(
+                        &mut view.show_uncut,
+                        tr!("Uncut lane", "Carril sin digerir"),
+                    );
 
-            ui.separator();
+                    ui.separator();
 
-            // Build lanes
-            let enzymes = &*RE_ENZYMES;
-            let n = seq.len();
-            let circular = seq.topology == Topology::Circular;
+                    // Build lanes
+                    let enzymes = &*RE_ENZYMES;
+                    let n = seq.len();
+                    let circular = seq.topology == Topology::Circular;
 
-            let selected: Vec<usize> = view
-                .selected
-                .iter()
-                .copied()
-                .filter(|&index| index < enzymes.len())
-                .collect();
+                    let selected: Vec<usize> = view
+                        .selected
+                        .iter()
+                        .copied()
+                        .filter(|&index| index < enzymes.len())
+                        .collect();
 
-            let mut lanes = build_lanes(seq, &selected, &derived.digest.sites);
+                    let mut lanes = build_lanes(seq, &selected, &derived.digest.sites);
 
-            if view.show_uncut {
-                let mut lane = make_lane(
-                    tr!("Uncut", "Sin digerir").to_owned(),
-                    n,
-                    circular,
-                    Vec::new(),
-                );
-                lane.kind = LaneKind::Uncut;
-                lanes.insert(0, lane);
-            }
+                    if view.show_uncut {
+                        let mut lane = make_lane(
+                            tr!("Uncut", "Sin digerir").to_owned(),
+                            n,
+                            circular,
+                            Vec::new(),
+                        );
+                        lane.kind = LaneKind::Uncut;
+                        lanes.insert(0, lane);
+                    }
 
-            // Add PCR lanes
-            for lane in derived.pcr_state.lanes() {
-                if let Some(gel_lane) = product_lane(
-                    lane.label.clone(),
-                    n,
-                    lane.template_start,
-                    lane.span_len,
-                    lane.product_len,
-                ) {
-                    lanes.push(gel_lane);
-                }
-            }
+                    // Add PCR lanes
+                    for lane in derived.pcr_state.lanes() {
+                        if let Some(gel_lane) = product_lane(
+                            lane.label.clone(),
+                            n,
+                            lane.template_start,
+                            lane.span_len,
+                            lane.product_len,
+                        ) {
+                            lanes.push(gel_lane);
+                        }
+                    }
 
-            if lanes.is_empty() {
-                ui.weak(tr!("No lanes to show", "No hay carriles para mostrar"));
-                return;
-            }
+                    if lanes.is_empty() {
+                        ui.weak(tr!("No lanes to show", "No hay carriles para mostrar"));
+                        return;
+                    }
 
-            // Render gel
-            render_gel(ui, &lanes, view.ladder, view.agarose, n);
+                    // Render gel
+                    render_gel(ui, &lanes, view.ladder, view.agarose, n);
+                });
         });
 }
 
