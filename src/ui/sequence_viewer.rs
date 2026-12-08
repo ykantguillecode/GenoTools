@@ -26,7 +26,9 @@ pub struct Metrics {
     pub block_h: f32,
     pub gutter: f32,
     pub ruler_h: f32,
+    /// Height of the enzyme label lane, only in the rows listed in `enz_blocks`.
     pub enz_h: f32,
+    pub enz_blocks: Vec<usize>,
     pub bpl: usize,
     pub n_rows: usize,
     pub n_lanes: usize,
@@ -42,24 +44,54 @@ impl Metrics {
         self.len.div_ceil(self.bpl)
     }
 
-    pub fn chromatogram_top(&self) -> f32 {
-        self.ruler_h + self.enz_h
+    /// Y of a block from the top of the view.
+    pub fn block_top(&self, block: usize) -> f32 {
+        let lanes_above = self.enz_blocks.partition_point(|&other| other < block);
+
+        block as f32 * self.block_h + lanes_above as f32 * self.enz_h
     }
 
-    pub fn forward_top(&self) -> f32 {
-        self.chromatogram_top() + self.chromatogram_h
+    pub fn block_height(&self, block: usize) -> f32 {
+        self.block_top(block + 1) - self.block_top(block)
     }
 
-    pub fn sequence_top(&self) -> f32 {
-        self.forward_top() + self.forward_h
+    /// Block under `y`, clamped to the sequence.
+    pub fn block_at(&self, y: f32) -> usize {
+        let (mut low, mut high) = (0, self.n_blocks().saturating_sub(1));
+
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+
+            if self.block_top(middle) <= y {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+
+        low
     }
 
-    pub fn reverse_top(&self) -> f32 {
-        self.sequence_top() + self.n_rows as f32 * self.row_h + 4.0
+    pub fn chromatogram_top(&self, block: usize) -> f32 {
+        let lane = self.enz_blocks.binary_search(&block).is_ok();
+
+        self.ruler_h + if lane { self.enz_h } else { 0.0 }
     }
 
-    pub fn lanes_top(&self) -> f32 {
-        self.reverse_top() + self.reverse_h + 2.0
+    pub fn forward_top(&self, block: usize) -> f32 {
+        self.chromatogram_top(block) + self.chromatogram_h
+    }
+
+    pub fn sequence_top(&self, block: usize) -> f32 {
+        self.forward_top(block) + self.forward_h
+    }
+
+    pub fn reverse_top(&self, block: usize) -> f32 {
+        self.sequence_top(block) + self.n_rows as f32 * self.row_h + 4.0
+    }
+
+    pub fn lanes_top(&self, block: usize) -> f32 {
+        self.reverse_top(block) + self.reverse_h + 2.0
     }
 
     pub fn x_of(&self, left: f32, index: usize) -> f32 {
@@ -73,14 +105,12 @@ impl Metrics {
     pub fn hit(&self, origin: Pos2, pos: Pos2) -> (usize, Option<usize>) {
         let relative = pos - origin;
 
-        let block = (relative.y.max(0.0) / self.block_h) as usize;
+        let block = self.block_at(relative.y);
 
-        let block = block.min(self.n_blocks() - 1);
+        let local_y = relative.y - self.block_top(block);
 
-        let local_y = relative.y - block as f32 * self.block_h;
-
-        let lane = if self.n_lanes > 0 && local_y >= self.lanes_top() {
-            let lane = ((local_y - self.lanes_top()) / self.lane_h) as usize;
+        let lane = if self.n_lanes > 0 && local_y >= self.lanes_top(block) {
+            let lane = ((local_y - self.lanes_top(block)) / self.lane_h) as usize;
 
             (lane < self.n_lanes).then_some(lane)
         } else {
@@ -97,9 +127,7 @@ impl Metrics {
     pub fn boundary(&self, origin: Pos2, pos: Pos2) -> usize {
         let relative = pos - origin;
 
-        let block = (relative.y.max(0.0) / self.block_h) as usize;
-
-        let block = block.min(self.n_blocks() - 1);
+        let block = self.block_at(relative.y);
 
         let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0);
 

@@ -100,6 +100,30 @@ fn quality_color(score: usize) -> Color32 {
     }
 }
 
+/// `12,345 bp`, `1.2 Mb`, `3.4 Gb`, with the separators of the UI language.
+fn base_count(bases: u64) -> String {
+    if bases < 1_000_000 {
+        let digits = bases.to_string();
+        let mut grouped = String::new();
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                grouped.push_str(tr!(",", "."));
+            }
+            grouped.push(digit);
+        }
+        return trf!("{grouped} bp", "{grouped} pb");
+    }
+
+    let (scale, unit) = if bases < 1_000_000_000 {
+        (1e6, "Mb")
+    } else {
+        (1e9, "Gb")
+    };
+    let value = format!("{:.1}", bases as f64 / scale).replace('.', tr!(".", ","));
+
+    format!("{value} {unit}")
+}
+
 /// Show the sequencing results page.
 /// Returns `true` if the tab should be closed.
 pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn FnMut()) -> bool {
@@ -138,80 +162,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
     ));
     ui.add_space(spacing::SP_SM);
 
-    // SnapGene-style sequence view for the first ABI read.
-    if let Some(editor) = &mut state.editor {
-        section_header(
-            ui,
-            tr!("Sequence and chromatogram", "Secuencia y electroferograma"),
-        );
-        ui.add_space(spacing::SP_XS);
-
-        let height = (ui.available_height() * 0.62).clamp(340.0, 560.0);
-
-        let response = egui::Frame::new()
-            .fill(p.surface)
-            .stroke(egui::Stroke::new(1.0, p.border))
-            .corner_radius(4.0)
-            .inner_margin(spacing::SP_SM)
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width());
-                ui.set_min_height(height);
-                ui.set_max_height(height);
-                crate::ui::sequence_editor::show(ui, editor);
-            })
-            .response;
-
-        let read_name = editor.document.data.sequence.name.clone();
-        let read_sequence = editor.document.data.sequence.residues.clone();
-        let selection = editor.selection();
-        let selected_sequence = selection
-            .and_then(|(lo, hi)| editor.document.data.sequence.residues.get(lo..=hi))
-            .map(str::to_owned);
-
-        response.container_context_menu(|ui| {
-            ui.label(RichText::new(&read_name).strong());
-            ui.separator();
-
-            if ui
-                .button(tr!(
-                    "Open read in sequence viewer",
-                    "Abrir lectura en el visor normal"
-                ))
-                .clicked()
-            {
-                open_request = Some(OpenSequenceRequest {
-                    name: read_name.clone(),
-                    sequence: read_sequence.clone(),
-                });
-                ui.close();
-            }
-
-            if let (Some((lo, hi)), Some(sequence)) = (selection, selected_sequence.as_deref())
-                && ui
-                    .button(trf!(
-                        "Open selection {}–{} in sequence viewer",
-                        "Abrir selección {}–{} en el visor normal",
-                        lo + 1,
-                        hi + 1
-                    ))
-                    .clicked()
-            {
-                open_request = Some(OpenSequenceRequest {
-                    name: trf!(
-                        "{} (selection {}–{})",
-                        "{} (selección {}–{})",
-                        read_name,
-                        lo + 1,
-                        hi + 1
-                    ),
-                    sequence: sequence.to_owned(),
-                });
-                ui.close();
-            }
-        });
-
-        ui.add_space(spacing::SP_MD);
-    }
+    let editor_height = (ui.available_height() * 0.62).clamp(340.0, 560.0);
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -219,6 +170,79 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
             let content_width = ui.available_width();
             ui.set_max_width(content_width);
             ui.spacing_mut().item_spacing.y = spacing::SP_SM;
+
+            // SnapGene-style sequence view for the first ABI read.
+            if let Some(editor) = &mut state.editor {
+                section_header(
+                    ui,
+                    tr!("Sequence and chromatogram", "Secuencia y electroferograma"),
+                );
+                ui.add_space(spacing::SP_XS);
+
+                let response = egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(4.0)
+                    .inner_margin(spacing::SP_SM)
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width());
+                        ui.set_min_height(editor_height);
+                        ui.set_max_height(editor_height);
+                        crate::ui::sequence_editor::show(ui, editor);
+                    })
+                    .response;
+
+                let read_name = editor.document.data.sequence.name.clone();
+                let read_sequence = editor.document.data.sequence.residues.clone();
+                let selection = editor.selection();
+                let selected_sequence = selection
+                    .and_then(|(lo, hi)| editor.document.data.sequence.residues.get(lo..=hi))
+                    .map(str::to_owned);
+
+                response.container_context_menu(|ui| {
+                    ui.label(RichText::new(&read_name).strong());
+                    ui.separator();
+
+                    if ui
+                        .button(tr!(
+                            "Open read in sequence viewer",
+                            "Abrir lectura en el visor normal"
+                        ))
+                        .clicked()
+                    {
+                        open_request = Some(OpenSequenceRequest {
+                            name: read_name.clone(),
+                            sequence: read_sequence.clone(),
+                        });
+                        ui.close();
+                    }
+
+                    if let (Some((lo, hi)), Some(sequence)) = (selection, selected_sequence.as_deref())
+                        && ui
+                            .button(trf!(
+                                "Open selection {}–{} in sequence viewer",
+                                "Abrir selección {}–{} en el visor normal",
+                                lo + 1,
+                                hi + 1
+                            ))
+                            .clicked()
+                    {
+                        open_request = Some(OpenSequenceRequest {
+                            name: trf!(
+                                "{} (selection {}–{})",
+                                "{} (selección {}–{})",
+                                read_name,
+                                lo + 1,
+                                hi + 1
+                            ),
+                            sequence: sequence.to_owned(),
+                        });
+                        ui.close();
+                    }
+                });
+
+                ui.add_space(spacing::SP_MD);
+            }
 
             // Warnings
             if !state.report.warnings.is_empty() {
@@ -277,7 +301,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
             let totals = &state.report.totals;
             let cards = [
                 (tr!("Reads", "Lecturas"), totals.reads.to_string()),
-                ("Bases", format!("{:.1} M", totals.bases as f64 / 1_000_000.0)),
+                ("Bases", base_count(totals.bases)),
                 (tr!("Mean length", "Long. media"), format!("{:.0} bp", totals.mean_length)),
                 ("GC", format!("{:.1}%", totals.gc_fraction * 100.0)),
                 ("Q30", format!("{:.1}%", totals.q30_fraction * 100.0)),
@@ -306,7 +330,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                                 ui.vertical_centered(|ui| {
                                     ui.label(
                                         RichText::new(value.as_str())
-                                            .size(24.0)
+                                            .size(20.0)
                                             .color(p.fg)
                                             .strong(),
                                     );
@@ -1357,5 +1381,19 @@ mod tests {
                 .iter()
                 .all(|value| *value == 0.0)
         );
+    }
+
+    #[test]
+    fn base_count_follows_the_language() {
+        use crate::i18n::{Lang, set_lang};
+
+        assert_eq!(base_count(950), "950 bp");
+        assert_eq!(base_count(12_345), "12,345 bp");
+        assert_eq!(base_count(1_234_567), "1.2 Mb");
+        assert_eq!(base_count(3_400_000_000), "3.4 Gb");
+        set_lang(Lang::Es);
+        assert_eq!(base_count(12_345), "12.345 pb");
+        assert_eq!(base_count(1_234_567), "1,2 Mb");
+        set_lang(Lang::En);
     }
 }

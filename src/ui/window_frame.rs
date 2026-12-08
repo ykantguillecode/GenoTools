@@ -28,15 +28,89 @@ pub fn enter_is_free(ctx: &egui::Context) -> bool {
         && ctx.input(|input| input.key_pressed(egui::Key::Enter))
 }
 
-/// True when the pointer is over this floating window and no modal covers it.
-/// The views behind stay usable, so their Enter and Escape must not reach it.
+fn front_id(layer: egui::LayerId) -> egui::Id {
+    layer.id.with("keyboard_front")
+}
+
+/// True when this floating window may take Enter and Escape. The views behind
+/// stay usable, so their keys must not reach it.
 pub fn is_front_window(ui: &egui::Ui) -> bool {
+    ui.data(|data| data.get_temp(front_id(ui.layer_id())))
+        .unwrap_or(false)
+}
+
+/// A floating window drawn last frame owns the keyboard or is under the
+/// pointer, so Escape is not for the view behind.
+pub fn window_takes_keys(ctx: &egui::Context) -> bool {
+    let owner: Option<egui::LayerId> = ctx
+        .data(|data| data.get_temp(egui::Id::unique("keyboard_owner")))
+        .flatten();
+    let hovered = ctx
+        .pointer_latest_pos()
+        .and_then(|position| ctx.layer_id_at(position));
+    let frame = ctx.cumulative_frame_nr();
+
+    [owner, hovered].into_iter().flatten().any(|layer| {
+        ctx.data(|data| {
+            data.get_temp::<(u64, u64, Option<egui::Id>)>(layer.id.with("keyboard_seen"))
+        })
+        .is_some_and(|(last, ..)| last + 1 >= frame)
+    })
+}
+
+/// The keyboard belongs to the window last opened, clicked or focused; the
+/// pointer over a window also counts. Returns whether Escape is free: Escape
+/// that leaves a field must not close the window too.
+fn track_keyboard(ui: &egui::Ui) -> bool {
     let ctx = ui.ctx();
-    ctx.memory(|memory| memory.top_modal_layer().is_none())
-        && ctx
-            .pointer_latest_pos()
-            .and_then(|position| ctx.layer_id_at(position))
-            == Some(ui.layer_id())
+    let layer = ui.layer_id();
+    let owner_id = egui::Id::unique("keyboard_owner");
+    let seen_id = layer.id.with("keyboard_seen");
+    let frame = ctx.cumulative_frame_nr();
+    let focus = ctx.memory(|memory| memory.focused());
+    let seen: Option<(u64, u64, Option<egui::Id>)> = ctx.data(|data| data.get_temp(seen_id));
+    let (opened, previous_focus) = match seen {
+        Some((last, opened, previous)) if last + 1 >= frame => (opened, previous),
+        _ => (frame, focus),
+    };
+    // Not on the opening frame: the key that opened the window is not for it.
+    let appearing = opened == frame;
+    let mut owner: Option<egui::LayerId> = ctx.data(|data| data.get_temp(owner_id)).flatten();
+
+    if appearing {
+        owner = Some(layer);
+    } else if !egui::Popup::is_any_open(ctx) {
+        let pressed = ctx.input(|input| {
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(position) = pressed {
+            owner = ctx.layer_id_at(position);
+        } else if focus != previous_focus
+            && let Some(response) = focus.and_then(|id| ctx.read_response(id))
+        {
+            owner = Some(response.layer_id);
+        }
+    }
+
+    let hovered = ctx
+        .pointer_latest_pos()
+        .and_then(|position| ctx.layer_id_at(position))
+        == Some(layer);
+    let front = !appearing
+        && ctx.memory(|memory| memory.top_modal_layer().is_none())
+        && (owner == Some(layer) || hovered);
+
+    ctx.data_mut(|data| {
+        data.insert_temp(owner_id, owner);
+        data.insert_temp(seen_id, (frame, opened, focus));
+        data.insert_temp(front_id(layer), front);
+    });
+
+    focus.is_none() && previous_focus.is_none()
 }
 
 impl WindowFrame {
@@ -167,9 +241,8 @@ impl WindowFrame {
             ui.set_width(outer_width);
             close_requested = titlebar::dialog_header(ui, title);
             // Checked before the body: Escape in a field only leaves the field.
-            let escape = is_front_window(ui)
-                && ui.memory(|memory| memory.focused().is_none())
-                && !egui::Popup::is_any_open(ui.ctx());
+            let escape_free = track_keyboard(ui);
+            let escape = is_front_window(ui) && escape_free && !egui::Popup::is_any_open(ui.ctx());
             inner = Some(Self::dialog_body(ui, width, add_contents));
             close_requested |=
                 escape && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -242,5 +315,63 @@ mod tests {
         harness.run();
 
         assert!(!*harness.state());
+    }
+
+    #[test]
+    fn keyboard_reaches_the_window_but_not_from_the_view_behind() {
+        // (open, times the window took Enter, text of its field)
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(egui_extras::install_image_loaders)
+            .build_ui_state(
+                |ui, (open, enters, text): &mut (bool, usize, String)| {
+                    let _ = ui.button("Behind");
+                    WindowFrame::show_window(
+                        ui.ctx(),
+                        egui::Id::unique("keys_dialog"),
+                        "Keys",
+                        200.0,
+                        Some(160.0),
+                        false,
+                        open,
+                        |ui| {
+                            let enter = is_front_window(ui) && enter_is_free(ui.ctx());
+                            let label = ui.label("Field").id;
+                            ui.text_edit_singleline(text).labelled_by(label);
+                            *enters += usize::from(enter);
+                        },
+                    );
+                },
+                (true, 0, String::new()),
+            );
+        harness.run();
+
+        // The pointer never entered the window.
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().1, 1);
+
+        // Using the view behind takes the keyboard away.
+        harness.get_by_label("Behind").click();
+        harness.run();
+        harness.remove_cursor();
+        for key in [egui::Key::Escape, egui::Key::Enter, egui::Key::Escape] {
+            harness.key_press(key);
+            harness.run();
+        }
+        assert!(harness.state().0);
+        assert_eq!(harness.state().1, 1);
+
+        // Focusing a field brings it back; Escape first only leaves the field.
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .focus();
+        harness.run();
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.state().0);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(!harness.state().0);
     }
 }

@@ -31,7 +31,6 @@ use crate::ui::layout::DOC_HEADER_H;
 use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
-use crate::ui::sequence_viewer::Metrics as SequenceMetrics;
 use crate::ui::settings;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::WindowFrame;
@@ -864,23 +863,6 @@ pub struct SeqViewState {
     /// Índices de enzimas elegidas para la digestión.
     pub(crate) selected: Vec<usize>,
 
-    /// Cached sequence viewer metrics (geometry, layout).
-    /// Invalidated when sequence, width, zoom, or font changes.
-    pub(crate) cached_metrics: Option<SequenceMetrics>,
-
-    /// Revision of the sequence content when metrics were computed.
-    /// Used to detect when cache is stale.
-    pub(crate) metrics_content_revision: u64,
-
-    /// Font size when metrics were computed.
-    pub(crate) metrics_font_size: f32,
-
-    /// Zoom level when metrics were computed.
-    pub(crate) metrics_zoom: f32,
-
-    /// Available width when metrics were computed.
-    pub(crate) metrics_width: f32,
-
     pub(crate) enzyme_query: String,
     pub(crate) show_all_enzymes: bool,
 
@@ -949,12 +931,6 @@ impl SeqViewState {
             filter: settings.enzyme_filter,
 
             selected: Vec::new(),
-
-            cached_metrics: None,
-            metrics_content_revision: 0,
-            metrics_font_size: 14.0,
-            metrics_zoom: 1.0,
-            metrics_width: 0.0,
 
             enzyme_query: String::new(),
             show_all_enzymes: false,
