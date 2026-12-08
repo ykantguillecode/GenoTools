@@ -48,6 +48,9 @@ pub fn assembly() -> ImageSource<'static> {
 pub fn sequencing() -> ImageSource<'static> {
     egui::include_image!("../../assets/icons/sequencing.svg")
 }
+pub fn grip() -> ImageSource<'static> {
+    egui::include_image!("../../assets/icons/grip.svg")
+}
 pub fn close() -> ImageSource<'static> {
     egui::include_image!("../../assets/icons/close.svg")
 }
