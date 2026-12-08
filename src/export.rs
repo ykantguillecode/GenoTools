@@ -4,7 +4,6 @@
 //! La entrada debe ser la secuencia original,
 //! no la representación visual con predicciones.
 //!
-//! //! Exportación de secuencias a FASTA y GenBank.
 //!
 //! Una exportación no es un guardado de sesión:
 //! - No debe marcar el documento como guardado.
@@ -14,22 +13,18 @@
 
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::formats::genbank::location_string;
+use crate::formats::{FASTA_EXTENSIONS, GENBANK_EXTENSIONS, lowercase_extension};
 use crate::model::{Feature, SeqKind, Sequence, Topology};
 
 pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let extension = lowercase_extension(path);
 
     let text = match extension.as_str() {
-        "fa" | "fasta" | "fna" | "faa" | "fas" => to_fasta(sequence),
+        e if FASTA_EXTENSIONS.contains(&e) => to_fasta(sequence),
 
-        "gb" | "gbk" | "genbank" | "gbff" => to_genbank(sequence),
+        e if GENBANK_EXTENSIONS.contains(&e) => to_genbank(sequence),
 
         _ => {
             return Err(io::Error::new(
@@ -280,33 +275,7 @@ fn today() -> String {
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     ];
 
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0) as i64;
-
-    let shifted_days = seconds / 86_400 + 719_468;
-
-    let era = shifted_days.div_euclid(146_097);
-
-    let day_of_era = shifted_days.rem_euclid(146_097);
-
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-
-    let month_index = (5 * day_of_year + 2) / 153;
-
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-
-    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+    let (year, month, day) = crate::time::utc_date();
 
     format!("{:02}-{}-{}", day, MONTHS[(month - 1) as usize], year,)
 }
@@ -352,7 +321,8 @@ mod tests {
     fn genbank_round_trip() {
         let sequence = sample();
 
-        let path = std::env::temp_dir().join("genotools_roundtrip.gb");
+        let path =
+            std::env::temp_dir().join(format!("genotools_roundtrip_{}.gb", std::process::id()));
 
         write_path(&sequence, &path).unwrap();
 
@@ -413,7 +383,8 @@ mod tests {
     fn fasta_round_trip() {
         let sequence = sample();
 
-        let path = std::env::temp_dir().join("genotools_roundtrip.fasta");
+        let path =
+            std::env::temp_dir().join(format!("genotools_roundtrip_{}.fasta", std::process::id()));
 
         write_path(&sequence, &path).unwrap();
 

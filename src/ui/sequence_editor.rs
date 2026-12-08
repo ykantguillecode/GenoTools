@@ -14,8 +14,6 @@ pub struct SequenceEditorState {
     pub document: Box<Document>,
     /// Chromatogram viewer for rendering.
     chromatogram_viewer: Option<ChromatogramViewer>,
-    /// Search marks (empty for sequencing reads).
-    marks: Marks<'static>,
     /// Whether to show chromatogram track.
     pub show_chromatogram: bool,
 }
@@ -83,7 +81,6 @@ impl SequenceEditorState {
             show_chromatogram: chromatogram_viewer.is_some(),
             chromatogram_viewer,
             document: Box::new(document),
-            marks: Marks::empty(),
         }
     }
 }
@@ -137,9 +134,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut SequenceEditorState) {
         &mut state.document.data,
         &mut state.document.view,
         &mut state.document.derived,
-        &state.marks,
+        &Marks::empty(),
         chromatogram,
-        0.0,
     );
 
     if let Some(command) = command {

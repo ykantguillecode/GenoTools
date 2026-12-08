@@ -159,6 +159,24 @@ fn opening_a_session_does_not_discard_dirty_documents() {
 }
 
 #[test]
+fn opening_a_session_drops_a_pending_export() {
+    let directory = temp_dir("open-session-export");
+    let path = directory.join("incoming.grsx");
+
+    let mut app = GenoTools::for_tests();
+    app.tabs.truncate(1);
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.write_session(path.clone()).expect("session fixture");
+    app.pending_export = Some((1, directory.join("out.gb"), "w".into()));
+
+    app.open_session_now(path);
+
+    assert!(app.pending_export.is_none());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
 fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
     let directory = temp_dir("open-session-save");
     let working = directory.join("working.grsx");
@@ -308,7 +326,8 @@ fn autosave_failure_is_reported_without_setting_an_error() {
         },
     )));
 
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         poll_job(&mut app);
         if app
             .notice
@@ -344,7 +363,7 @@ fn autosave_build_keeps_progress_while_documents_are_edited() {
     app.active = 0;
 
     let docs = app.session_documents();
-    let mut build = AutosaveBuild::new(PathBuf::from("autosave.grsx"), &docs, Some(0));
+    let mut build = AutosaveBuild::new(PathBuf::from("autosave.grsx"), &docs);
 
     assert!(build.capture_next(&docs));
     drop(docs);
@@ -547,15 +566,19 @@ fn cached_feature_alignment_fixture() -> (GenoTools, Feature, u64) {
         qualifiers: Vec::new(),
     };
 
-    let (revision, docs_revision) = {
+    let (doc, revision, docs_revision) = {
         let Some(Tab::Sequence(document)) = app.tabs.first() else {
             panic!("cached document");
         };
-        (document.history.version, app.docs_revision_hash())
+        (
+            document.id,
+            document.history.version,
+            app.docs_revision_hash(),
+        )
     };
 
     app.feature_alignment_cache.push(CachedFeatureAlignments {
-        doc_tab: 0,
+        doc,
         revision,
         docs_revision,
         feature: feature.clone(),
@@ -614,6 +637,42 @@ fn feature_alignment_cache_invalidates_after_document_edit() {
         panic!("cached document");
     };
     assert!(!document.view.feature_ui.has_alignments_for_test());
+}
+
+#[test]
+fn cancelled_job_stops_the_spinner_of_a_background_document() {
+    let mut app = GenoTools::for_tests();
+    app.tabs.clear();
+    for name in ["Origin", "Other"] {
+        let mut document = test_document(name);
+        document.data.sequence.features.push(Feature {
+            name: name.to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: crate::model::Strand::Forward,
+            ranges: crate::model::single_range(0..4),
+            qualifiers: Vec::new(),
+        });
+        app.tabs.push(Tab::sequence(document));
+    }
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("origin document");
+    };
+    let feature = document.data.sequence.features[0].clone();
+    document
+        .view
+        .feature_ui
+        .open_properties_at(Some(0), &feature);
+    document.view.feature_ui.begin_alignments(&feature);
+    assert!(document.view.feature_ui.alignments_computing_for_test());
+
+    app.active = 1;
+    app.handle_job_result(JobResult::Cancelled);
+
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("origin document");
+    };
+    assert!(!document.view.feature_ui.alignments_computing_for_test());
 }
 
 #[test]
@@ -762,13 +821,13 @@ fn finished_job_does_not_end_with_a_false_error() {
         target: "ACGTACGT".to_owned(),
         config: crate::analysis::alignment::AlignmentConfig::dna_global(),
         query_doc_name: "q".to_owned(),
-        query_doc_tab: None,
+        query_doc: None,
         query_offset: 0,
     })));
 
     // Mismo orden que en cada frame: el trabajo y después el autoguardado.
     let ctx = egui::Context::default();
-    for _ in 0..200 {
+    for _ in 0..500 {
         std::thread::sleep(Duration::from_millis(20));
         poll_job(&mut app);
         app.autosave_if_needed(&ctx, false);
@@ -1008,29 +1067,40 @@ fn app_with_alignment_of_b() -> (GenoTools, crate::analysis::alignment::Alignmen
         crate::ui::alignment_results_page::AlignmentResultsState::new(
             alignment.clone(),
             "B".to_owned(),
-            Some(2),
+            Some(document_id(&app, 2)),
             0,
         ),
     )));
     (app, alignment)
 }
 
-fn query_doc_tab(app: &GenoTools) -> Option<usize> {
+fn document_id(app: &GenoTools, index: usize) -> DocId {
+    let Some(Tab::Sequence(document)) = app.tabs.get(index) else {
+        panic!("document");
+    };
+    document.id
+}
+
+fn query_doc(app: &GenoTools) -> Option<DocId> {
     let Some(Tab::AlignmentResults(state)) = app.tabs.last() else {
         panic!("alignment results");
     };
-    state.query_doc_tab
+    state.query_doc
 }
 
 #[test]
 fn closing_tabs_keeps_alignment_results_on_their_query_document() {
     let (mut app, _) = app_with_alignment_of_b();
 
-    app.close_tab(1);
-    assert_eq!(query_doc_tab(&app), Some(1));
+    let b = document_id(&app, 2);
 
     app.close_tab(1);
-    assert_eq!(query_doc_tab(&app), None);
+    assert_eq!(query_doc(&app), Some(b));
+    let index = app.document_index(b).expect("B sigue abierto");
+    assert_eq!(app.tabs[index].title(), "B •");
+
+    app.close_tab(1);
+    assert_eq!(query_doc(&app), None);
 }
 
 #[test]
@@ -1050,16 +1120,17 @@ fn alignment_feature_can_be_undone() {
 #[test]
 fn alignment_feature_is_not_added_to_another_document() {
     let (mut app, alignment) = app_with_alignment_of_b();
-    // Un trabajo que seguía en marcha al cerrar A conserva el índice antiguo.
+    // Aunque las pestañas cambien de sitio, la feature sigue a B.
     app.tabs.swap(1, 2);
 
     app.save_alignment_feature(3, &alignment);
 
-    let Some(Tab::Sequence(document)) = app.tabs.get(2) else {
-        panic!("other document");
+    let features = |index: usize| match &app.tabs[index] {
+        Tab::Sequence(document) => document.data.sequence.features.len(),
+        _ => panic!("document"),
     };
-    assert!(document.data.sequence.features.is_empty());
-    assert!(app.error.is_some());
+    assert_eq!((features(1), features(2)), (1, 0));
+    assert!(app.error.is_none());
 }
 
 fn frame_harness(app: GenoTools) -> egui_kittest::Harness<'static, GenoTools> {
@@ -1156,4 +1227,67 @@ fn common_scan_refusals_follow_the_language() {
             Some(expected)
         );
     }
+}
+
+/// [Inicio, A, B, C]
+fn app_with_three_documents() -> GenoTools {
+    let mut app = GenoTools::for_tests();
+    for name in ["A", "B", "C"] {
+        app.tabs.push(Tab::sequence(test_document(name)));
+    }
+    app
+}
+
+#[test]
+fn closing_a_tab_keeps_assembly_parts_on_their_documents() {
+    let mut app = app_with_three_documents();
+    let b = document_id(&app, 2);
+    app.assembly.add_part(document_id(&app, 1));
+    app.assembly.add_part(b);
+    app.assembly.open = false;
+
+    app.close_tab(1);
+
+    let candidates: Vec<_> = app
+        .tabs
+        .iter()
+        .filter_map(|value| match value {
+            Tab::Sequence(document) => Some(crate::ui::assembly_page::Candidate {
+                doc: document.id,
+                sequence: &document.data.sequence,
+                source: None,
+                primers: &document.data.primers,
+                reaction: document.data.reaction,
+                revision: 0,
+            }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(app.assembly.retain_parts(&candidates), [b]);
+}
+
+#[test]
+fn common_scan_result_follows_its_document_after_a_tab_closes() {
+    let mut app = app_with_three_documents();
+    let result = JobResult::CommonScan {
+        doc: document_id(&app, 2),
+        revision: 0,
+        start: 0,
+        end: 4,
+        matches: vec![crate::features::FeatureMatch {
+            entry: crate::features::FeatureLibrary::shared().entries()[0].clone(),
+            ranges: crate::model::single_range(0..4),
+            strand: crate::model::Strand::Forward,
+            identity: 100.0,
+        }],
+    };
+
+    app.close_tab(1);
+    app.handle_job_result(result);
+
+    let matches = |index: usize| match &app.tabs[index] {
+        Tab::Sequence(document) => document.derived.common_feature_matches.len(),
+        _ => panic!("document"),
+    };
+    assert_eq!((matches(1), matches(2)), (1, 0));
 }

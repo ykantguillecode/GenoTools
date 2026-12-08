@@ -28,13 +28,7 @@ impl GenoTools {
                 self.error = None;
                 self.notice = None;
 
-                self.recent_files.retain(|candidate| candidate != &path);
-
-                self.recent_files.insert(0, path.clone());
-
-                self.recent_files.truncate(settings::current().recent_limit);
-
-                save_list("recent_files.txt", &self.recent_files);
+                remember(&mut self.recent_files, &path, RECENT_FILES);
 
                 let mut import_warnings = Vec::new();
                 for imported in imported {
@@ -104,15 +98,11 @@ impl GenoTools {
         self.active = self.tabs.len() - 1;
     }
 
-    pub(super) fn remember_session(&mut self, path: &PathBuf) {
+    pub(super) fn remember_session(&mut self, path: &Path) {
         if !path.exists() {
             return;
         }
-        self.recent_sessions.retain(|candidate| candidate != path);
-        self.recent_sessions.insert(0, path.clone());
-        self.recent_sessions
-            .truncate(settings::current().recent_limit);
-        save_list("recent_sessions.txt", &self.recent_sessions);
+        remember(&mut self.recent_sessions, path, RECENT_SESSIONS);
     }
 
     pub(super) fn autosave_if_needed(&mut self, ctx: &egui::Context, any_unsaved: bool) {
@@ -167,7 +157,6 @@ impl GenoTools {
 
             if build.matches_session(&docs) {
                 if !build.is_complete() {
-                    build.active_index = self.active_session_index();
                     build.capture_next(&docs);
 
                     self.autosave_build = Some(build);
@@ -195,8 +184,7 @@ impl GenoTools {
             return;
         }
 
-        let active_index = self.active_session_index();
-        self.autosave_build = Some(AutosaveBuild::new(path, &docs, active_index));
+        self.autosave_build = Some(AutosaveBuild::new(path, &docs));
         ctx.request_repaint();
     }
 
@@ -253,7 +241,9 @@ impl GenoTools {
             }
 
             Some(Choice::Discard) => {
-                discard_recovery();
+                if let Some(path) = self.autosave_path() {
+                    let _ = std::fs::remove_file(path);
+                }
 
                 self.recovery_available = None;
             }
@@ -281,8 +271,10 @@ impl GenoTools {
                 ..
             }) => {
                 self.tabs.retain(|tab| matches!(tab, Tab::Home));
+                self.pending_close = None;
+                self.pending_export = None;
 
-                for mut document in documents {
+                for mut document in documents.into_iter().map(Document::from_stored) {
                     // La copia no es un guardado: el usuario debe decidir.
                     document.storage.saved_content = None;
                     self.tabs.push(Tab::sequence(document));
@@ -361,8 +353,10 @@ impl GenoTools {
                 // Conservamos Home y sustituimos los documentos abiertos
                 // por los contenidos en la sesión.
                 self.tabs.retain(|tab| matches!(tab, Tab::Home));
+                self.pending_close = None;
+                self.pending_export = None;
 
-                for document in documents {
+                for document in documents.into_iter().map(Document::from_stored) {
                     self.tabs.push(Tab::sequence(document));
                 }
 
@@ -399,14 +393,14 @@ impl GenoTools {
 
         match choice {
             Choice::SaveSession => match self.save_session_active(false) {
-                Ok(()) => {
+                Ok(true) => {
                     self.pending_open_session = None;
                     self.open_session_now(path);
                 }
 
                 // El usuario canceló el diálogo de guardado: la apertura
                 // sigue pendiente para que pueda elegir otra opción.
-                Err(SessionSaveError::InvalidSession { .. }) => {}
+                Ok(false) => {}
 
                 Err(error) => {
                     self.error = Some(error.to_string());
@@ -480,18 +474,11 @@ impl GenoTools {
     pub(super) fn save_session_active(
         &mut self,
         choose_new_path: bool,
-    ) -> Result<(), SessionSaveError> {
+    ) -> Result<bool, SessionSaveError> {
         let documents = self.session_documents();
 
         if documents.is_empty() {
-            return Err(SessionSaveError::InvalidSession {
-                path: None,
-                message: tr!(
-                    "There are no documents to save.",
-                    "No hay documentos que guardar."
-                )
-                .to_owned(),
-            });
+            return Ok(false);
         }
 
         let active_index = self.active_session_index();
@@ -515,20 +502,10 @@ impl GenoTools {
         };
 
         let Some(mut path) = target else {
-            return Err(SessionSaveError::InvalidSession {
-                path: None,
-                message: tr!("Save cancelled.", "Guardado cancelado.").to_owned(),
-            });
+            return Ok(false);
         };
 
-        if path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(|extension| extension.eq_ignore_ascii_case("grsx"))
-            != Some(true)
-        {
-            path.set_extension("grsx");
-        }
+        with_session_extension(&mut path);
 
         self.write_session(path.clone())?;
         self.remember_session(&path);
@@ -541,7 +518,7 @@ impl GenoTools {
             path.display(),
         ));
 
-        Ok(())
+        Ok(true)
     }
 
     /// Guarda todos los documentos en una ruta `.grsx` ya decidida.
@@ -552,7 +529,7 @@ impl GenoTools {
         let active_index = self.active_session_index();
         let document_refs: Vec<&Document> = self.session_documents();
 
-        session::save_session(&path, &document_refs, active_index)?;
+        crate::ui::seqview::save_documents(&path, &document_refs, active_index)?;
 
         for document in self.tabs.iter_mut().filter_map(|tab| match tab {
             Tab::Sequence(document) => Some(document),
@@ -571,24 +548,8 @@ impl GenoTools {
 
     /// Guardado nativo usado por Ctrl+S y por el menú File.
     pub(super) fn save_native_active(&mut self, choose_new_path: bool) {
-        if let Err(error) = self.try_save_native(choose_new_path) {
+        if let Err(error) = self.save_session_active(choose_new_path) {
             self.error = Some(error.to_string());
-        }
-    }
-
-    /// Variante que distingue cancelación, éxito y error para los
-    /// diálogos de cierre: solo se cierra si el guardado terminó bien.
-    pub(super) fn try_save_native(
-        &mut self,
-        choose_new_path: bool,
-    ) -> Result<bool, SessionSaveError> {
-        match self.save_session_active(choose_new_path) {
-            Ok(()) => Ok(true),
-
-            // Cancelar o no tener documentos no es un error visible.
-            Err(SessionSaveError::InvalidSession { .. }) => Ok(false),
-
-            Err(error) => Err(error),
         }
     }
 
@@ -645,14 +606,7 @@ impl GenoTools {
                 continue;
             };
 
-            if path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .map(|extension| extension.eq_ignore_ascii_case("grsx"))
-                != Some(true)
-            {
-                path.set_extension("grsx");
-            }
+            with_session_extension(&mut path);
 
             if let Some((_, indices)) = groups.iter_mut().find(|(candidate, _)| *candidate == path)
             {
@@ -694,7 +648,7 @@ impl GenoTools {
                 .collect();
             let active_document = all_indices.iter().position(|&index| index == self.active);
 
-            match session::save_session(&path, &documents, active_document) {
+            match crate::ui::seqview::save_documents(&path, &documents, active_document) {
                 Ok(()) => {
                     for index in dirty_indices {
                         if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {

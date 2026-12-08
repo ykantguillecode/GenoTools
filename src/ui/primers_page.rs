@@ -21,7 +21,8 @@ use crate::ui::primer_editor::{EditorResult, PrimerEditor};
 use crate::ui::sequence_viewer::{PrimerMark, primer_occupied_ranges, primer_tooltip};
 use crate::ui::seqview::SeqViewState;
 
-const THREE_PRIME_WINDOW: usize = 5;
+// The "last five" help texts (primers_page.rs:201, primer_preview.rs:278) spell this value.
+pub(crate) const THREE_PRIME_WINDOW: usize = 5;
 const TOOLTIP_SITE_LIMIT: usize = 30;
 
 // ---------- Datos derivados ----------
@@ -959,6 +960,22 @@ mod tests {
         assert_eq!(results.marks[0].ranges, vec![(3, 5), (0, 2)],);
 
         assert_eq!(primer_lane_counts(&results.marks,), (1, 0),);
+    }
+
+    #[test]
+    fn circular_directions_have_independent_lanes() {
+        let sequence = template("GAAAC", true);
+
+        let mut fixture = Fixture::new("ACGA");
+
+        fixture.items.push(Primer {
+            sequence: "TCGT".to_owned(),
+            ..fixture.items[0].clone()
+        });
+
+        let results = fixture.results(&sequence);
+
+        assert_eq!(primer_lane_counts(&results.marks), (1, 1));
     }
 
     #[test]

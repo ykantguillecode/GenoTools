@@ -80,242 +80,19 @@ pub fn line_chart(
     height: f32,
     highlight: Option<ChartHighlight>,
 ) -> Rect {
-    let p = palette(ui);
-    let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover())
-        .0;
-
-    let painter = ui.painter_at(rect);
-
-    // Background
-    painter.rect_filled(rect, 4.0, p.surface);
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, p.border),
-        egui::StrokeKind::Outside,
-    );
-
-    if series.is_empty() {
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            tr!("No data", "Sin datos"),
-            egui::FontId::proportional(14.0),
-            p.fg_muted,
-        );
-        return rect;
-    }
-
-    // Determine data bounds
-    let mut min_x = 0.0_f32;
-    let mut max_x = 0.0_f32;
-    let mut min_y = f32::INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-
-    for (_, data, _) in series {
-        for (i, &y) in data.iter().enumerate() {
-            let x = i as f32;
-            min_x = f32::min(min_x, x);
-            max_x = f32::max(max_x, x);
-            min_y = f32::min(min_y, y);
-            max_y = f32::max(max_y, y);
-        }
-    }
-
-    // Apply reference lines to y range
-    for (y, _, _) in reference_lines {
-        min_y = f32::min(min_y, *y);
-        max_y = f32::max(max_y, *y);
-    }
-
-    // Override with provided range
-    let explicit_y_range = y_range.is_some();
-    if let Some((y_min, y_max)) = y_range {
-        min_y = y_min;
-        max_y = y_max;
-    }
-
-    // Add padding only when the caller did not choose an exact range.
-    if !explicit_y_range {
-        let y_padding = f32::max(max_y - min_y, 1.0) * 0.05;
-        min_y -= y_padding;
-        max_y += y_padding;
-    }
-
-    let x_padding = f32::max(max_x - min_x, 1.0) * 0.02;
-    min_x -= x_padding;
-    max_x += x_padding;
-
-    // Margins for axes
-    let margin_left = 55.0;
-    let margin_bottom = 35.0;
-    let margin_top = 24.0;
-    let margin_right = 15.0;
-
-    let plot_rect = Rect::from_min_max(
-        Pos2::new(rect.min.x + margin_left, rect.min.y + margin_top),
-        Pos2::new(rect.max.x - margin_right, rect.max.y - margin_bottom),
-    );
-
-    paint_range_highlight(&painter, plot_rect, min_x, max_x, highlight, p.selection);
-
-    // Draw grid lines and Y axis labels
-    let num_y_ticks = 5;
-    for i in 0..=num_y_ticks {
-        let t = i as f32 / num_y_ticks as f32;
-        let y = plot_rect.max.y - t * plot_rect.height();
-        let value = min_y + t * (max_y - min_y);
-
-        // Grid line
-        painter.line_segment(
-            [
-                plot_rect.min + Vec2::new(0.0, y - plot_rect.min.y),
-                plot_rect.max - Vec2::new(0.0, plot_rect.max.y - y),
-            ],
-            Stroke::new(0.5, p.border),
-        );
-
-        // Y label
-        painter.text(
-            plot_rect.min - Vec2::new(8.0, 0.0) + Vec2::new(0.0, y - plot_rect.min.y),
-            egui::Align2::RIGHT_CENTER,
-            format!("{:.1}", value),
-            egui::FontId::proportional(10.0),
-            p.fg_muted,
-        );
-    }
-
-    // X axis labels. Data positions are one-based, and the chart pads the
-    // x-range for drawing, so clamp the label to the actual last sample.
-    let max_data_index = series
-        .iter()
-        .map(|(_, data, _)| data.len().saturating_sub(1))
-        .max()
-        .unwrap_or(0);
-    let num_x_ticks = 6;
-    for i in 0..=num_x_ticks {
-        let t = i as f32 / num_x_ticks as f32;
-        let x = plot_rect.min.x + t * plot_rect.width();
-        let data_idx = (min_x + t * (max_x - min_x))
-            .round()
-            .clamp(0.0, max_data_index as f32) as usize;
-
-        painter.text(
-            plot_rect.max + Vec2::new(0.0, 8.0) + Vec2::new(x - plot_rect.max.x, 0.0),
-            egui::Align2::CENTER_TOP,
-            (data_idx + 1).to_string(),
-            egui::FontId::proportional(10.0),
-            p.fg_muted,
-        );
-    }
-
-    // Draw reference lines
-    for (y, color, label) in reference_lines {
-        let y_pos = plot_rect.max.y - (*y - min_y) / (max_y - min_y) * plot_rect.height();
-        painter.line_segment(
-            [
-                plot_rect.min + Vec2::new(0.0, y_pos - plot_rect.min.y),
-                plot_rect.max - Vec2::new(0.0, plot_rect.max.y - y_pos),
-            ],
-            Stroke::new(1.0, *color),
-        );
-
-        // Label
-        painter.text(
-            plot_rect.max + Vec2::new(-5.0, y_pos - plot_rect.max.y - 4.0),
-            egui::Align2::RIGHT_CENTER,
-            *label,
-            egui::FontId::proportional(9.0),
-            *color,
-        );
-    }
-
-    // Draw axes
-    painter.line_segment(
-        [plot_rect.left_bottom(), plot_rect.left_top()],
-        Stroke::new(1.0, p.fg_muted),
-    );
-    painter.line_segment(
-        [plot_rect.left_bottom(), plot_rect.right_bottom()],
-        Stroke::new(1.0, p.fg_muted),
-    );
-
-    // Axis labels
-    painter.text(
-        // Above the plot: at mid height it painted over the tick values.
-        rect.min + Vec2::new(8.0, 4.0),
-        egui::Align2::LEFT_TOP,
-        y_label,
-        egui::FontId::proportional(11.0),
-        p.fg,
-    );
-    painter.text(
-        rect.max - Vec2::new(rect.width() / 2.0, 4.0),
-        egui::Align2::CENTER_BOTTOM,
+    draw_lines(
+        ui,
+        series,
         x_label,
-        egui::FontId::proportional(11.0),
-        p.fg,
-    );
-
-    // Downsample data to at most one point per pixel
-    let max_points = plot_rect.width().max(1.0) as usize;
-
-    // Draw each series
-    for (_name, data, color) in series {
-        if data.is_empty() {
-            continue;
-        }
-
-        let step = (data.len() as f32 / max_points as f32).max(1.0) as usize;
-        let mut points = Vec::new();
-
-        for (i, &y) in data.iter().enumerate().step_by(step) {
-            let x = plot_rect.min.x + (i as f32 - min_x) / (max_x - min_x) * plot_rect.width();
-            let y_pos = plot_rect.max.y - (y - min_y) / (max_y - min_y) * plot_rect.height();
-            points.push(egui::pos2(x, y_pos));
-        }
-
-        // Also add the last point
-        if let Some((i, &y)) = data.iter().enumerate().next_back() {
-            let x = plot_rect.min.x + (i as f32 - min_x) / (max_x - min_x) * plot_rect.width();
-            let y_pos = plot_rect.max.y - (y - min_y) / (max_y - min_y) * plot_rect.height();
-            let last_point = egui::pos2(x, y_pos);
-            if points.last() != Some(&last_point) {
-                points.push(last_point);
-            }
-        }
-
-        if points.len() >= 2 {
-            for i in 0..points.len() - 1 {
-                painter.line_segment([points[i], points[i + 1]], Stroke::new(2.0, *color));
-            }
-        }
-    }
-
-    // Legend
-    if series.len() > 1 {
-        let legend_x = plot_rect.min.x + 10.0;
-        let legend_y = plot_rect.min.y + 10.0;
-        for (i, (name, _, color)) in series.iter().enumerate() {
-            let item_y = legend_y + i as f32 * 18.0;
-            painter.rect_filled(
-                Rect::from_min_size(egui::pos2(legend_x, item_y), Vec2::new(12.0, 12.0)),
-                2.0,
-                *color,
-            );
-            painter.text(
-                egui::pos2(legend_x + 16.0, item_y + 6.0),
-                egui::Align2::LEFT_CENTER,
-                *name,
-                egui::FontId::proportional(10.0),
-                p.fg,
-            );
-        }
-    }
-
-    rect
+        y_label,
+        y_range,
+        reference_lines,
+        height,
+        highlight,
+        1,
+        6,
+        false,
+    )
 }
 
 /// Fill the area between a data curve and a horizontal baseline.
@@ -364,6 +141,35 @@ pub fn multi_line_chart(
     height: f32,
     fill: bool,
     highlight: Option<ChartHighlight>,
+) -> Rect {
+    draw_lines(
+        ui,
+        series,
+        x_label,
+        y_label,
+        y_range,
+        reference_lines,
+        height,
+        highlight,
+        0,
+        10,
+        fill,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lines(
+    ui: &mut Ui,
+    series: &[(&str, &[f32], Color32)],
+    x_label: &str,
+    y_label: &str,
+    y_range: Option<(f32, f32)>,
+    reference_lines: &[(f32, Color32, &str)],
+    height: f32,
+    highlight: Option<ChartHighlight>,
+    y_decimals: usize,
+    x_ticks: usize,
+    fill: bool,
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
@@ -464,7 +270,7 @@ pub fn multi_line_chart(
         painter.text(
             plot_rect.min - Vec2::new(8.0, 0.0) + Vec2::new(0.0, y - plot_rect.min.y),
             egui::Align2::RIGHT_CENTER,
-            format!("{:.0}", value),
+            format!("{:.*}", y_decimals, value),
             egui::FontId::proportional(10.0),
             p.fg_muted,
         );
@@ -477,7 +283,7 @@ pub fn multi_line_chart(
         .map(|(_, data, _)| data.len().saturating_sub(1))
         .max()
         .unwrap_or(0);
-    let num_x_ticks = 10;
+    let num_x_ticks = x_ticks;
     for i in 0..=num_x_ticks {
         let t = i as f32 / num_x_ticks as f32;
         let x = plot_rect.min.x + t * plot_rect.width();
@@ -899,7 +705,6 @@ pub mod seq_colors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::Color32;
 
     #[test]
     fn chart_highlight_normalizes_reversed_ranges() {
@@ -907,11 +712,5 @@ mod tests {
             ChartHighlight::new(8, 3),
             ChartHighlight { start: 3, end: 8 }
         );
-    }
-
-    #[test]
-    fn seq_colors_defined() {
-        assert!(seq_colors::FIDELITY != Color32::TRANSPARENT);
-        assert!(seq_colors::BASE_A != Color32::TRANSPARENT);
     }
 }

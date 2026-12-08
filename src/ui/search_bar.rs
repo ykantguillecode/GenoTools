@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Rect, pos2};
 
-use crate::search::Mode;
+use crate::analysis::search::Mode;
 use crate::ui::icons;
 use crate::ui::layout::{SMALL_BUTTON, icon_button, svg_button};
 use crate::ui::overlay;

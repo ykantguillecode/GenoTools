@@ -3,6 +3,7 @@
 use crate::analysis::alignment::{AlignmentConfig, AlignmentMode, SubstitutionMatrix};
 use crate::analysis::msa::MsaInput;
 use crate::model::SeqKind;
+use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, FontId, Ui};
@@ -12,10 +13,10 @@ use eframe::egui::{self, FontId, Ui};
 pub struct AlignmentDialogState {
     /// Si el diálogo está abierto.
     pub open: bool,
-    /// Índice de la pestaña para query (None = secuencia manual).
-    pub query_doc: Option<usize>,
-    /// Índice de la pestaña para target (None = secuencia manual).
-    pub target_doc: Option<usize>,
+    /// Documento para query (None = secuencia manual).
+    pub query_doc: Option<DocId>,
+    /// Documento para target (None = secuencia manual).
+    pub target_doc: Option<DocId>,
     /// Secuencia query manual.
     pub query_manual: String,
     /// Etiqueta de la secuencia query manual, si procede de una feature.
@@ -33,7 +34,7 @@ pub struct AlignmentDialogState {
     /// Modo: 0 = pairwise, 1 = multiple.
     pub mode: usize,
     /// Documentos seleccionados para el MSA.
-    pub msa_docs: Vec<usize>,
+    pub msa_docs: Vec<DocId>,
     /// Secuencias manuales para el MSA, en formato FASTA o una por línea.
     pub msa_manual: String,
     /// Usar secuencia pegada en lugar de documento.
@@ -41,8 +42,6 @@ pub struct AlignmentDialogState {
     pub use_manual_target: bool,
     /// Tipo de secuencia para auto-selección de matriz.
     pub seq_type: SeqType,
-    /// Acción resultado: Some(Alignment) si se pulsó Align, None si Cancel.
-    pub result: Option<DialogResult>,
 }
 
 /// Tipo de secuencia para auto-selección de matriz.
@@ -167,7 +166,6 @@ impl AlignmentDialogState {
         self.use_manual_query = false;
         self.use_manual_target = false;
         self.seq_type = SeqType::Nucleotides;
-        self.result = None;
     }
 
     /// Abre el diálogo con una secuencia ya cargada como query.
@@ -185,7 +183,7 @@ impl AlignmentDialogState {
     }
 
     /// Añade o quita un documento de la selección del MSA.
-    fn set_msa_document(&mut self, index: usize, selected: bool) {
+    fn set_msa_document(&mut self, index: DocId, selected: bool) {
         if selected {
             if !self.msa_docs.contains(&index) {
                 self.msa_docs.push(index);
@@ -201,7 +199,7 @@ impl AlignmentDialogState {
 pub fn show(
     ctx: &egui::Context,
     state: &mut AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Option<DialogResult> {
     if !state.open {
         return None;
@@ -276,7 +274,7 @@ pub fn show(
 
 fn can_run_alignment(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> bool {
     if state.mode == 1 {
         let inputs = msa_inputs(state, seq_doc_infos);
@@ -310,7 +308,7 @@ fn can_run_alignment(
 
 fn collect_alignment_result(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Option<DialogResult> {
     if state.mode == 1 {
         let sequences = msa_inputs(state, seq_doc_infos);
@@ -351,7 +349,7 @@ fn collect_alignment_result(
 
 fn msa_inputs(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Vec<MsaInput> {
     let mut inputs = Vec::new();
 
@@ -375,13 +373,13 @@ fn msa_inputs(
     inputs
 }
 
-/// Accepts FASTA or a whitespace-separated list with one sequence per line.
 fn msa_inputs_are_compatible(inputs: &[MsaInput]) -> bool {
     inputs
         .first()
         .is_some_and(|first| inputs.iter().all(|input| input.kind == first.kind))
 }
 
+/// Accepts FASTA or a whitespace-separated list with one sequence per line.
 fn parse_manual_sequences(text: &str, kind: SeqKind) -> Vec<MsaInput> {
     if !text.lines().any(|line| line.trim_start().starts_with('>')) {
         return text
@@ -466,8 +464,8 @@ fn range_bounds(range: (usize, usize), len: usize) -> Option<(usize, usize)> {
 
 fn document_range(
     range: (usize, usize),
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
-    idx: usize,
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
+    idx: DocId,
 ) -> Option<(usize, usize)> {
     let (_, _, residues, _) = seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)?;
     range_bounds(range, residues.len())
@@ -483,7 +481,7 @@ fn manual_residues(text: &str) -> String {
 
 fn get_query_sequence(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Option<(String, usize)> {
     if state.use_manual_query {
         return Some((manual_residues(&state.query_manual), 0));
@@ -497,7 +495,7 @@ fn get_query_sequence(
 
 fn get_target_sequence(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Option<(String, usize)> {
     if state.use_manual_target {
         return Some((manual_residues(&state.target_manual), 0));
@@ -512,16 +510,8 @@ fn get_target_sequence(
 fn show_pairwise(
     ui: &mut Ui,
     state: &mut AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) {
-    let _p = palette(ui);
-
-    // Lista de documentos de secuencia (índice de pestaña, nombre)
-    let seq_docs: Vec<(usize, &str)> = seq_doc_infos
-        .iter()
-        .map(|(i, name, _len, _kind)| (*i, name.as_str()))
-        .collect();
-
     // --- Query Section ---
     ui.label(
         egui::RichText::new(tr!("Query sequence", "Secuencia de consulta"))
@@ -541,85 +531,23 @@ fn show_pairwise(
     });
     ui.add_space(spacing::SP_XS);
 
-    if state.use_manual_query {
-        ui.add(
-            egui::TextEdit::multiline(&mut state.query_manual)
-                .desired_width(f32::INFINITY)
-                .desired_rows(4)
-                .font(FontId::monospace(12.0))
-                .hint_text(tr!(
-                    "Paste the query sequence (ACGT...)",
-                    "Pega la secuencia de consulta (ACGT...)"
-                )),
-        );
-    } else {
-        let query_before = state.query_doc;
-
-        // Document selector with range
-        egui::Grid::new("alignment_query_grid")
-            .num_columns(2)
-            .spacing([spacing::SP_MD, spacing::SP_SM])
-            .show(ui, |ui| {
-                // Document
-                ui.label(tr!("Document:", "Documento:"));
-                egui::ComboBox::from_id_salt("alignment_query_doc")
-                    .selected_text(
-                        state
-                            .query_doc
-                            .and_then(|i| seq_docs.iter().find(|(j, _)| *j == i).map(|(_, n)| *n))
-                            .unwrap_or(tr!("Select a document…", "Seleccionar documento…")),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (i, name) in &seq_docs {
-                            ui.selectable_value(&mut state.query_doc, Some(*i), *name);
-                        }
-                    });
-                ui.end_row();
-
-                // Range (only show if document selected)
-                if let Some(idx) = state.query_doc
-                    && let Some((_, _name, residues, kind)) =
-                        seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
-                {
-                    let len = residues.len();
-                    ui.label(tr!("Length:", "Longitud:"));
-                    ui.label(format!("{} {}", len, kind.unit()));
-                    ui.end_row();
-
-                    ui.label(tr!("Range (1-based):", "Rango (base 1):"));
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut state.query_range.0)
-                                .range(1..=len.max(1))
-                                .speed(1),
-                        );
-                        ui.label("..");
-                        ui.add(
-                            egui::DragValue::new(&mut state.query_range.1)
-                                .range(1..=len.max(1))
-                                .speed(1),
-                        );
-                        if ui.small_button(tr!("All", "Todo")).clicked() {
-                            state.query_range = (1, len.max(1));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-
-        if state.query_doc != query_before
-            && let Some(idx) = state.query_doc
-            && let Some((_, _, residues, kind)) =
-                seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
-        {
-            state.query_range = (1, residues.len().max(1));
-            state.seq_type = seq_type_for_kind(*kind);
-            state.matrix_choice = MatrixChoice::Auto;
-        }
-
-        if state.query_range.0 > state.query_range.1 {
-            state.query_range.1 = state.query_range.0;
-        }
+    if document_input(
+        ui,
+        "query",
+        tr!(
+            "Paste the query sequence (ACGT...)",
+            "Pega la secuencia de consulta (ACGT...)"
+        ),
+        state.use_manual_query,
+        &mut state.query_manual,
+        &mut state.query_doc,
+        &mut state.query_range,
+        seq_doc_infos,
+    ) && let Some(idx) = state.query_doc
+        && let Some((_, _, _, kind)) = seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
+    {
+        state.seq_type = seq_type_for_kind(*kind);
+        state.matrix_choice = MatrixChoice::Auto;
     }
 
     ui.add_space(spacing::SP_MD);
@@ -644,82 +572,23 @@ fn show_pairwise(
     });
     ui.add_space(spacing::SP_XS);
 
-    if state.use_manual_target {
-        ui.add(
-            egui::TextEdit::multiline(&mut state.target_manual)
-                .desired_width(f32::INFINITY)
-                .desired_rows(4)
-                .font(FontId::monospace(12.0))
-                .hint_text(tr!(
-                    "Paste the target sequence (ACGT...)",
-                    "Pega la secuencia objetivo (ACGT...)"
-                )),
-        );
-    } else {
-        let target_before = state.target_doc;
-
-        egui::Grid::new("alignment_target_grid")
-            .num_columns(2)
-            .spacing([spacing::SP_MD, spacing::SP_SM])
-            .show(ui, |ui| {
-                ui.label(tr!("Document:", "Documento:"));
-                egui::ComboBox::from_id_salt("alignment_target_doc")
-                    .selected_text(
-                        state
-                            .target_doc
-                            .and_then(|i| seq_docs.iter().find(|(j, _)| *j == i).map(|(_, n)| *n))
-                            .unwrap_or(tr!("Select a document…", "Seleccionar documento…")),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (i, name) in &seq_docs {
-                            ui.selectable_value(&mut state.target_doc, Some(*i), *name);
-                        }
-                    });
-                ui.end_row();
-
-                if let Some(idx) = state.target_doc
-                    && let Some((_, _name, residues, kind)) =
-                        seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
-                {
-                    let len = residues.len();
-                    ui.label(tr!("Length:", "Longitud:"));
-                    ui.label(format!("{} {}", len, kind.unit()));
-                    ui.end_row();
-
-                    ui.label(tr!("Range (1-based):", "Rango (base 1):"));
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut state.target_range.0)
-                                .range(1..=len.max(1))
-                                .speed(1),
-                        );
-                        ui.label("..");
-                        ui.add(
-                            egui::DragValue::new(&mut state.target_range.1)
-                                .range(1..=len.max(1))
-                                .speed(1),
-                        );
-                        if ui.small_button(tr!("All", "Todo")).clicked() {
-                            state.target_range = (1, len.max(1));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-
-        if state.target_doc != target_before
-            && let Some(idx) = state.target_doc
-            && let Some((_, _, residues, kind)) =
-                seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
-        {
-            state.target_range = (1, residues.len().max(1));
-            state.seq_type = seq_type_for_kind(*kind);
-            state.matrix_choice = MatrixChoice::Auto;
-        }
-
-        if state.target_range.0 > state.target_range.1 {
-            state.target_range.1 = state.target_range.0;
-        }
+    if document_input(
+        ui,
+        "target",
+        tr!(
+            "Paste the target sequence (ACGT...)",
+            "Pega la secuencia objetivo (ACGT...)"
+        ),
+        state.use_manual_target,
+        &mut state.target_manual,
+        &mut state.target_doc,
+        &mut state.target_range,
+        seq_doc_infos,
+    ) && let Some(idx) = state.target_doc
+        && let Some((_, _, _, kind)) = seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
+    {
+        state.seq_type = seq_type_for_kind(*kind);
+        state.matrix_choice = MatrixChoice::Auto;
     }
 
     ui.add_space(spacing::SP_MD);
@@ -731,15 +600,111 @@ fn show_pairwise(
     ui.weak(trf!(
         "Limit: {} dynamic programming cells.",
         "Límite: {} celdas de programación dinámica.",
-        crate::ui::job::MAX_DP_CELLS
+        crate::analysis::alignment::MAX_DP_CELLS
     ));
+}
+
+/// Entrada de una secuencia (pegada o de un documento). Devuelve si se ha
+/// elegido otro documento.
+#[allow(clippy::too_many_arguments)]
+fn document_input(
+    ui: &mut Ui,
+    which: &str,
+    hint: &str,
+    use_manual: bool,
+    manual: &mut String,
+    doc: &mut Option<DocId>,
+    range: &mut (usize, usize),
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
+) -> bool {
+    if use_manual {
+        ui.add(
+            egui::TextEdit::multiline(manual)
+                .desired_width(f32::INFINITY)
+                .desired_rows(4)
+                .font(FontId::monospace(12.0))
+                .hint_text(hint),
+        );
+        return false;
+    }
+
+    let before = *doc;
+
+    // Document selector with range
+    egui::Grid::new(format!("alignment_{which}_grid"))
+        .num_columns(2)
+        .spacing([spacing::SP_MD, spacing::SP_SM])
+        .show(ui, |ui| {
+            // Document
+            ui.label(tr!("Document:", "Documento:"));
+            egui::ComboBox::from_id_salt(format!("alignment_{which}_doc"))
+                .selected_text(
+                    doc.and_then(|i| {
+                        seq_doc_infos
+                            .iter()
+                            .find(|(j, ..)| *j == i)
+                            .map(|(_, n, ..)| n.as_str())
+                    })
+                    .unwrap_or(tr!("Select a document…", "Seleccionar documento…")),
+                )
+                .show_ui(ui, |ui| {
+                    for (i, name, ..) in seq_doc_infos {
+                        ui.selectable_value(doc, Some(*i), name.as_str());
+                    }
+                });
+            ui.end_row();
+
+            // Range (only show if document selected)
+            if let Some(idx) = *doc
+                && let Some((_, _name, residues, kind)) =
+                    seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx)
+            {
+                let len = residues.len();
+                ui.label(tr!("Length:", "Longitud:"));
+                ui.label(format!("{} {}", len, kind.unit()));
+                ui.end_row();
+
+                ui.label(tr!("Range (1-based):", "Rango (base 1):"));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut range.0)
+                            .range(1..=len.max(1))
+                            .speed(1),
+                    );
+                    ui.label("..");
+                    ui.add(
+                        egui::DragValue::new(&mut range.1)
+                            .range(1..=len.max(1))
+                            .speed(1),
+                    );
+                    if ui.small_button(tr!("All", "Todo")).clicked() {
+                        *range = (1, len.max(1));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+
+    let found = (*doc != before)
+        .then_some(*doc)
+        .flatten()
+        .and_then(|idx| seq_doc_infos.iter().find(|(i, _, _, _)| *i == idx));
+    if let Some((_, _, residues, _)) = found {
+        *range = (1, residues.len().max(1));
+    }
+
+    if range.0 > range.1 {
+        range.1 = range.0;
+    }
+
+    found.is_some()
 }
 
 fn show_parameters(
     ui: &mut Ui,
     state: &mut AlignmentDialogState,
     show_algorithm: bool,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) {
     ui.label(
         egui::RichText::new(tr!("Alignment parameters", "Parámetros de alineamiento"))
@@ -812,11 +777,7 @@ fn show_parameters(
             ui.label(tr!("Substitution matrix:", "Matriz de sustitución:"));
             // Filter matrix choices based on sequence type
             let matrix_choices = matrix_choices_for_type(state.seq_type);
-            let selected_matrix = if state.matrix_choice.is_compatible(state.seq_type) {
-                state.matrix_choice
-            } else {
-                MatrixChoice::Auto
-            };
+            let selected_matrix = effective_matrix_choice(state);
             egui::ComboBox::from_id_salt("alignment_matrix")
                 .selected_text(selected_matrix.label())
                 .show_ui(ui, |ui| {
@@ -857,7 +818,7 @@ fn show_parameters(
 fn show_multiple(
     ui: &mut Ui,
     state: &mut AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) {
     ui.label(egui::RichText::new(tr!("Sequences", "Secuencias")).family(crate::ui::fonts::bold()));
     ui.add_space(spacing::SP_XS);
@@ -964,7 +925,7 @@ fn show_multiple(
         "Limits: {} sequences and {} cells per matrix.",
         "Límites: {} secuencias y {} celdas por matriz.",
         crate::ui::job::MAX_MSA_SEQUENCES,
-        crate::ui::job::MAX_DP_CELLS
+        crate::analysis::alignment::MAX_DP_CELLS
     ));
     ui.add_space(spacing::SP_XS);
     ui.weak(tr!(
@@ -985,7 +946,7 @@ fn seq_type_for_kind(kind: SeqKind) -> SeqType {
 /// Returns a warning message if they don't match.
 fn validate_sequence_types(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Option<String> {
     let query_kind = get_sequence_kind(state, seq_doc_infos, true)?;
     let target_kind = get_sequence_kind(state, seq_doc_infos, false)?;
@@ -1004,7 +965,7 @@ fn validate_sequence_types(
 /// Returns the SeqKind for the query (true) or target (false).
 fn get_sequence_kind(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
     is_query: bool,
 ) -> Option<SeqKind> {
     if is_query {
@@ -1043,16 +1004,16 @@ fn get_sequence_kind(
 #[cfg(test)]
 fn both_documents_have_types(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> bool {
     document_kind(state.query_doc, state.use_manual_query, seq_doc_infos).is_some()
         && document_kind(state.target_doc, state.use_manual_target, seq_doc_infos).is_some()
 }
 
 fn document_kind(
-    document: Option<usize>,
+    document: Option<DocId>,
     manual: bool,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Option<SeqKind> {
     if manual {
         return None;
@@ -1068,7 +1029,7 @@ fn document_kind(
 
 fn any_selected_document_has_type(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> bool {
     document_kind(state.query_doc, state.use_manual_query, seq_doc_infos).is_some()
         || document_kind(state.target_doc, state.use_manual_target, seq_doc_infos).is_some()
@@ -1076,7 +1037,7 @@ fn any_selected_document_has_type(
 
 fn selected_document_type_warning(
     state: &AlignmentDialogState,
-    seq_doc_infos: &[(usize, String, String, SeqKind)],
+    seq_doc_infos: &[(DocId, String, String, SeqKind)],
 ) -> Option<String> {
     for (document, manual, label) in [
         (
@@ -1144,15 +1105,25 @@ mod tests {
         );
     }
 
-    fn infos() -> Vec<(usize, String, String, SeqKind)> {
-        vec![(1, "Example".to_owned(), "ACGTacgt".to_owned(), SeqKind::Dna)]
+    fn infos() -> Vec<(DocId, String, String, SeqKind)> {
+        vec![(
+            DocId(1),
+            "Example".to_owned(),
+            "ACGTacgt".to_owned(),
+            SeqKind::Dna,
+        )]
     }
 
-    fn msa_infos() -> Vec<(usize, String, String, SeqKind)> {
+    fn msa_infos() -> Vec<(DocId, String, String, SeqKind)> {
         vec![
-            (1, "one".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
-            (2, "two".to_owned(), "ACGA".to_owned(), SeqKind::Dna),
-            (3, "three".to_owned(), "ACGC".to_owned(), SeqKind::Dna),
+            (DocId(1), "one".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
+            (DocId(2), "two".to_owned(), "ACGA".to_owned(), SeqKind::Dna),
+            (
+                DocId(3),
+                "three".to_owned(),
+                "ACGC".to_owned(),
+                SeqKind::Dna,
+            ),
         ]
     }
 
@@ -1168,7 +1139,7 @@ mod tests {
     #[test]
     fn selected_document_range_returns_uppercase_and_offset() {
         let mut state = AlignmentDialogState::new();
-        state.query_doc = Some(1);
+        state.query_doc = Some(DocId(1));
         state.query_range = (2, 5);
 
         assert_eq!(
@@ -1196,8 +1167,8 @@ mod tests {
     #[test]
     fn invalid_range_disables_alignment() {
         let mut state = AlignmentDialogState::new();
-        state.query_doc = Some(1);
-        state.target_doc = Some(1);
+        state.query_doc = Some(DocId(1));
+        state.target_doc = Some(DocId(1));
         state.query_range = (5, 2);
         state.target_range = (1, 8);
 
@@ -1262,7 +1233,7 @@ mod tests {
             state.set_msa_document(*index, true);
         }
 
-        assert_eq!(state.msa_docs, vec![1, 2, 3]);
+        assert_eq!(state.msa_docs, vec![DocId(1), DocId(2), DocId(3)]);
         assert_eq!(
             msa_inputs(&state, &docs)
                 .iter()
@@ -1271,8 +1242,8 @@ mod tests {
             vec!["one", "two", "three"]
         );
 
-        state.set_msa_document(2, false);
-        assert_eq!(state.msa_docs, vec![1, 3]);
+        state.set_msa_document(DocId(2), false);
+        assert_eq!(state.msa_docs, vec![DocId(1), DocId(3)]);
         assert_eq!(
             msa_inputs(&state, &docs)
                 .iter()
@@ -1298,12 +1269,17 @@ mod tests {
     fn validate_sequence_types_warns_on_mismatch() {
         let mut state = AlignmentDialogState::new();
         let docs = vec![
-            (1, "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
-            (2, "protein".to_owned(), "ACGT".to_owned(), SeqKind::Protein),
+            (DocId(1), "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
+            (
+                DocId(2),
+                "protein".to_owned(),
+                "ACGT".to_owned(),
+                SeqKind::Protein,
+            ),
         ];
 
-        state.query_doc = Some(1);
-        state.target_doc = Some(2);
+        state.query_doc = Some(DocId(1));
+        state.target_doc = Some(DocId(2));
         state.use_manual_query = false;
         state.use_manual_target = false;
 
@@ -1318,12 +1294,12 @@ mod tests {
     fn validate_sequence_types_no_warning_on_match() {
         let mut state = AlignmentDialogState::new();
         let docs = vec![
-            (1, "dna1".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
-            (2, "dna2".to_owned(), "TGCA".to_owned(), SeqKind::Dna),
+            (DocId(1), "dna1".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
+            (DocId(2), "dna2".to_owned(), "TGCA".to_owned(), SeqKind::Dna),
         ];
 
-        state.query_doc = Some(1);
-        state.target_doc = Some(2);
+        state.query_doc = Some(DocId(1));
+        state.target_doc = Some(DocId(2));
         state.use_manual_query = false;
         state.use_manual_target = false;
 
@@ -1369,12 +1345,17 @@ mod tests {
     #[test]
     fn mismatched_document_type_disables_pairwise_alignment() {
         let docs = vec![
-            (1, "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
-            (2, "protein".to_owned(), "ACDE".to_owned(), SeqKind::Protein),
+            (DocId(1), "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
+            (
+                DocId(2),
+                "protein".to_owned(),
+                "ACDE".to_owned(),
+                SeqKind::Protein,
+            ),
         ];
         let mut state = AlignmentDialogState::new();
-        state.query_doc = Some(1);
-        state.target_doc = Some(2);
+        state.query_doc = Some(DocId(1));
+        state.target_doc = Some(DocId(2));
         state.query_range = (1, 4);
         state.target_range = (1, 4);
         state.seq_type = SeqType::Nucleotides;
@@ -1387,12 +1368,17 @@ mod tests {
     #[test]
     fn mixed_msa_document_kinds_are_rejected() {
         let docs = vec![
-            (1, "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
-            (2, "protein".to_owned(), "ACDE".to_owned(), SeqKind::Protein),
+            (DocId(1), "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna),
+            (
+                DocId(2),
+                "protein".to_owned(),
+                "ACDE".to_owned(),
+                SeqKind::Protein,
+            ),
         ];
         let mut state = AlignmentDialogState::new();
         state.mode = 1;
-        state.msa_docs = vec![1, 2];
+        state.msa_docs = vec![DocId(1), DocId(2)];
 
         assert!(!msa_inputs_are_compatible(&msa_inputs(&state, &docs)));
         assert!(!can_run_alignment(&state, &docs));
@@ -1402,10 +1388,10 @@ mod tests {
     #[test]
     fn both_documents_have_types_returns_true() {
         let mut state = AlignmentDialogState::new();
-        let docs = vec![(1, "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna)];
+        let docs = vec![(DocId(1), "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna)];
 
-        state.query_doc = Some(1);
-        state.target_doc = Some(1);
+        state.query_doc = Some(DocId(1));
+        state.target_doc = Some(DocId(1));
         state.use_manual_query = false;
         state.use_manual_target = false;
 
@@ -1415,10 +1401,10 @@ mod tests {
     #[test]
     fn both_documents_have_types_false_with_manual() {
         let mut state = AlignmentDialogState::new();
-        let docs = vec![(1, "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna)];
+        let docs = vec![(DocId(1), "dna".to_owned(), "ACGT".to_owned(), SeqKind::Dna)];
 
-        state.query_doc = Some(1);
-        state.target_doc = Some(1);
+        state.query_doc = Some(DocId(1));
+        state.target_doc = Some(DocId(1));
         state.use_manual_query = true;
 
         assert!(!both_documents_have_types(&state, &docs));

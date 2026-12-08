@@ -855,48 +855,7 @@ fn find_best_local_match_impl(
         return Some((alignment.score > 0).then_some(alignment));
     }
 
-    let mut seeds: std::collections::HashMap<&[u8], Vec<usize>> = std::collections::HashMap::new();
-    let query_bytes = query.as_bytes();
-    let target_bytes = target.as_bytes();
-
-    for position in 0..=query_len - k {
-        if position % 4096 == 0 {
-            check_cancel(cancel)?;
-        }
-        seeds
-            .entry(&query_bytes[position..position + k])
-            .or_default()
-            .push(position);
-    }
-
-    let margin = (query_len / 8).clamp(4, 32);
-    let mut candidates = std::collections::HashSet::new();
-
-    'seeds: for target_position in 0..=target_len - k {
-        if target_position % 4096 == 0 {
-            check_cancel(cancel)?;
-        }
-
-        let Some(query_positions) = seeds.get(&target_bytes[target_position..target_position + k])
-        else {
-            continue;
-        };
-
-        for &query_position in query_positions {
-            let predicted_start = target_position as isize - query_position as isize;
-            let start = (predicted_start - margin as isize).max(0) as usize;
-            let end = (predicted_start + query_len as isize + margin as isize)
-                .min(target_len as isize) as usize;
-
-            if start < end {
-                candidates.insert((start, end));
-            }
-
-            if candidates.len() >= 12 {
-                break 'seeds;
-            }
-        }
-    }
+    let candidates = seed_windows(query.as_bytes(), target.as_bytes(), k, 12, cancel)?;
 
     let mut best: Option<(f32, i32, Alignment)> = None;
 
@@ -924,6 +883,59 @@ fn find_best_local_match_impl(
     }
 
     Some(best.map(|(_, _, alignment)| alignment))
+}
+
+/// Ventanas candidatas del objetivo a partir de semillas exactas de longitud
+/// `k`, como máximo `cap`. `None` si se cancela.
+fn seed_windows(
+    query: &[u8],
+    target: &[u8],
+    k: usize,
+    cap: usize,
+    cancel: Option<&AtomicBool>,
+) -> Option<std::collections::HashSet<(usize, usize)>> {
+    let query_len = query.len();
+    let target_len = target.len();
+    let mut seeds: std::collections::HashMap<&[u8], Vec<usize>> = std::collections::HashMap::new();
+    for position in 0..=query_len - k {
+        if position % 4096 == 0 {
+            check_cancel(cancel)?;
+        }
+        seeds
+            .entry(&query[position..position + k])
+            .or_default()
+            .push(position);
+    }
+
+    let margin = (query_len / 8).clamp(4, 32);
+    let mut candidates = std::collections::HashSet::new();
+
+    'seeds: for target_position in 0..=target_len - k {
+        if target_position % 4096 == 0 {
+            check_cancel(cancel)?;
+        }
+
+        let Some(query_positions) = seeds.get(&target[target_position..target_position + k]) else {
+            continue;
+        };
+
+        for &query_position in query_positions {
+            let predicted_start = target_position as isize - query_position as isize;
+            let start = (predicted_start - margin as isize).max(0) as usize;
+            let end = (predicted_start + query_len as isize + margin as isize)
+                .min(target_len as isize) as usize;
+
+            if start < end {
+                candidates.insert((start, end));
+            }
+
+            if candidates.len() >= cap {
+                break 'seeds;
+            }
+        }
+    }
+
+    Some(candidates)
 }
 
 fn align_pairwise_optional(
@@ -988,48 +1000,7 @@ fn find_local_matches_impl(
         );
     }
 
-    let mut seeds: std::collections::HashMap<&[u8], Vec<usize>> = std::collections::HashMap::new();
-    let query_bytes = query.as_bytes();
-    let target_bytes = target.as_bytes();
-
-    for position in 0..=query_len - k {
-        if position % 4096 == 0 {
-            check_cancel(cancel)?;
-        }
-        seeds
-            .entry(&query_bytes[position..position + k])
-            .or_default()
-            .push(position);
-    }
-
-    let margin = (query_len / 8).clamp(4, 32);
-    let mut candidates = std::collections::HashSet::new();
-
-    'seeds: for target_position in 0..=target_len - k {
-        if target_position % 4096 == 0 {
-            check_cancel(cancel)?;
-        }
-
-        let Some(query_positions) = seeds.get(&target_bytes[target_position..target_position + k])
-        else {
-            continue;
-        };
-
-        for &query_position in query_positions {
-            let predicted_start = target_position as isize - query_position as isize;
-            let start = (predicted_start - margin as isize).max(0) as usize;
-            let end = (predicted_start + query_len as isize + margin as isize)
-                .min(target_len as isize) as usize;
-
-            if start < end {
-                candidates.insert((start, end));
-            }
-
-            if candidates.len() >= 32 {
-                break 'seeds;
-            }
-        }
-    }
+    let candidates = seed_windows(query.as_bytes(), target.as_bytes(), k, 32, cancel)?;
 
     if candidates.is_empty() {
         if query_len.saturating_mul(target_len) <= 4_000_000 {

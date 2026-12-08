@@ -2,14 +2,10 @@
 
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke};
 
-#[cfg(test)]
-use crate::analysis::anneal;
 use crate::analysis::anneal::{BindingSite, Mismatch};
 use crate::analysis::codons::translation_of;
 use crate::analysis::iupac::complement;
 use crate::analysis::layout::HIDDEN;
-#[cfg(test)]
-use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand};
 use crate::ui::colors::display_color;
 use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, draw_insertion};
@@ -119,7 +115,9 @@ impl Metrics {
 
         let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0) as usize;
 
-        let index = ((unit_x / 11) * 10 + (unit_x % 11).min(9)).min(self.bpl - 1);
+        let index = ((unit_x / (GROUP_SIZE + 1)) * GROUP_SIZE
+            + (unit_x % (GROUP_SIZE + 1)).min(GROUP_SIZE - 1))
+        .min(self.bpl - 1);
 
         ((block * self.bpl + index).min(self.len - 1), lane)
     }
@@ -131,11 +129,11 @@ impl Metrics {
 
         let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0);
 
-        let group = (unit_x / 11.0).floor();
+        let group = (unit_x / (GROUP_SIZE + 1) as f32).floor();
 
-        let within = (unit_x - group * 11.0).min(10.0);
+        let within = (unit_x - group * (GROUP_SIZE + 1) as f32).min(GROUP_SIZE as f32);
 
-        let column = (group * 10.0 + within).round() as usize;
+        let column = (group * GROUP_SIZE as f32 + within).round() as usize;
 
         (block * self.bpl + column.min(self.bpl)).min(self.len)
     }
@@ -160,68 +158,6 @@ pub(crate) fn primer_display_color(color: Option<[u8; 3]>, direction: Strand) ->
             Strand::Reverse => Color32::from_rgb(225, 145, 205),
         },
     }
-}
-
-#[cfg(test)]
-pub(crate) fn primer_marks(seq: &Sequence, primers: &[Primer]) -> (Vec<PrimerMark>, usize) {
-    let mut marks = Vec::new();
-
-    let mut forward_occupied: Vec<Vec<(i128, i128)>> = Vec::new();
-
-    let mut reverse_occupied: Vec<Vec<(i128, i128)>> = Vec::new();
-
-    for primer in primers {
-        let binding = primer.binding_region();
-
-        for site in anneal::find_exact(seq, binding) {
-            let end = site.start + site.len;
-
-            let ranges = if end > seq.len() {
-                vec![(site.start, seq.len()), (0, end - seq.len())]
-            } else {
-                vec![(site.start, end)]
-            };
-
-            let visual_ranges =
-                primer_occupied_ranges(&site, &ranges, primer.tail().chars().count(), seq.len());
-
-            let occupied = match site.direction {
-                Strand::Forward => &mut forward_occupied,
-                Strand::Reverse => &mut reverse_occupied,
-            };
-
-            let free = occupied.iter().position(|lane| {
-                visual_ranges.iter().all(|&(start, end)| {
-                    lane.iter()
-                        .all(|&(other_start, other_end)| end <= other_start || start >= other_end)
-                })
-            });
-
-            let lane = match free {
-                Some(lane) => lane,
-                None => {
-                    occupied.push(Vec::new());
-                    occupied.len() - 1
-                }
-            };
-
-            occupied[lane].extend(visual_ranges.iter().copied());
-
-            marks.push(PrimerMark {
-                name: primer.name.clone(),
-                tail: primer.tail().to_owned(),
-                binding: binding.to_owned(),
-                color: primer.color,
-                site,
-                ranges,
-                lane,
-            });
-        }
-    }
-
-    let count = forward_occupied.len() + reverse_occupied.len();
-
-    (marks, count)
 }
 
 pub(crate) fn primer_lane_counts(marks: &[PrimerMark]) -> (usize, usize) {
@@ -506,14 +442,6 @@ pub(crate) struct PrimerLayout<'a> {
     pub lane_height: f32,
     pub base_font: &'a FontId,
     pub label_font: &'a FontId,
-}
-
-pub(crate) fn draw_primers(
-    painter: &Painter,
-    marks: &[PrimerMark],
-    layout: PrimerLayout<'_>,
-) -> Vec<PrimerFragment> {
-    draw_primers_with_mismatches(painter, marks, &[], layout)
 }
 
 pub(crate) fn draw_primers_with_mismatches(
@@ -1009,23 +937,20 @@ mod tests {
     use super::*;
     use eframe::egui::vec2;
 
-    fn template(residues: &str, circular: bool) -> Sequence {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-        seq.residues = residues.to_owned();
-        seq.topology = if circular {
-            crate::model::Topology::Circular
-        } else {
-            crate::model::Topology::Linear
-        };
-        seq
-    }
-
-    fn primer(sequence: &str) -> Primer {
-        Primer {
+    fn mark(binding: &str, direction: Strand, start: usize) -> PrimerMark {
+        PrimerMark {
             name: "P".to_owned(),
-            sequence: sequence.to_owned(),
-            tail_len: 0,
+            tail: String::new(),
+            binding: binding.to_owned(),
             color: None,
+            site: BindingSite {
+                start,
+                len: binding.len(),
+                direction,
+            },
+            // `primer_base_at` solo mira `site` y `binding`.
+            ranges: Vec::new(),
+            lane: 0,
         }
     }
 
@@ -1096,50 +1021,14 @@ mod tests {
     }
 
     #[test]
-    fn circular_primer_is_split_into_two_ranges() {
-        let seq = template("GAAAC", true);
-
-        let primer = Primer {
-            name: "F".to_owned(),
-            sequence: "GGACGA".to_owned(),
-            tail_len: 2,
-            color: Some([20, 180, 120]),
-        };
-
-        let (marks, count) = primer_marks(&seq, &[primer]);
-
-        assert_eq!(count, 1);
-        assert_eq!(marks[0].tail, "GG");
-        assert_eq!(marks[0].binding, "ACGA");
-        assert_eq!(marks[0].ranges, vec![(3, 5), (0, 2)]);
-        assert_eq!(marks[0].color, Some([20, 180, 120]));
-    }
-
-    #[test]
-    fn circular_directions_have_independent_lanes() {
-        let seq = template("GAAAC", true);
-
-        let (marks, count) = primer_marks(&seq, &[primer("ACGA"), primer("TCGT")]);
-
-        assert_eq!(count, 2);
-        assert_eq!(primer_lane_counts(&marks), (1, 1));
-    }
-
-    #[test]
     fn primer_bases_follow_both_directions() {
-        let seq = template("AAAACGAATTCGTT", false);
-        let (marks, _) = primer_marks(&seq, &[primer("AACG")]);
-
         for (direction, start, expected) in
             [(Strand::Forward, 2, "AACG"), (Strand::Reverse, 10, "GCAA")]
         {
-            let mark = marks
-                .iter()
-                .find(|mark| mark.site.direction == direction)
-                .unwrap();
+            let mark = mark("AACG", direction, start);
 
             let displayed: String = (start..start + 4)
-                .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
+                .map(|position| primer_base_at(&mark, position, 14).unwrap())
                 .collect();
 
             assert_eq!(displayed, expected);
@@ -1148,26 +1037,19 @@ mod tests {
 
     #[test]
     fn circular_bases_continue_across_origin() {
-        let seq = template("GAAAC", true);
-
         for (sequence, direction, expected) in [
             ("ACGA", Strand::Forward, "ACGA"),
             ("TCGT", Strand::Reverse, "TGCT"),
         ] {
-            let (marks, _) = primer_marks(&seq, &[primer(sequence)]);
-
-            let mark = marks
-                .iter()
-                .find(|mark| mark.site.direction == direction)
-                .unwrap();
+            let mark = mark(sequence, direction, 3);
 
             let displayed: String = [3, 4, 0, 1]
                 .into_iter()
-                .map(|position| primer_base_at(mark, position, seq.len()).unwrap())
+                .map(|position| primer_base_at(&mark, position, 5).unwrap())
                 .collect();
 
             assert_eq!(displayed, expected);
-            assert_eq!(primer_base_at(mark, 2, seq.len()), None);
+            assert_eq!(primer_base_at(&mark, 2, 5), None);
         }
     }
 

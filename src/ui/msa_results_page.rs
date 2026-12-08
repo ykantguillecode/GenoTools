@@ -1102,50 +1102,20 @@ fn export_alignment(
 ) {
     let (extension, filter_name, filters, contents) = export_data(result, format);
 
-    let stem = result
-        .rows
-        .first()
-        .map(|row| {
-            row.name
-                .chars()
-                .map(|ch| {
-                    if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                        ch
-                    } else {
-                        '_'
-                    }
-                })
-                .collect::<String>()
-        })
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or_else(|| "msa".to_owned());
-
-    let Some(path) = rfd::FileDialog::new()
-        .set_title(tr!(
+    crate::ui::alignment_results_page::export_text(
+        tr!(
             "Export multiple alignment",
             "Exportar alineamiento múltiple"
-        ))
-        .set_file_name(format!("{stem}.{extension}"))
-        .add_filter(filter_name, filters)
-        .save_file()
-    else {
-        return;
-    };
-
-    match crate::export::write_atomically(&path, contents.as_bytes()) {
-        Ok(()) => {
-            *error = None;
-            *status = Some(trf!("Exported to {}.", "Exportado a {}.", path.display()));
-        }
-        Err(io_error) => {
-            *status = None;
-            *error = Some(trf!(
-                "Could not export {}: {io_error}",
-                "No se pudo exportar {}: {io_error}",
-                path.display()
-            ));
-        }
-    }
+        ),
+        result.rows.first().map_or("", |row| &row.name),
+        "msa",
+        extension,
+        filter_name,
+        filters,
+        &contents,
+        status,
+        error,
+    );
 }
 
 #[cfg(test)]

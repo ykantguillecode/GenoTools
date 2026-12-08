@@ -12,15 +12,6 @@ mod session;
 mod time;
 mod ui;
 
-// Rutas antiguas, para no tocar los `use crate::...` de los demás archivos.
-// Se irán quitando a medida que se actualicen los imports.
-use analysis::{genetic_code, orf, orf_score, restriction, search};
-use services::blast;
-use ui::{
-    app, feature_menu, fonts, home, icons, mapview, newseq, seqview, settings, tabs, theme,
-    titlebar,
-};
-
 use eframe::egui;
 
 fn main() -> eframe::Result {
@@ -36,24 +27,24 @@ fn main() -> eframe::Result {
         "GenoTools",
         options,
         Box::new(|cc| {
-            fonts::setup(&cc.egui_ctx);
-            theme::setup_text_styles(&cc.egui_ctx);
+            ui::fonts::setup(&cc.egui_ctx);
+            ui::theme::setup_text_styles(&cc.egui_ctx);
             // Install dark + light visuals, then let the settings decide.
             cc.egui_ctx.set_visuals_of(
                 egui::Theme::Dark,
-                theme::visuals_for_theme(theme::Theme::Dark),
+                ui::theme::visuals_for_theme(ui::theme::Theme::Dark),
             );
             cc.egui_ctx.set_visuals_of(
                 egui::Theme::Light,
-                theme::visuals_for_theme(theme::Theme::Light),
+                ui::theme::visuals_for_theme(ui::theme::Theme::Light),
             );
-            let (user_settings, warning) = settings::load();
+            let (user_settings, warning) = ui::settings::load();
             let choice = user_settings.theme;
-            settings::set_current(user_settings);
-            settings::apply_theme(&cc.egui_ctx, choice);
-            theme::watch_system_theme(cc.egui_ctx.clone());
+            ui::settings::set_current(user_settings);
+            ui::settings::apply_theme(&cc.egui_ctx, choice);
+            ui::theme::watch_system_theme(cc.egui_ctx.clone());
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            let mut app = app::GenoTools::default();
+            let mut app = ui::app::GenoTools::default();
             app.notice = warning;
             Ok(Box::new(app))
         }),

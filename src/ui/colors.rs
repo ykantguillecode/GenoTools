@@ -3,6 +3,7 @@
 use eframe::egui::Color32;
 
 use crate::analysis::codons::is_orf_kind;
+use crate::analysis::orf_score::Verdict;
 use crate::model::{Feature, Strand};
 
 pub fn feature_color(kind: &str) -> Color32 {
@@ -48,7 +49,7 @@ fn orf_color(f: &Feature) -> Color32 {
         FWD[k]
     };
     let c = Color32::from_rgb(r, g, b);
-    if f.qualifier("orf_verdict") == Some("unlikely") {
+    if f.qualifier("orf_verdict") == Some(Verdict::Unlikely.label()) {
         c.gamma_multiply(0.55)
     } else {
         c

@@ -7,11 +7,14 @@ use eframe::egui::{self, RichText, Ui, emath::Numeric};
 use crate::analysis::genetic_code::CODES;
 use crate::i18n::Lang;
 use crate::model::Topology;
-use crate::seqview::EnzymeFilter;
 use crate::ui::display_panel::ORF_PRESETS;
 use crate::ui::layout::{self, SETTINGS_SIDEBAR_W};
 use crate::ui::overlay;
-use crate::ui::settings::{AUTOSAVE_MINUTES, RECENT_LIMITS, Settings, ThemeChoice};
+use crate::ui::seqview::EnzymeFilter;
+use crate::ui::settings::{
+    AUTOSAVE_MINUTES, GC_PERCENT, PRIMER_LEN, PRIMER_TM, PRODUCT_LEN, RECENT_LIMITS, Settings,
+    TM_DIFFERENCE, ThemeChoice,
+};
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 
@@ -309,18 +312,18 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
 
     ui.label(tr!("Primer length (nt)", "Longitud (nt)"));
     range_row(ui, |ui| {
-        drag(ui, min, &mut primer.min_len, 10..=60, 0.2);
-        drag(ui, optimal, &mut primer.preferred_len, 10..=60, 0.2);
-        drag(ui, max, &mut primer.max_len, 10..=60, 0.2);
+        drag(ui, min, &mut primer.min_len, PRIMER_LEN, 0.2);
+        drag(ui, optimal, &mut primer.preferred_len, PRIMER_LEN, 0.2);
+        drag(ui, max, &mut primer.max_len, PRIMER_LEN, 0.2);
     });
     ui.end_row();
     range_error(ui, length);
 
     ui.label(tr!("Primer Tm (°C)", "Tm del primer (°C)"));
     range_row(ui, |ui| {
-        drag(ui, min, &mut primer.min_tm, 40.0..=80.0, 0.5);
-        drag(ui, optimal, &mut primer.preferred_tm, 40.0..=80.0, 0.5);
-        drag(ui, max, &mut primer.max_tm, 40.0..=80.0, 0.5);
+        drag(ui, min, &mut primer.min_tm, PRIMER_TM, 0.5);
+        drag(ui, optimal, &mut primer.preferred_tm, PRIMER_TM, 0.5);
+        drag(ui, max, &mut primer.max_tm, PRIMER_TM, 0.5);
     });
     ui.end_row();
     range_error(ui, tm);
@@ -328,7 +331,7 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
     let label = ui.label(tr!("Max Tm difference (°C)", "Diferencia máx. de Tm (°C)"));
     ui.add(
         egui::DragValue::new(&mut primer.max_tm_difference)
-            .range(0.5..=10.0)
+            .range(TM_DIFFERENCE)
             .speed(0.5),
     )
     .labelled_by(label.id);
@@ -336,16 +339,16 @@ fn primers(ui: &mut Ui, settings: &mut Settings) {
 
     ui.label(tr!("GC content (%)", "Contenido GC (%)"));
     range_row(ui, |ui| {
-        drag(ui, min, &mut primer.min_gc, 0.0..=100.0, 0.5);
-        drag(ui, max, &mut primer.max_gc, 0.0..=100.0, 0.5);
+        drag(ui, min, &mut primer.min_gc, GC_PERCENT, 0.5);
+        drag(ui, max, &mut primer.max_gc, GC_PERCENT, 0.5);
     });
     ui.end_row();
     range_error(ui, gc);
 
     ui.label(tr!("Product size (bp)", "Tamaño del producto (pb)"));
     range_row(ui, |ui| {
-        drag(ui, min, &mut primer.min_product, 20..=20_000, 5.0);
-        drag(ui, max, &mut primer.max_product, 20..=20_000, 5.0);
+        drag(ui, min, &mut primer.min_product, PRODUCT_LEN, 5.0);
+        drag(ui, max, &mut primer.max_product, PRODUCT_LEN, 5.0);
     });
     ui.end_row();
     range_error(ui, product);

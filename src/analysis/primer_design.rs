@@ -65,6 +65,12 @@ impl Default for DesignOptions {
     }
 }
 
+impl DesignOptions {
+    pub(crate) fn penalty(&self, tm: f64, len: usize) -> f64 {
+        (tm - self.preferred_tm).abs() + 0.1 * len.abs_diff(self.preferred_len) as f64
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Candidate {
     /// Secuencia del oligo en orientación 5′→3′.
@@ -234,8 +240,7 @@ fn candidates(
                 continue;
             }
 
-            let penalty = (thermo.tm - options.preferred_tm).abs()
-                + 0.1 * len.abs_diff(options.preferred_len) as f64;
+            let penalty = options.penalty(thermo.tm, len);
 
             found.push(Candidate {
                 sequence,

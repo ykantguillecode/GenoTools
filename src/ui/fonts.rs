@@ -46,19 +46,6 @@ pub fn setup(ctx: &egui::Context) {
     fonts
         .families
         .insert(bold(), vec!["Inter-Bold".to_owned(), "Inter".to_owned()]);
-    fonts.families.insert(
-        italic(),
-        vec!["Inter-Italic".to_owned(), "Inter".to_owned()],
-    );
-    fonts.families.insert(
-        bold_italic(),
-        vec![
-            "Inter-BoldItalic".to_owned(),
-            "Inter-Italic".to_owned(),
-            "Inter-Bold".to_owned(),
-            "Inter".to_owned(),
-        ],
-    );
 
     // Keep system monospace (uses default egui monospace font)
     ctx.set_fonts(fonts);
@@ -67,14 +54,4 @@ pub fn setup(ctx: &egui::Context) {
 /// Bold Inter family for headings, buttons and emphasized labels.
 pub fn bold() -> FontFamily {
     FontFamily::Name("Inter Bold".into())
-}
-
-/// Italic Inter family, with the regular weight as fallback.
-pub fn italic() -> FontFamily {
-    FontFamily::Name("Inter Italic".into())
-}
-
-/// Bold italic Inter family.
-pub fn bold_italic() -> FontFamily {
-    FontFamily::Name("Inter Bold Italic".into())
 }

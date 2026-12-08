@@ -6,9 +6,11 @@ use crate::analysis::gel::{
     Agarose, Band, Ladder, Lane, LaneKind, bands_of, build_lanes, last_base, make_lane,
     product_lane, range_of,
 };
-use crate::analysis::restriction::{ENZYMES, Enzyme, Site, revcomp};
+use crate::analysis::iupac::revcomp;
+use crate::analysis::restriction::{ENZYMES, Enzyme, Site};
 use crate::model::{SeqKind, Sequence, Topology};
-use crate::ui::seqview::{DocTab, DocumentDerived, SeqViewState};
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::seqview::{DocumentDerived, SeqViewState};
 use crate::ui::theme::spacing;
 
 // El gel imita una foto: sus colores no dependen del tema.
@@ -171,7 +173,7 @@ pub(crate) fn enzymes_page(
                         if ui.link(enzyme.name).clicked()
                             && let Some(site) = sites.first()
                         {
-                            pick = Some((site.start, (site.start + site.len - 1).min(n - 1)));
+                            pick = Some(site.selection(n));
                         }
 
                         ui.monospace(&enzyme.site);
@@ -259,8 +261,6 @@ pub(crate) fn digest_page(
     let enzymes = &*ENZYMES;
 
     let n = sequence.len();
-
-    let circular = sequence.topology == Topology::Circular;
 
     let mut remove = None;
     let mut remove_pcr = None;
@@ -372,37 +372,7 @@ pub(crate) fn digest_page(
         }
     });
 
-    let selected: Vec<usize> = view
-        .selected
-        .iter()
-        .copied()
-        .filter(|&index| index < enzymes.len())
-        .collect();
-
-    let mut lanes = build_lanes(sequence, &selected, &derived.digest.sites);
-
-    if view.show_uncut {
-        let mut lane = make_lane(
-            tr!("Uncut", "Sin digerir").to_owned(),
-            n,
-            circular,
-            Vec::new(),
-        );
-        lane.kind = LaneKind::Uncut;
-        lanes.insert(0, lane);
-    }
-
-    for lane in derived.pcr_state.lanes() {
-        if let Some(gel_lane) = product_lane(
-            lane.label.clone(),
-            n,
-            lane.template_start,
-            lane.span_len,
-            lane.product_len,
-        ) {
-            lanes.push(gel_lane);
-        }
-    }
+    let lanes = gel_lanes(sequence, view, derived);
 
     let ladder = view.ladder;
 
@@ -492,7 +462,7 @@ pub(crate) fn digest_page(
 
                         ui.add_space(spacing::SP_LG);
 
-                        let (picked, gel_rect) = gel(ui, &lanes, ladder, agarose, n);
+                        let (picked, gel_rect) = gel(ui, &lanes, ladder, agarose, n, f32::INFINITY);
 
                         let visible = gel_rect.intersect(ui.clip_rect());
 
@@ -526,12 +496,56 @@ pub(crate) fn digest_page(
 
 // ---------- Gel ----------
 
-fn gel(
+pub(crate) fn gel_lanes(
+    sequence: &Sequence,
+    view: &SeqViewState,
+    derived: &DocumentDerived,
+) -> Vec<Lane> {
+    let selected: Vec<usize> = view
+        .selected
+        .iter()
+        .copied()
+        .filter(|&index| index < ENZYMES.len())
+        .collect();
+
+    let n = sequence.len();
+    let circular = sequence.topology == Topology::Circular;
+
+    let mut lanes = build_lanes(sequence, &selected, &derived.digest.sites);
+
+    if view.show_uncut {
+        let mut lane = make_lane(
+            tr!("Uncut", "Sin digerir").to_owned(),
+            n,
+            circular,
+            Vec::new(),
+        );
+        lane.kind = LaneKind::Uncut;
+        lanes.insert(0, lane);
+    }
+
+    for lane in derived.pcr_state.lanes() {
+        if let Some(gel_lane) = product_lane(
+            lane.label.clone(),
+            n,
+            lane.template_start,
+            lane.span_len,
+            lane.product_len,
+        ) {
+            lanes.push(gel_lane);
+        }
+    }
+
+    lanes
+}
+
+pub(crate) fn gel(
     ui: &mut egui::Ui,
     lanes: &[Lane],
     ladder: Ladder,
     agarose: Agarose,
     n: usize,
+    max_width: f32,
 ) -> (Option<(usize, usize)>, Rect) {
     let lane_width = 44.0;
     let gap = 10.0;
@@ -539,7 +553,8 @@ fn gel(
 
     let width = left + (lanes.len() + 1) as f32 * (lane_width + gap) + 70.0;
 
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 340.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width.min(max_width), 340.0), Sense::click());
 
     // Accessibility: clickable gel for band selection
     response.widget_info(|| {

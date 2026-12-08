@@ -18,8 +18,9 @@ use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
 use crate::model::provenance::{PcrProvenance, fingerprint};
 use crate::model::{DocumentData, Provenance, SeqKind, Sequence, Topology};
-use crate::seqview::DocumentDerived;
-use crate::seqview::{DocTab, Document, SeqViewState};
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::seqview::DocumentDerived;
+use crate::ui::seqview::{Document, SeqViewState};
 
 /// Número máximo de parejas dibujadas en la tabla.
 const MAX_LISTED: usize = 200;

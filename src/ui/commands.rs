@@ -6,9 +6,9 @@
 
 use eframe::egui::{Context, ImageSource, KeyboardShortcut};
 
-use crate::home::HomeAction;
-use crate::icons;
-use crate::seqview::DocTab;
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::home::HomeAction;
+use crate::ui::icons;
 use crate::ui::shortcuts;
 use crate::ui::titlebar::MenuState;
 
@@ -260,7 +260,7 @@ impl Command {
             }
             OpenSelection => st.has_selection,
             SaveVersionedCopy => st.has_session_path,
-            ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.sequence_docs >= 1,
+            ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.has_doc,
             ToggleProjectPanel => true,
             OpenAssembly => st.sequence_docs >= 2,
             OpenAlignmentDialog => st.sequence_docs >= 1,
@@ -434,5 +434,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn common_feature_commands_need_an_active_document() {
+        let st = MenuState {
+            has_doc: false,
+            can_undo: false,
+            can_redo: false,
+            has_selection: false,
+            tab: None,
+            tabs: &[],
+            active: 0,
+            has_session_path: false,
+            sequence_docs: 1,
+            pcr_panel_open: false,
+            gel_panel_open: false,
+            common_features_open: false,
+            project_panel_open: false,
+        };
+
+        for command in [ToggleCommonFeatures, ScanCommonFeatures, OpenFeatureLibrary] {
+            assert!(!command.enabled(&st), "{command:?}");
+        }
+        assert!(OpenAlignmentDialog.enabled(&st));
     }
 }

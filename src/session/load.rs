@@ -2,8 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::seqview::Document;
-
 use super::{
     MANIFEST_ENTRY,
     container::{SessionContainer, SessionReadError, SessionReader},
@@ -13,7 +11,7 @@ use super::{
 
 /// Sesión válida, lista para incorporarse a la aplicación.
 pub struct LoadedSession {
-    pub documents: Vec<Document>,
+    pub documents: Vec<StoredDocument>,
 
     pub active_document: Option<usize>,
 }
@@ -131,16 +129,16 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
     let mut documents = Vec::with_capacity(manifest.documents.len());
 
     for document in &manifest.documents {
-        let stored = read_document(&mut reader, &path, &document.entry)?;
+        let mut stored = read_document(&mut reader, &path, &document.entry)?;
 
-        let document = stored
-            .to_document()
+        stored.data = stored
+            .validated_data()
             .map_err(|message| SessionLoadError::Invalid {
                 path: path.to_path_buf(),
                 message,
             })?;
 
-        documents.push(document);
+        documents.push(stored);
     }
 
     Ok(LoadedSession {
@@ -213,7 +211,7 @@ mod tests {
     use crate::model::SeqKind;
     use crate::session::MANIFEST_ENTRY;
     use crate::session::container::SessionWriter;
-    use crate::session::save::save_session;
+    use crate::ui::seqview::{Document, save_documents};
     fn document(name: &str) -> Document {
         let mut sequence = crate::model::Sequence::new_empty(SeqKind::Dna);
 
@@ -243,7 +241,7 @@ mod tests {
 
         let second = document("Second");
 
-        save_session(&path, &[&first, &second], Some(1)).unwrap();
+        save_documents(&path, &[&first, &second], Some(1)).unwrap();
 
         let loaded = load_session(&path).unwrap();
 
@@ -256,7 +254,7 @@ mod tests {
         assert_eq!(loaded.documents[1].data.sequence.name, "Second",);
 
         for document in &loaded.documents {
-            assert!(!document.is_dirty(),);
+            assert!(!Document::from_stored(document.clone()).is_dirty(),);
         }
 
         let _ = std::fs::remove_file(&path);
@@ -272,7 +270,7 @@ mod tests {
 
         let first = document("First");
 
-        save_session(&path, &[&first], None).unwrap();
+        save_documents(&path, &[&first], None).unwrap();
 
         let mut writer = SessionWriter::new(std::fs::File::create(&path).unwrap()).unwrap();
 
@@ -304,7 +302,7 @@ mod tests {
 
         let first = document("First");
 
-        save_session(&path, &[&first], None).unwrap();
+        save_documents(&path, &[&first], None).unwrap();
 
         let manifest_json = r#"{
             "format":"genotools-session",

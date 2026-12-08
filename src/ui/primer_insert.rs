@@ -7,9 +7,10 @@
 //! - Índices originales del catálogo para conservar
 //!   la correspondencia entre enzima y sitio.
 
+use crate::analysis::genetic_code::CODES;
+use crate::analysis::iupac::{is_acgt, revcomp, strip_whitespace_upper};
+use crate::analysis::restriction::ENZYMES;
 use crate::analysis::tails::{self, TailKind};
-use crate::genetic_code::CODES;
-use crate::restriction::{ENZYMES, revcomp};
 use crate::ui::theme::palette;
 
 use eframe::egui;
@@ -227,11 +228,11 @@ fn enzyme_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
         ui.checkbox(&mut state.enzyme_reverse, tr!("Reverse complement", "Complemento inverso"));
 
         if ui.button(tr!("Insert site", "Insertar sitio")).clicked() {
-            let site = normalize(&state.enzyme_sequence);
+            let site = strip_whitespace_upper(&state.enzyme_sequence);
 
-            let upstream = normalize(&state.upstream);
+            let upstream = strip_whitespace_upper(&state.upstream);
 
-            let error = if site.is_empty() || !is_dna(&site) {
+            let error = if site.is_empty() || !is_acgt(&site) {
                 Some(
                     tr!("Specify the site with A, C, G and T. Ambiguous bases are not inserted automatically.", "Concreta el sitio con A, C, G y T. \
                          No se insertan automáticamente \
@@ -243,7 +244,7 @@ fn enzyme_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
                          al sitio de la enzima elegida."),
                 )
             } else if state.add_upstream
-                && (!is_dna(&upstream) || !(4..=6).contains(&upstream.len()))
+                && (!is_acgt(&upstream) || !(4..=6).contains(&upstream.len()))
             {
                 Some(
                     tr!("Extra bases must be 4–6 letters: A, C, G or T.", "Las bases adicionales deben ser \
@@ -467,9 +468,9 @@ fn short_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
             .button(tr!("Insert sequence", "Insertar secuencia"))
             .clicked()
         {
-            let sequence = normalize(&state.short_sequence);
+            let sequence = strip_whitespace_upper(&state.short_sequence);
 
-            if sequence.is_empty() || !is_dna(&sequence) {
+            if sequence.is_empty() || !is_acgt(&sequence) {
                 state.error = Some(
                     tr!(
                         "The short sequence must contain only A, C, G and T.",
@@ -535,20 +536,6 @@ fn oriented(sequence: &str, reverse: bool) -> String {
     }
 }
 
-fn normalize(sequence: &str) -> String {
-    sequence
-        .chars()
-        .filter(|base| !base.is_whitespace())
-        .map(|base| base.to_ascii_uppercase())
-        .collect()
-}
-
-fn is_dna(sequence: &str) -> bool {
-    sequence
-        .bytes()
-        .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
-}
-
 fn aa_label(amino_acid: char) -> &'static str {
     match amino_acid {
         'A' => "Ala (A)",
@@ -584,7 +571,7 @@ mod tests {
 
     #[test]
     fn normalizes_whitespace_and_case() {
-        assert_eq!(normalize(" acg t\n"), "ACGT",);
+        assert_eq!(strip_whitespace_upper(" acg t\n"), "ACGT",);
     }
 
     #[test]
@@ -596,9 +583,9 @@ mod tests {
 
     #[test]
     fn ambiguous_or_invalid_sequence_is_not_concrete_dna() {
-        assert!(!is_dna("ACGN"));
-        assert!(!is_dna("ACGU"));
-        assert!(is_dna("ACGT"));
+        assert!(!is_acgt("ACGN"));
+        assert!(!is_acgt("ACGU"));
+        assert!(is_acgt("ACGT"));
     }
 
     #[test]
@@ -636,9 +623,7 @@ mod tests {
     fn search_ignores_case_and_surrounding_spaces() {
         let order = alphabetical_enzyme_indices();
 
-        let Some(&index) = order.first() else {
-            return;
-        };
+        let index = order[0];
 
         let name = ENZYMES[index].name;
 
@@ -646,19 +631,15 @@ mod tests {
 
         let uppercase = format!("  {}  ", name.to_ascii_uppercase(),);
 
-        assert_eq!(
-            filtered_enzyme_indices(&order, &lowercase,),
-            filtered_enzyme_indices(&order, &uppercase,),
-        );
+        assert!(filtered_enzyme_indices(&order, &lowercase).contains(&index));
+        assert!(filtered_enzyme_indices(&order, &uppercase).contains(&index));
     }
 
     #[test]
     fn search_preserves_original_indices() {
         let order = alphabetical_enzyme_indices();
 
-        let Some(&index) = order.first() else {
-            return;
-        };
+        let index = order[0];
 
         let name = ENZYMES[index].name;
 

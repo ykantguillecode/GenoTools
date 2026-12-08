@@ -1,8 +1,8 @@
 use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, StrokeKind};
 
-use crate::home::HomeAction;
-use crate::icons;
 use crate::model::SeqKind;
+use crate::ui::home::HomeAction;
+use crate::ui::icons;
 use crate::ui::layout::activated;
 
 const CARD: f32 = 150.0;

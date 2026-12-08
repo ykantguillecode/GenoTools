@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::ui::layout::{self, action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
+use crate::ui::seqview::DocId;
 use crate::ui::theme::{self, palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, RichText};
@@ -56,7 +57,7 @@ fn modal_id() -> egui::Id {
 
 /// Documento de secuencia disponible para el ensamblaje.
 pub(crate) struct Candidate<'a> {
-    pub tab: usize,
+    pub doc: DocId,
 
     pub sequence: &'a Sequence,
 
@@ -65,6 +66,8 @@ pub(crate) struct Candidate<'a> {
     pub primers: &'a [Primer],
 
     pub reaction: TmParams,
+
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,14 +79,14 @@ enum AssemblyMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PrimerChoice {
-    tab: usize,
+    doc: DocId,
 
     index: usize,
 }
 
 #[derive(Clone, Copy)]
 struct Part {
-    tab: usize,
+    doc: DocId,
 
     orientation: Orientation,
 }
@@ -106,6 +109,8 @@ pub(crate) struct AssemblyState {
     reverse_external: Option<PrimerChoice>,
 
     internal_primers: Vec<InternalPrimer>,
+
+    internal_for: Vec<(DocId, u64)>,
 
     internal_error: Option<String>,
 
@@ -133,6 +138,8 @@ impl Default for AssemblyState {
 
             internal_primers: Vec::new(),
 
+            internal_for: Vec::new(),
+
             internal_error: None,
 
             create_error: None,
@@ -141,6 +148,17 @@ impl Default for AssemblyState {
 }
 
 impl AssemblyState {
+    #[cfg(test)]
+    pub(crate) fn add_part(&mut self, doc: DocId) {
+        self.add(doc);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retain_parts(&mut self, candidates: &[Candidate<'_>]) -> Vec<DocId> {
+        self.retain_candidates(candidates);
+        self.parts.iter().map(|part| part.doc).collect()
+    }
+
     pub(crate) fn open(&mut self) {
         self.open = true;
         self.create_error = None;
@@ -150,22 +168,22 @@ impl AssemblyState {
         }
     }
 
-    fn is_selected(&self, tab: usize) -> bool {
-        self.parts.iter().any(|part| part.tab == tab)
+    fn is_selected(&self, doc: DocId) -> bool {
+        self.parts.iter().any(|part| part.doc == doc)
     }
 
-    fn add(&mut self, tab: usize) {
-        if !self.is_selected(tab) {
+    fn add(&mut self, doc: DocId) {
+        if !self.is_selected(doc) {
             self.parts.push(Part {
-                tab,
+                doc,
                 orientation: Orientation::Forward,
             });
             self.invalidate_internal_primers();
         }
     }
 
-    fn remove(&mut self, tab: usize) {
-        self.parts.retain(|part| part.tab != tab);
+    fn remove(&mut self, doc: DocId) {
+        self.parts.retain(|part| part.doc != doc);
         self.invalidate_internal_primers();
     }
 
@@ -226,7 +244,7 @@ impl AssemblyState {
         let parts_before = self.parts.len();
 
         self.parts
-            .retain(|part| candidates.iter().any(|candidate| candidate.tab == part.tab));
+            .retain(|part| candidates.iter().any(|candidate| candidate.doc == part.doc));
 
         self.forward_external = self
             .forward_external
@@ -239,6 +257,23 @@ impl AssemblyState {
         if self.parts.len() != parts_before {
             self.invalidate_internal_primers();
         }
+
+        if !self.internal_primers.is_empty() && self.internal_for != self.part_revisions(candidates)
+        {
+            self.invalidate_internal_primers();
+        }
+    }
+
+    fn part_revisions(&self, candidates: &[Candidate<'_>]) -> Vec<(DocId, u64)> {
+        self.parts
+            .iter()
+            .filter_map(|part| {
+                candidates
+                    .iter()
+                    .find(|candidate| candidate.doc == part.doc)
+                    .map(|candidate| (candidate.doc, candidate.revision))
+            })
+            .collect()
     }
 
     fn fragments<'a>(&self, candidates: &'a [Candidate<'a>]) -> Vec<AssemblyFragment<'a>> {
@@ -247,7 +282,7 @@ impl AssemblyState {
             .filter_map(|part| {
                 let candidate = candidates
                     .iter()
-                    .find(|candidate| candidate.tab == part.tab)?;
+                    .find(|candidate| candidate.doc == part.doc)?;
 
                 Some(AssemblyFragment {
                     sequence: candidate.sequence,
@@ -263,7 +298,7 @@ impl AssemblyState {
             .map(|part| {
                 candidates
                     .iter()
-                    .find(|candidate| candidate.tab == part.tab)
+                    .find(|candidate| candidate.doc == part.doc)
                     .and_then(|candidate| candidate.source.clone())
             })
             .collect()
@@ -289,7 +324,7 @@ impl AssemblyState {
             .find_map(|part| {
                 candidates
                     .iter()
-                    .find(|candidate| candidate.tab == part.tab)
+                    .find(|candidate| candidate.doc == part.doc)
                     .map(|candidate| candidate.reaction)
             })
             .unwrap_or_default()
@@ -318,13 +353,13 @@ pub(crate) fn unique_primer_name(existing: &[Primer], base: &str) -> String {
 fn primer_choice_exists(candidates: &[Candidate<'_>], choice: PrimerChoice) -> bool {
     candidates
         .iter()
-        .any(|candidate| candidate.tab == choice.tab && choice.index < candidate.primers.len())
+        .any(|candidate| candidate.doc == choice.doc && choice.index < candidate.primers.len())
 }
 
 fn primer_choice_label(candidates: &[Candidate<'_>], choice: PrimerChoice) -> Option<String> {
     let candidate = candidates
         .iter()
-        .find(|candidate| candidate.tab == choice.tab)?;
+        .find(|candidate| candidate.doc == choice.doc)?;
     let primer = candidate.primers.get(choice.index)?;
 
     Some(format!(
@@ -404,7 +439,7 @@ fn resolve_primer<'a>(
 ) -> Option<ResolvedExternal<'a>> {
     let candidate = candidates
         .iter()
-        .find(|candidate| candidate.tab == choice.tab)?;
+        .find(|candidate| candidate.doc == choice.doc)?;
     let primer = candidate.primers.get(choice.index)?;
 
     Some(ResolvedExternal {
@@ -446,7 +481,7 @@ fn external_primer_selector(
                     for (index, primer) in candidate.primers.iter().enumerate() {
                         let current = *choice
                             == Some(PrimerChoice {
-                                tab: candidate.tab,
+                                doc: candidate.doc,
                                 index,
                             });
 
@@ -459,7 +494,7 @@ fn external_primer_selector(
 
                         if ui.selectable_label(current, label).clicked() {
                             *choice = Some(PrimerChoice {
-                                tab: candidate.tab,
+                                doc: candidate.doc,
                                 index,
                             });
                         }
@@ -478,7 +513,7 @@ pub(crate) struct AssemblyOutput {
 
 /// Primer interno que el usuario ha decidido añadir a un documento de entrada.
 pub(crate) struct AssemblyPrimerAddition {
-    pub tab: usize,
+    pub doc: DocId,
 
     pub primer: Primer,
 }
@@ -552,7 +587,7 @@ pub(crate) fn show(
                             .size(13.0).color(palette(ui).fg_muted));
                     } else {
                         for candidate in candidates {
-                            let mut selected = state.is_selected(candidate.tab);
+                            let mut selected = state.is_selected(candidate.doc);
 
                             if ui
                                 .checkbox(
@@ -566,9 +601,9 @@ pub(crate) fn show(
                                 .changed()
                             {
                                 if selected {
-                                    state.add(candidate.tab);
+                                    state.add(candidate.doc);
                                 } else {
-                                    state.remove(candidate.tab);
+                                    state.remove(candidate.doc);
                                 }
                             }
                         }
@@ -603,11 +638,11 @@ pub(crate) fn show(
                     } else {
                         let count = state.parts.len();
                         let drag = egui_dnd::dnd(ui, modal_id().with("parts")).show(
-                            state.parts.iter().map(|part| part.tab),
+                            state.parts.iter().map(|part| part.doc),
                             |ui, _, handle, item| {
                                 let index = item.index;
                                 let Some((part, candidate)) = state.parts.get(index).and_then(|part| {
-                                    let candidate = candidates.iter().find(|candidate| candidate.tab == part.tab)?;
+                                    let candidate = candidates.iter().find(|candidate| candidate.doc == part.doc)?;
                                     Some((part, candidate))
                                 }) else {
                                     return;
@@ -796,7 +831,7 @@ pub(crate) fn show(
                                             .and_then(|part| {
                                                 candidates
                                                     .iter()
-                                                    .find(|candidate| candidate.tab == part.tab)
+                                                    .find(|candidate| candidate.doc == part.doc)
                                             })
                                             .map(|candidate| candidate.sequence.name.as_str())
                                             .unwrap_or("?");
@@ -807,7 +842,7 @@ pub(crate) fn show(
                                             .and_then(|part| {
                                                 candidates
                                                     .iter()
-                                                    .find(|candidate| candidate.tab == part.tab)
+                                                    .find(|candidate| candidate.doc == part.doc)
                                             })
                                             .map(|candidate| candidate.sequence.name.as_str())
                                             .unwrap_or("?");
@@ -951,6 +986,7 @@ pub(crate) fn show(
                             ) {
                                 Ok(primers) => {
                                     state.internal_primers = primers;
+                                    state.internal_for = state.part_revisions(candidates);
                                     state.internal_error = None;
                                 }
 
@@ -984,7 +1020,7 @@ pub(crate) fn show(
                                     .and_then(|part| {
                                         candidates
                                             .iter()
-                                            .find(|candidate| candidate.tab == part.tab)
+                                            .find(|candidate| candidate.doc == part.doc)
                                     })
                                     .map(|candidate| candidate.sequence.name.as_str())
                                     .unwrap_or("?");
@@ -1018,7 +1054,7 @@ pub(crate) fn show(
                                     && let Some(part) = state.parts.get(internal.fragment_index) {
                                         assembly_action = Some(AssemblyAction::AddPrimer(
                                             AssemblyPrimerAddition {
-                                                tab: part.tab,
+                                                doc: part.doc,
                                                 primer: internal.primer.clone(),
                                             },
                                         ));
@@ -1197,18 +1233,20 @@ mod tests {
     fn candidates<'a>(left: &'a Sequence, right: &'a Sequence) -> Vec<Candidate<'a>> {
         vec![
             Candidate {
-                tab: 0,
+                doc: DocId(0),
                 sequence: left,
                 source: Some(PathBuf::from("/tmp/left.gb")),
                 primers: &[],
                 reaction: TmParams::default(),
+                revision: 0,
             },
             Candidate {
-                tab: 1,
+                doc: DocId(1),
                 sequence: right,
                 source: None,
                 primers: &[],
                 reaction: TmParams::default(),
+                revision: 0,
             },
         ]
     }
@@ -1226,8 +1264,8 @@ mod tests {
         };
 
         state.open();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
 
         let assembly = state.assemble(&candidates).expect("designed assembly");
 
@@ -1266,6 +1304,7 @@ mod tests {
         assert_eq!(primers[0].primer.sequence, "GGGGTTTT");
 
         state.internal_primers = primers;
+        state.internal_for = state.part_revisions(&candidates);
         state.internal_error = Some("stale".to_owned());
         state.invalidate_internal_primers();
 
@@ -1286,16 +1325,16 @@ mod tests {
         let mut state = AssemblyState::default();
 
         state.open();
-        state.add(0);
-        state.add(1);
-        state.add(0);
+        state.add(DocId(0));
+        state.add(DocId(1));
+        state.add(DocId(0));
 
         assert_eq!(state.parts.len(), 2);
-        assert_eq!(state.parts[0].tab, 0);
+        assert_eq!(state.parts[0].doc, DocId(0));
 
         state.move_down(0);
-        assert_eq!(state.parts[0].tab, 1);
-        assert_eq!(state.parts[1].tab, 0);
+        assert_eq!(state.parts[0].doc, DocId(1));
+        assert_eq!(state.parts[1].doc, DocId(0));
 
         state.toggle_orientation(0);
         assert_eq!(state.parts[0].orientation, Orientation::Reverse);
@@ -1304,12 +1343,12 @@ mod tests {
         assert_eq!(state.parts.len(), 1);
 
         state.clear();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
         state.retain_candidates(&candidates[..1]);
 
         assert_eq!(state.parts.len(), 1);
-        assert_eq!(state.parts[0].tab, 0);
+        assert_eq!(state.parts[0].doc, DocId(0));
     }
 
     #[test]
@@ -1324,8 +1363,8 @@ mod tests {
         state.options.max_overlap = 12;
 
         state.open();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
 
         let context = egui::Context::default();
 
@@ -1363,12 +1402,13 @@ mod tests {
         let candidates: Vec<Candidate<'_>> = sequences
             .iter()
             .enumerate()
-            .map(|(tab, sequence)| Candidate {
-                tab,
+            .map(|(index, sequence)| Candidate {
+                doc: DocId(index as u64),
                 sequence,
                 source: None,
                 primers: &[],
                 reaction: TmParams::default(),
+                revision: 0,
             })
             .collect();
 
@@ -1376,8 +1416,8 @@ mod tests {
 
         state.open();
 
-        for tab in 0..candidates.len() {
-            state.add(tab);
+        for candidate in &candidates {
+            state.add(candidate.doc);
         }
 
         let context = egui::Context::default();
@@ -1443,18 +1483,20 @@ mod tests {
 
         let candidates = vec![
             Candidate {
-                tab: 0,
+                doc: DocId(0),
                 sequence: &left,
                 source: None,
                 primers: &left_primers,
                 reaction: TmParams::default(),
+                revision: 0,
             },
             Candidate {
-                tab: 1,
+                doc: DocId(1),
                 sequence: &right,
                 source: None,
                 primers: &right_primers,
                 reaction: TmParams::default(),
+                revision: 0,
             },
         ];
 
@@ -1463,11 +1505,17 @@ mod tests {
         state.options.min_overlap = 4;
         state.options.max_overlap = 4;
         state.open();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
 
-        state.forward_external = Some(PrimerChoice { tab: 0, index: 0 });
-        state.reverse_external = Some(PrimerChoice { tab: 1, index: 0 });
+        state.forward_external = Some(PrimerChoice {
+            doc: DocId(0),
+            index: 0,
+        });
+        state.reverse_external = Some(PrimerChoice {
+            doc: DocId(1),
+            index: 0,
+        });
 
         let assembly = state.assemble(&candidates).expect("assembly");
         let pair = resolve_external_pair(&state, &candidates, &assembly.residues)
@@ -1483,7 +1531,10 @@ mod tests {
 
         assert!(resolve_external_pair(&state, &candidates, &assembly.residues).is_err());
 
-        state.reverse_external = Some(PrimerChoice { tab: 1, index: 0 });
+        state.reverse_external = Some(PrimerChoice {
+            doc: DocId(1),
+            index: 0,
+        });
         state.retain_candidates(&candidates[..1]);
 
         assert!(state.reverse_external.is_none());
@@ -1527,18 +1578,20 @@ mod tests {
 
         let candidates = vec![
             Candidate {
-                tab: 0,
+                doc: DocId(0),
                 sequence: &left,
                 source: None,
                 primers: &left_primers,
                 reaction: TmParams::default(),
+                revision: 0,
             },
             Candidate {
-                tab: 1,
+                doc: DocId(1),
                 sequence: &right,
                 source: None,
                 primers: &right_primers,
                 reaction: TmParams::default(),
+                revision: 0,
             },
         ];
 
@@ -1547,11 +1600,17 @@ mod tests {
         state.options.min_overlap = 4;
         state.options.max_overlap = 4;
         state.open();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
 
-        state.forward_external = Some(PrimerChoice { tab: 0, index: 0 });
-        state.reverse_external = Some(PrimerChoice { tab: 1, index: 0 });
+        state.forward_external = Some(PrimerChoice {
+            doc: DocId(0),
+            index: 0,
+        });
+        state.reverse_external = Some(PrimerChoice {
+            doc: DocId(1),
+            index: 0,
+        });
 
         let assembly = state.assemble(&candidates).expect("assembly");
         let fragments = state.fragments(&candidates);
@@ -1578,6 +1637,7 @@ mod tests {
             &design_options,
         )
         .expect("internal primers");
+        state.internal_for = state.part_revisions(&candidates);
 
         let context = egui::Context::default();
         let mut output = None;
@@ -1606,8 +1666,8 @@ mod tests {
         };
 
         state.open();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
 
         let assembly = state.assemble(&candidates).expect("designed assembly");
         let fragments = state.fragments(&candidates);
@@ -1633,6 +1693,7 @@ mod tests {
             },
         )
         .expect("designed internal primers");
+        state.internal_for = state.part_revisions(&candidates);
 
         let context = egui::Context::default();
         let mut output = None;
@@ -1648,10 +1709,67 @@ mod tests {
         assert_eq!(state.internal_primers.len(), 1);
     }
 
+    fn designed_internal_primers(candidates: &[Candidate<'_>]) -> AssemblyState {
+        let mut state = AssemblyState {
+            mode: AssemblyMode::Designed,
+            designed_overlap: 4,
+            ..AssemblyState::default()
+        };
+        state.add(DocId(0));
+        state.add(DocId(1));
+
+        let assembly = state.assemble(candidates).expect("designed assembly");
+        state.internal_primers = assembly_primers::design_internal_primers(
+            &state.fragments(candidates),
+            &assembly,
+            &TmParams::default(),
+            &DesignOptions {
+                min_len: 4,
+                max_len: 4,
+                preferred_len: 4,
+                min_tm: -200.0,
+                max_tm: 200.0,
+                max_tm_difference: 200.0,
+                min_gc: 0.0,
+                max_gc: 100.0,
+                ..DesignOptions::default()
+            },
+        )
+        .expect("designed internal primers");
+        state.internal_for = state.part_revisions(candidates);
+        state
+    }
+
+    #[test]
+    fn editing_a_source_discards_the_internal_primers() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "TTTTAAAA");
+        let mut candidates = candidates(&left, &right);
+        let mut state = designed_internal_primers(&candidates);
+
+        candidates[0].revision = 1;
+        candidates[1].revision = 1;
+        state.retain_candidates(&candidates);
+
+        assert!(state.internal_primers.is_empty());
+    }
+
+    #[test]
+    fn unchanged_sources_keep_the_internal_primers() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "TTTTAAAA");
+        let candidates = candidates(&left, &right);
+        let mut state = designed_internal_primers(&candidates);
+
+        state.retain_candidates(&candidates);
+
+        assert!(!state.internal_primers.is_empty());
+    }
+
     #[test]
     fn create_blocker_reports_the_first_reason() {
         let part = Part {
-            tab: 0,
+            doc: DocId(0),
             orientation: Orientation::Forward,
         };
         let two = [part, part];
@@ -1702,7 +1820,7 @@ mod tests {
 
         let mut state = AssemblyState::default();
         state.open();
-        state.add(0);
+        state.add(DocId(0));
 
         let mut harness = harness(&candidates, state);
         harness.run();
@@ -1782,8 +1900,8 @@ mod tests {
 
         let mut state = AssemblyState::default();
         state.open();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
         state.toggle_orientation(0);
 
         let mut harness = harness(&candidates, state);
@@ -1816,11 +1934,14 @@ mod tests {
             .state()
             .parts
             .iter()
-            .map(|part| (part.tab, part.orientation))
+            .map(|part| (part.doc, part.orientation))
             .collect();
         assert_eq!(
             order,
-            [(1, Orientation::Forward), (0, Orientation::Reverse)]
+            [
+                (DocId(1), Orientation::Forward),
+                (DocId(0), Orientation::Reverse)
+            ]
         );
         assert_eq!(harness.state().create_error, None);
     }
@@ -1834,8 +1955,8 @@ mod tests {
         for size in [egui::vec2(900.0, 600.0), egui::vec2(600.0, 400.0)] {
             let mut state = AssemblyState::default();
             state.open();
-            state.add(0);
-            state.add(1);
+            state.add(DocId(0));
+            state.add(DocId(1));
 
             let mut harness = harness(&candidates, state);
             harness.set_size(size);
@@ -1861,8 +1982,8 @@ mod tests {
         state.options.max_overlap = 12;
 
         state.open();
-        state.add(0);
-        state.add(1);
+        state.add(DocId(0));
+        state.add(DocId(1));
 
         let context = egui::Context::default();
         let mut output = None;

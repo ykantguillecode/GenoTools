@@ -5,7 +5,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::seqview::Document;
 use crate::time::utc_timestamp;
 
 use super::{
@@ -75,24 +74,11 @@ impl std::error::Error for SessionSaveError {
     }
 }
 
-pub fn save_session(
-    path: impl Into<PathBuf>,
-    documents: &[&Document],
-    active_document: Option<usize>,
-) -> Result<(), SessionSaveError> {
-    let snapshots: Vec<StoredDocument> = documents
-        .iter()
-        .map(|document| StoredDocument::from_document(document))
-        .collect();
-
-    save_session_snapshots(path, &snapshots, active_document)
-}
-
 /// Guarda una sesión a partir de snapshots ya preparados.
 ///
 /// El autoguardado construye los snapshots en el frame y deja aquí la
 /// serialización y la escritura, que son la parte lenta.
-pub fn save_session_snapshots(
+pub fn save_session(
     path: impl Into<PathBuf>,
     documents: &[StoredDocument],
     active_document: Option<usize>,
@@ -291,6 +277,7 @@ mod tests {
 
     use crate::model::SeqKind;
     use crate::session::grsx::StoredDocument;
+    use crate::ui::seqview::{Document, save_documents};
 
     fn document(name: &str) -> Document {
         let mut sequence = crate::model::Sequence::new_empty(SeqKind::Dna);
@@ -321,7 +308,7 @@ mod tests {
 
         let second = document("Second");
 
-        save_session(&path, &[&first, &second], Some(1)).unwrap();
+        save_documents(&path, &[&first, &second], Some(1)).unwrap();
 
         assert!(path.exists(),);
 
@@ -354,7 +341,7 @@ mod tests {
 
         let path = directory.join("empty.grsx");
 
-        let error = save_session(&path, &[], None).unwrap_err();
+        let error = save_documents(&path, &[], None).unwrap_err();
 
         assert!(matches!(error, SessionSaveError::InvalidSession { .. }),);
 
@@ -371,7 +358,7 @@ mod tests {
 
         let first = document("First");
 
-        let error = save_session(&path, &[&first], Some(1)).unwrap_err();
+        let error = save_documents(&path, &[&first], Some(1)).unwrap_err();
 
         assert!(matches!(error, SessionSaveError::InvalidSession { .. }),);
 
@@ -388,7 +375,7 @@ mod tests {
         let path = directory.join("existing.grsx");
         std::fs::create_dir(&path).unwrap();
 
-        let error = save_session(&path, &[&document("Invalid")], Some(0)).unwrap_err();
+        let error = save_documents(&path, &[&document("Invalid")], Some(0)).unwrap_err();
         let message = error.to_string();
 
         assert!(message.contains(&path.display().to_string()));

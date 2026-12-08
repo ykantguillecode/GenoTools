@@ -3,10 +3,10 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, PointerButton, Rect, Sense, ViewportCommand, vec2,
 };
 
-use crate::home::HomeAction;
-use crate::icons;
-use crate::seqview::DocTab;
 use crate::ui::commands::{self, Command, MenuEntry};
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::home::HomeAction;
+use crate::ui::icons;
 use crate::ui::layout::{SMALL_BUTTON, TITLEBAR_H, ellipsis_galley, svg_button};
 use crate::ui::theme::spacing;
 
@@ -102,10 +102,9 @@ pub struct MenuState<'a> {
     pub project_panel_open: bool,
 }
 
-/// Devuelve true si se ha pedido cerrar la aplicación (botón rojo o File → Quit).
-pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut HomeAction) -> bool {
+/// El botón rojo y File → Quit piden cerrar con `HomeAction::Quit`.
+pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut HomeAction) {
     let p = palette(ui);
-    let mut close = false;
     egui::Panel::top("title_bar")
         .frame(egui::Frame::side_top_panel(ui.style()).fill(p.bg))
         .show(ui, |ui| {
@@ -154,7 +153,9 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
-            close = traffic_lights(ui, rect, maximized);
+            if traffic_lights(ui, rect, maximized) {
+                *action = HomeAction::Quit;
+            }
 
             let menu_rect = Rect::from_min_max(
                 rect.left_top() + vec2(MENU_LEFT, 0.0),
@@ -169,21 +170,16 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                         // En ventanas estrechas los ocho menús no caben:
                         // un único botón los agrupa como submenús.
                         ui.menu_button(compact_menu_label(), |ui| {
-                            if menus(ui, st, action) {
-                                close = true;
-                            }
+                            menus(ui, st, action);
                         });
                     } else {
                         egui::MenuBar::new().ui(ui, |ui| {
-                            if menus(ui, st, action) {
-                                close = true;
-                            }
+                            menus(ui, st, action);
                         });
                     }
                 },
             );
         });
-    close
 }
 
 fn shortcut_label(ctx: &egui::Context, command: Command) -> String {
@@ -208,32 +204,30 @@ fn check_item(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> 
         .clicked()
 }
 
-/// Dibuja los menús; devuelve true si se ha elegido Quit.
-fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) -> bool {
-    let mut quit = false;
-
+/// Dibuja los menús.
+fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) {
     ui.menu_button(menu_title(Menu::File), |ui| {
-        quit |= menu_entries(ui, commands::FILE_MENU, st, action);
+        menu_entries(ui, commands::FILE_MENU, st, action);
     });
 
     ui.menu_button(menu_title(Menu::Edit), |ui| {
-        quit |= menu_entries(ui, commands::EDIT_MENU, st, action);
+        menu_entries(ui, commands::EDIT_MENU, st, action);
     });
 
     ui.menu_button(menu_title(Menu::View), |ui| {
-        quit |= menu_entries(ui, commands::VIEW_MENU, st, action);
+        menu_entries(ui, commands::VIEW_MENU, st, action);
     });
 
     ui.menu_button(menu_title(Menu::Features), |ui| {
-        quit |= menu_entries(ui, commands::FEATURES_MENU, st, action);
+        menu_entries(ui, commands::FEATURES_MENU, st, action);
     });
 
     ui.menu_button(menu_title(Menu::Actions), |ui| {
-        quit |= menu_entries(ui, commands::ACTIONS_MENU, st, action);
+        menu_entries(ui, commands::ACTIONS_MENU, st, action);
     });
 
     ui.menu_button(menu_title(Menu::Tools), |ui| {
-        quit |= menu_entries(ui, commands::TOOLS_MENU, st, action);
+        menu_entries(ui, commands::TOOLS_MENU, st, action);
     });
 
     ui.menu_button(menu_title(Menu::Window), |ui| {
@@ -248,8 +242,6 @@ fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) -> bool
         let version = env!("CARGO_PKG_VERSION");
         ui.label(trf!("GenoTools {version}", "GenoTools {version}"));
     });
-
-    quit
 }
 
 fn menu_entries(
@@ -257,9 +249,7 @@ fn menu_entries(
     entries: &[MenuEntry],
     st: &MenuState<'_>,
     action: &mut HomeAction,
-) -> bool {
-    let mut quit = false;
-
+) {
     for entry in entries {
         match entry {
             MenuEntry::Separator => {
@@ -275,17 +265,11 @@ fn menu_entries(
                 };
 
                 if clicked {
-                    if command == Command::Quit {
-                        quit = true;
-                    } else {
-                        *action = command.action(st);
-                    }
+                    *action = command.action(st);
                 }
             }
         }
     }
-
-    quit
 }
 
 fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {

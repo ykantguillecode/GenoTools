@@ -7,19 +7,19 @@ use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame;
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
-use crate::feature_menu;
+use crate::analysis::restriction::ENZYMES;
+use crate::analysis::search::Marks;
 use crate::model::{DocumentData, Feature, SeqKind, Sequence};
-use crate::restriction::ENZYMES;
-use crate::search::Marks;
 use crate::ui::chromatogram_viewer::ChromatogramViewer;
 use crate::ui::colors::display_color;
 use crate::ui::edit_input::{self, EditCmd};
 use crate::ui::feature_draw::{INSERTION_REACH, feature_hit, feature_tip};
+use crate::ui::feature_menu;
 use crate::ui::layout::MINIMAP_H;
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
-    Metrics, PrimerLayout, SequenceBlock, draw_features, draw_primers_with_mismatches, draw_ruler,
-    draw_strands, primer_lane_counts,
+    GROUP_SIZE, Metrics, PrimerLayout, SequenceBlock, draw_features, draw_primers_with_mismatches,
+    draw_ruler, draw_strands, primer_lane_counts,
 };
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
 use crate::ui::shortcuts;
@@ -145,10 +145,7 @@ pub(crate) fn show(
     derived: &mut DocumentDerived,
     marks: &Marks,
     mut chromatogram: Option<&mut ChromatogramViewer>,
-    top_pad: f32,
 ) -> Option<EditCmd> {
-    ui.add_space(top_pad);
-
     let command = edit_input::read(ui, &data.sequence, view);
 
     if data.sequence.is_empty() {
@@ -280,7 +277,7 @@ pub(crate) fn show(
 
     let width = ui.available_width();
 
-    let groups = (((width - gutter - tail_margin - cw) / cw + 1.0) / 11.0)
+    let groups = (((width - gutter - tail_margin - cw) / cw + 1.0) / (GROUP_SIZE + 1) as f32)
         .floor()
         .max(1.0) as usize;
 

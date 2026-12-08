@@ -1,19 +1,6 @@
 //! Export functions for sequencing reports.
 
-use std::path::Path;
-
 use crate::analysis::sequencing::{SequencingReport, SequencingWarning};
-
-/// Write a file atomically (write to temp, then rename).
-pub fn write_atomically(path: &Path, contents: &str) -> Result<(), String> {
-    crate::export::write_atomically(path, contents.as_bytes()).map_err(|error| {
-        trf!(
-            "Could not write {}: {error}",
-            "No se pudo escribir {}: {error}",
-            path.display()
-        )
-    })
-}
 
 /// Export report to Markdown.
 pub fn to_markdown(report: &SequencingReport) -> String {

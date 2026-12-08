@@ -12,7 +12,8 @@ use crate::model::{SeqKind, Sequence, Strand};
 use crate::ui::layout::collapsing_header;
 use crate::ui::primer_preview::PrimerPreview;
 use crate::ui::sequence_viewer::{
-    PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_primers, draw_ruler, draw_strands,
+    PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_primers_with_mismatches, draw_ruler,
+    draw_strands,
 };
 use crate::ui::theme::spacing;
 use crate::ui::window_frame::{self, WindowFrame};
@@ -90,10 +91,6 @@ impl PrimerDesigner {
         reaction: &TmParams,
         items: &[Primer],
     ) -> Option<DesignerResult> {
-        if !self.is_open() {
-            return None;
-        }
-
         let mut result = None;
 
         let available = ctx.content_rect().size();
@@ -128,7 +125,6 @@ impl PrimerDesigner {
         );
 
         if response.close_requested || cancel {
-            self.close();
             return Some(DesignerResult::Cancel);
         }
 
@@ -144,15 +140,6 @@ impl PrimerDesigner {
         }
 
         result
-    }
-
-    fn is_open(&self) -> bool {
-        true // Always open when shown; close() sets a flag
-    }
-
-    fn close(&mut self) {
-        // We use a simple approach: the modal itself handles closing via should_close()
-        // The caller should clear the designer state when None is returned
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, seq: &Sequence, reaction: &TmParams) {
@@ -887,9 +874,10 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
                 ui.visuals().weak_text_color(),
             );
 
-            let _ = draw_primers(
+            draw_primers_with_mismatches(
                 painter,
                 &marks,
+                &[],
                 PrimerLayout {
                     block: &block,
                     template_len: seq.len(),

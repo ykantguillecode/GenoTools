@@ -146,7 +146,7 @@ mod tests {
     fn insertion_wins_over_its_neighbor_only_within_reach() {
         let feature = |range| Feature {
             ranges: crate::model::single_range(range),
-            ..crate::feature_menu::selection_feature(0, 0)
+            ..crate::ui::feature_menu::selection_feature(0, 0)
         };
         let features = [feature(5..10), feature(5..5)];
         let hit = |lane: bool, near: bool| {

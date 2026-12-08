@@ -1,4 +1,4 @@
-use crate::genetic_code::GeneticCode;
+use crate::analysis::genetic_code::GeneticCode;
 use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
 use std::ops::Range;
 
@@ -352,7 +352,7 @@ fn keep_longest(orfs: Vec<Orf>, n: usize) -> Vec<Orf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::genetic_code::CODES;
+    use crate::analysis::genetic_code::CODES;
 
     fn seq(residues: &str, circular: bool) -> Sequence {
         let mut s = Sequence::new_empty(SeqKind::Dna);

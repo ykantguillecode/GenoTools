@@ -41,8 +41,6 @@ pub mod spacing {
     pub const SP_MD: f32 = 12.0; // Between groups in a section
     pub const SP_LG: f32 = 16.0; // Between sections
     pub const SP_XL: f32 = 24.0; // Major sections, panel padding
-    #[allow(dead_code)]
-    pub const SP_2XL: f32 = 32.0; // Page-level spacing, modals
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

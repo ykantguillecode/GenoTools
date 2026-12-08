@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) const RECENT_FILES: &str = "recent_files.txt";
+pub(super) const RECENT_PROJECTS: &str = "recent_projects.txt";
+pub(super) const RECENT_SESSIONS: &str = "recent_sessions.txt";
+
 pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = std::fs::read_dir(folder).map_err(|error| {
         trf!(
@@ -56,7 +60,7 @@ pub(super) fn load_list(name: &str) -> Vec<PathBuf> {
 }
 
 pub(super) fn load_recent_sessions() -> Vec<PathBuf> {
-    let mut sessions = load_list("recent_sessions.txt");
+    let mut sessions = load_list(RECENT_SESSIONS);
     sessions.retain(|path| path.exists());
     sessions.truncate(settings::current().recent_limit);
     sessions
@@ -92,12 +96,25 @@ pub(super) fn save_list(name: &str, list: &[PathBuf]) {
     }
 }
 
+/// Pone `path` al principio de una lista de recientes y la guarda en `file`.
+pub(super) fn remember(list: &mut Vec<PathBuf>, path: &Path, file: &str) {
+    list.retain(|candidate| candidate != path);
+    list.insert(0, path.to_owned());
+    list.truncate(settings::current().recent_limit);
+    save_list(file, list);
+}
+
 pub(super) fn recovery_path() -> Option<PathBuf> {
     config_path("recovery.grsx")
 }
 
-pub(super) fn discard_recovery() {
-    if let Some(path) = recovery_path() {
-        let _ = std::fs::remove_file(path);
+pub(super) fn with_session_extension(path: &mut PathBuf) {
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("grsx"))
+        != Some(true)
+    {
+        path.set_extension("grsx");
     }
 }

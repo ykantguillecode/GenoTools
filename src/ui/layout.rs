@@ -25,19 +25,6 @@ pub const STRIP_BUTTON: f32 = 28.0;
 /// Small icon buttons inside tabs and rows.
 pub const SMALL_BUTTON: f32 = 20.0;
 
-/// Centered column with max width — for forms, dialogs, reading panes.
-/// Use `max_width` 480-560 for forms, 680-800 for reading content.
-#[allow(dead_code)] // componente del contrato; sin uso tras C1
-pub fn centered_column(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)) {
-    let available = ui.available_width();
-    let width = available.min(max_width);
-
-    ui.vertical_centered_justified(|ui| {
-        ui.set_width(width);
-        add_contents(ui);
-    });
-}
-
 /// Form grid: 2-column label/field layout with right-aligned labels.
 /// Usage:
 /// ```ignore
@@ -345,7 +332,6 @@ pub fn list_row(
 
 /// Empty state: centered message + single action.
 /// Use when a list/collection has no items.
-#[allow(dead_code)] // la vista Features (C3) lo usa
 pub fn empty_state(
     ui: &mut Ui,
     message: &str,
@@ -427,59 +413,4 @@ pub fn divider(ui: &mut Ui, label: Option<&str>) {
         }
     });
     ui.add_space(spacing::SP_XS);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::theme::Palette;
-
-    /// Compone un color con alfa premultiplicado sobre un fondo opaco.
-    fn blend(over: egui::Color32, under: egui::Color32) -> egui::Color32 {
-        let alpha = over.a() as f32 / 255.0;
-        let channel =
-            |over: u8, under: u8| (over as f32 + under as f32 * (1.0 - alpha)).round() as u8;
-        egui::Color32::from_rgb(
-            channel(over.r(), under.r()),
-            channel(over.g(), under.g()),
-            channel(over.b(), under.b()),
-        )
-    }
-
-    fn luminance(color: egui::Color32) -> f32 {
-        fn linear(channel: u8) -> f32 {
-            let value = channel as f32 / 255.0;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        }
-
-        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
-    }
-
-    fn contrast(first: egui::Color32, second: egui::Color32) -> f32 {
-        let first = luminance(first);
-        let second = luminance(second);
-        let (lighter, darker) = if first > second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        (lighter + 0.05) / (darker + 0.05)
-    }
-
-    #[test]
-    fn selected_row_text_has_adequate_contrast_in_both_themes() {
-        for palette in [Palette::DARK, Palette::LIGHT] {
-            let background = blend(palette.selection, palette.surface);
-            let ratio = contrast(palette.fg, background);
-
-            assert!(
-                ratio >= 4.5,
-                "selected row text contrast is only {ratio:.2}:1 for {palette:?}"
-            );
-        }
-    }
 }

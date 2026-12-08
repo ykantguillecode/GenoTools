@@ -1,15 +1,14 @@
 //! Formato interno de una sesión `.grsx`.
 //!
-//! Define la representación serializada de cada documento,
-//! su validación y las conversiones entre `Document`
-//! y el contenido almacenado en el contenedor ZIP.
+//! Define la representación serializada de cada documento
+//! y su validación. La conversión desde y hacia `Document`
+//! vive en `ui::seqview`.
 
 use std::ops::Range;
 use std::path::PathBuf;
 
 use crate::analysis::tm::TmParams;
 use crate::model::{DocumentData, Feature, Sequence, Topology};
-use crate::seqview::{Document, WorkspaceState};
 use serde::{Deserialize, Serialize};
 
 /// Documento individual dentro de una sesión.
@@ -36,48 +35,70 @@ pub struct StoredStorage {
     pub export_path: Option<PathBuf>,
 }
 
+/// Estado de trabajo restaurable de un documento.
+///
+/// No forma parte de los datos científicos del documento:
+/// solo conserva preferencias y vista para reabrir la sesión
+/// aproximadamente donde se dejó.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WorkspaceState {
+    #[serde(default)]
+    pub zoom: f32,
+
+    #[serde(default)]
+    pub view_start: f32,
+
+    #[serde(default)]
+    pub selected: Vec<usize>,
+
+    #[serde(default)]
+    pub enzyme_query: String,
+
+    #[serde(default)]
+    pub show_all_enzymes: bool,
+
+    #[serde(default)]
+    pub show_uncut: bool,
+
+    #[serde(default)]
+    pub annotations: bool,
+
+    #[serde(default)]
+    pub orfs: bool,
+
+    #[serde(default)]
+    pub restriction: bool,
+
+    #[serde(default)]
+    pub hide_unlikely: bool,
+
+    #[serde(default)]
+    pub orf_min_aa: usize,
+
+    #[serde(default)]
+    pub code_idx: usize,
+
+    #[serde(default)]
+    pub alt_starts: bool,
+
+    #[serde(default)]
+    pub show_truncated: bool,
+
+    /// Panel toggles for SnapGene-style layout
+    #[serde(default)]
+    pub pcr_panel_open: bool,
+
+    #[serde(default)]
+    pub gel_panel_open: bool,
+
+    #[serde(default)]
+    pub common_features_panel_open: bool,
+
+    #[serde(default)]
+    pub common_features_on_map: bool,
+}
+
 impl StoredDocument {
-    pub fn from_document(document: &Document) -> Self {
-        let mut data = document.data.clone();
-
-        data.sequence.warnings.clear();
-
-        Self {
-            data,
-
-            storage: StoredStorage {
-                source: document.storage.source.clone(),
-
-                save_path: document.storage.save_path.clone(),
-
-                export_path: document.storage.export_path.clone(),
-            },
-
-            workspace: Some(document.workspace()),
-        }
-    }
-
-    pub fn to_document(&self) -> Result<Document, String> {
-        let data = self.validated_data()?;
-
-        let mut document = Document::from_data(data);
-
-        if let Some(workspace) = &self.workspace {
-            document.apply_workspace(workspace);
-        }
-
-        document.storage.source = self.storage.source.clone();
-
-        document.storage.save_path = self.storage.save_path.clone();
-
-        document.storage.export_path = self.storage.export_path.clone();
-
-        // Una sesión cargada es una referencia guardada.
-        document.mark_saved();
-
-        Ok(document)
-    }
-
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
@@ -86,7 +107,7 @@ impl StoredDocument {
         serde_json::from_str(text)
     }
 
-    fn validated_data(&self) -> Result<DocumentData, String> {
+    pub(crate) fn validated_data(&self) -> Result<DocumentData, String> {
         let mut data = self.data.clone();
 
         validate_sequence(&data.sequence)?;
@@ -218,6 +239,7 @@ mod tests {
 
     use crate::model::primer::Primer;
     use crate::model::{SeqKind, Strand};
+    use crate::ui::seqview::Document;
     fn sequence() -> Sequence {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
 
@@ -489,5 +511,32 @@ mod tests {
         assert!(reopened.view.layers.orfs,);
 
         assert_eq!(reopened.view.orf_min_aa, 50,);
+    }
+
+    #[test]
+    fn default_workspace_format_is_pinned() {
+        assert_eq!(
+            serde_json::to_value(WorkspaceState::default()).unwrap(),
+            serde_json::json!({
+                "zoom": 0.0,
+                "view_start": 0.0,
+                "selected": [],
+                "enzyme_query": "",
+                "show_all_enzymes": false,
+                "show_uncut": false,
+                "annotations": false,
+                "orfs": false,
+                "restriction": false,
+                "hide_unlikely": false,
+                "orf_min_aa": 0,
+                "code_idx": 0,
+                "alt_starts": false,
+                "show_truncated": false,
+                "pcr_panel_open": false,
+                "gel_panel_open": false,
+                "common_features_panel_open": false,
+                "common_features_on_map": false,
+            }),
+        );
     }
 }

@@ -1,9 +1,9 @@
-use crate::app::GenoTools;
-use crate::icons;
 use crate::model::SeqKind;
-use crate::seqview::DocTab;
+use crate::ui::app::GenoTools;
 use crate::ui::commands::Command;
 use crate::ui::components::help_text;
+use crate::ui::doc_tabs::DocTab;
+use crate::ui::icons;
 use crate::ui::layout::{
     SMALL_BUTTON, activated, icon_button, list_row, section_header, svg_button,
 };
@@ -162,7 +162,7 @@ fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut H
 
     // Archivo "activo": el que coincide con el nombre de la pestaña abierta
     let active_path = match app.tabs.get(app.active) {
-        Some(crate::app::Tab::Sequence(d)) => d.storage.source.clone(),
+        Some(crate::ui::app::Tab::Sequence(d)) => d.storage.source.clone(),
         _ => None,
     };
     let needle = search.to_lowercase();
@@ -258,23 +258,18 @@ fn header(ui: &mut egui::Ui, app: &GenoTools) {
 fn open_actions(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     section_header(ui, tr!("Open", "Abrir"));
     ui.add_space(spacing::SP_XS);
-    for command in [
-        Command::NewSequence,
-        Command::OpenFile,
-        Command::OpenFolder,
-        Command::OpenSession,
+    for (command, home_action) in [
+        (Command::NewSequence, HomeAction::NewSequence),
+        (Command::OpenFile, HomeAction::OpenFile),
+        (Command::OpenFolder, HomeAction::OpenFolder),
+        (Command::OpenSession, HomeAction::OpenSession),
     ] {
         // Con un proyecto abierto no se repite "Abrir carpeta".
         if command == Command::OpenFolder && app.project_folder.is_some() {
             continue;
         }
         if activated(&list_row(ui, None, command.label(), None, false)) {
-            *action = match command {
-                Command::NewSequence => HomeAction::NewSequence,
-                Command::OpenFile => HomeAction::OpenFile,
-                Command::OpenFolder => HomeAction::OpenFolder,
-                _ => HomeAction::OpenSession,
-            };
+            *action = home_action;
         }
     }
 }

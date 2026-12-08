@@ -153,12 +153,11 @@ impl GenoTools {
             return;
         }
 
-        let documents: Vec<(usize, &Document)> = self
+        let documents: Vec<&Document> = self
             .tabs
             .iter()
-            .enumerate()
-            .filter_map(|(index, tab)| match tab {
-                Tab::Sequence(document) => Some((index, document.as_ref())),
+            .filter_map(|tab| match tab {
+                Tab::Sequence(document) => Some(document.as_ref()),
                 _ => None,
             })
             .collect();
@@ -169,15 +168,15 @@ impl GenoTools {
                 .sequence_doc_infos
                 .iter()
                 .zip(&documents)
-                .all(|((cached_index, ..), (index, _))| cached_index == index);
+                .all(|((cached, ..), document)| *cached == document.id);
 
         if !same_structure {
             let mut infos = Vec::with_capacity(documents.len());
             let mut revisions = Vec::with_capacity(documents.len());
 
-            for (index, document) in documents {
+            for document in documents {
                 infos.push((
-                    index,
+                    document.id,
                     document.data.sequence.name.clone(),
                     document.data.sequence.residues.clone(),
                     document.data.sequence.kind,
@@ -196,7 +195,7 @@ impl GenoTools {
         // no vuelve a copiar los residuos de toda la sesión.
         let mut updates = Vec::new();
 
-        for (position, ((index, document), revision)) in documents
+        for (position, (document, revision)) in documents
             .iter()
             .zip(&self.sequence_doc_revisions)
             .enumerate()
@@ -211,7 +210,7 @@ impl GenoTools {
                 updates.push((
                     position,
                     (
-                        *index,
+                        document.id,
                         document.data.sequence.name.clone(),
                         document.data.sequence.residues.clone(),
                         document.data.sequence.kind,
@@ -253,9 +252,9 @@ impl GenoTools {
                 settings::apply(ctx, &settings::current(), new);
 
                 for (name, list) in [
-                    ("recent_files.txt", &mut self.recent_files),
-                    ("recent_projects.txt", &mut self.recent_projects),
-                    ("recent_sessions.txt", &mut self.recent_sessions),
+                    (RECENT_FILES, &mut self.recent_files),
+                    (RECENT_PROJECTS, &mut self.recent_projects),
+                    (RECENT_SESSIONS, &mut self.recent_sessions),
                 ] {
                     if list.len() > limit {
                         list.truncate(limit);
@@ -276,13 +275,9 @@ impl GenoTools {
         let mut hasher = DefaultHasher::new();
         self.sequence_doc_revisions.hash(&mut hasher);
 
-        // La dirección de la cache distingue una sesión/documento sustituido
-        // aunque las revisiones vuelvan a empezar en cero.
-        (Arc::as_ptr(&self.sequence_doc_infos) as usize).hash(&mut hasher);
-
-        for (index, tab) in self.tabs.iter().enumerate() {
-            if matches!(tab, Tab::Sequence(_)) {
-                index.hash(&mut hasher);
+        for tab in &self.tabs {
+            if let Tab::Sequence(document) = tab {
+                document.id.hash(&mut hasher);
             }
         }
 
@@ -294,24 +289,24 @@ impl GenoTools {
             return false;
         }
 
-        let mut documents = self.tabs.iter().enumerate().filter_map(|(index, tab)| {
+        let mut documents = self.tabs.iter().filter_map(|tab| {
             if let Tab::Sequence(document) = tab {
-                Some((index, document))
+                Some(document)
             } else {
                 None
             }
         });
 
-        for ((tab, name, residues, kind), revision) in self
+        for ((id, name, residues, kind), revision) in self
             .sequence_doc_infos
             .iter()
             .zip(&self.sequence_doc_revisions)
         {
-            let Some((index, document)) = documents.next() else {
+            let Some(document) = documents.next() else {
                 return false;
             };
 
-            if *tab != index
+            if *id != document.id
                 || *name != document.data.sequence.name
                 || residues.len() != document.data.sequence.residues.len()
                 || *kind != document.data.sequence.kind
@@ -378,32 +373,24 @@ impl eframe::App for GenoTools {
 
         // El estado solo toma prestados los títulos cacheados; el bloque
         // termina el préstamo antes de mutar el resto de la aplicación.
-        let (close_clicked, shortcut_action) = {
+        let shortcut_action = {
             let menu_state = self.menu_state();
-            let close_clicked = titlebar::show(ui, &window_title, &menu_state, &mut action);
+            titlebar::show(ui, &window_title, &menu_state, &mut action);
             toolbar::show(ui, &menu_state, &mut action);
             let typing = ui.ctx().egui_wants_keyboard_input();
-            let shortcut_action = commands::shortcut_action(ui.ctx(), &menu_state, typing);
-
-            (close_clicked, shortcut_action)
+            commands::shortcut_action(ui.ctx(), &menu_state, typing)
         };
 
         let os_close = ui.input(|input| input.viewport().close_requested());
 
-        if (close_clicked || os_close) && !self.allow_close {
+        if os_close && !self.allow_close {
             if self.has_unsaved() {
-                if os_close {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                }
-
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.quit_pending = true;
             } else {
-                // El botón de cierre de la ventana no pasa por `quit()`.
+                // El cierre del sistema no pasa por `quit()`.
                 self.remove_stale_recovery();
-                if close_clicked {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
             }
         }
 
@@ -436,6 +423,7 @@ impl eframe::App for GenoTools {
 
         let mut new_document: Option<Document> = None;
         let mut open_sequence: Option<sequencing_results_page::OpenSequenceRequest> = None;
+        let mut open_editor = None;
 
         // Central panel: Document content only
         // Las zonas del documento llegan hasta los bordes.
@@ -578,10 +566,9 @@ impl eframe::App for GenoTools {
                 // Sequencing results tab
                 let mut close_tab = false;
                 if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
-                    sequencing_results_page::show(ui, state, &mut || {
-                        close_tab = true;
-                    });
+                    close_tab = sequencing_results_page::show(ui, state);
                     open_sequence = state.take_open_request();
+                    open_editor = state.take_editor_request();
                 }
 
                 if close_tab {
@@ -593,13 +580,8 @@ impl eframe::App for GenoTools {
         if let Some(request) = open_sequence {
             self.open_sequence_in_viewer(request);
         }
-
-        // Check for pending PCR document from the PCR panel
-        let mut pcr_document: Option<Document> = None;
-        if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(self.active)
-            && let Some(doc_data) = doc.derived.pending_pcr_document.take()
-        {
-            pcr_document = Some(Document::from_data(doc_data));
+        if let Some(paired) = open_editor {
+            self.open_sequence_editor(paired);
         }
 
         // Antes de abrir documentos nuevos, que cambian la pestaña activa.
@@ -622,7 +604,7 @@ impl eframe::App for GenoTools {
             ui.ctx().request_repaint();
         }
 
-        if let Some(mut document) = new_document.or(pcr_document) {
+        if let Some(mut document) = new_document {
             let name = self.unique_document_name(&document.data.sequence.name);
 
             document.data.sequence.name = name;
@@ -680,21 +662,12 @@ impl eframe::App for GenoTools {
 
             HomeAction::RemoveRecentSession(path) => {
                 self.recent_sessions.retain(|candidate| candidate != &path);
-                save_list("recent_sessions.txt", &self.recent_sessions);
+                save_list(RECENT_SESSIONS, &self.recent_sessions);
             }
 
             HomeAction::RefreshProjectFiles => {
                 if let Some(folder) = self.project_folder.clone() {
-                    match read_project_files(&folder) {
-                        Ok(files) => {
-                            self.project_files = files;
-                            self.error = None;
-                        }
-                        Err(error) => {
-                            self.project_files.clear();
-                            self.error = Some(error);
-                        }
-                    }
+                    self.load_project_files(&folder);
                 }
             }
 
@@ -735,7 +708,7 @@ impl eframe::App for GenoTools {
             }
 
             HomeAction::Export => {
-                self.export_active(false);
+                self.export_active();
             }
 
             HomeAction::SaveAll => {
@@ -903,20 +876,6 @@ impl eframe::App for GenoTools {
         self.alignment_dialog(&ctx);
         self.sequencing_dialog(&ctx);
         self.background_job_ui(&ctx);
-
-        // Check for "Open in Editor" signal from sequencing results and consume it,
-        // so the editor tab is opened only once.
-        let editor_signal = egui::Id::unique("open_sequencing_editor");
-        if let Some(paired) = ctx.memory(|mem| {
-            mem.data
-                .get_temp::<crate::analysis::sequencing::PairedConsensus>(editor_signal)
-        }) {
-            ctx.memory_mut(|mem| {
-                mem.data
-                    .remove::<crate::analysis::sequencing::PairedConsensus>(editor_signal);
-            });
-            self.open_sequence_editor(paired);
-        }
 
         let any_unsaved = self.refresh_tab_titles(&ctx);
         self.autosave_if_needed(&ctx, any_unsaved);

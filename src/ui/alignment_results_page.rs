@@ -1,6 +1,7 @@
 //! Alignment results viewer tab.
 
 use crate::analysis::alignment::Alignment;
+use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{
     self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui,
@@ -18,8 +19,8 @@ pub struct AlignmentResultsState {
     pub alignment: Option<Alignment>,
     /// Nombre del documento query (para "Save as Feature").
     pub query_doc_name: String,
-    /// Índice de la pestaña del documento query (para "Save as Feature").
-    pub query_doc_tab: Option<usize>,
+    /// Documento query (para "Save as Feature").
+    pub query_doc: Option<DocId>,
     /// Desplazamiento 0-based del rango alineado dentro del documento query.
     pub query_offset: usize,
     /// Último mensaje de exportación correcta.
@@ -32,13 +33,13 @@ impl AlignmentResultsState {
     pub fn new(
         alignment: Alignment,
         query_doc_name: String,
-        query_doc_tab: Option<usize>,
+        query_doc: Option<DocId>,
         query_offset: usize,
     ) -> Self {
         Self {
             alignment: Some(alignment),
             query_doc_name,
-            query_doc_tab,
+            query_doc,
             query_offset,
             status: None,
             error: None,
@@ -149,7 +150,7 @@ fn show_alignment_result(
 
     // === Acciones ===
     ui.horizontal_wrapped(|ui| {
-        let can_save = state.query_doc_tab.is_some();
+        let can_save = state.query_doc.is_some();
         if ui
             .add_enabled(
                 can_save,
@@ -585,8 +586,33 @@ fn export_alignment(
         ),
     };
 
-    let stem = state
-        .query_doc_name
+    export_text(
+        tr!("Export alignment", "Exportar alineamiento"),
+        &state.query_doc_name,
+        "alignment",
+        extension,
+        filter_name,
+        filters,
+        &contents,
+        &mut state.status,
+        &mut state.error,
+    );
+}
+
+/// Pide la ruta y escribe una exportación de alineamiento.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_text(
+    title: &str,
+    stem: &str,
+    fallback_stem: &str,
+    extension: &str,
+    filter_name: &str,
+    filters: &[&str],
+    contents: &str,
+    status: &mut Option<String>,
+    error: &mut Option<String>,
+) {
+    let stem = stem
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
@@ -596,10 +622,14 @@ fn export_alignment(
             }
         })
         .collect::<String>();
-    let stem = if stem.is_empty() { "alignment" } else { &stem };
+    let stem = if stem.is_empty() {
+        fallback_stem
+    } else {
+        &stem
+    };
 
     let Some(path) = rfd::FileDialog::new()
-        .set_title(tr!("Export alignment", "Exportar alineamiento"))
+        .set_title(title)
         .set_file_name(format!("{stem}.{extension}"))
         .add_filter(filter_name, filters)
         .save_file()
@@ -609,14 +639,14 @@ fn export_alignment(
 
     match crate::export::write_atomically(&path, contents.as_bytes()) {
         Ok(()) => {
-            state.error = None;
-            state.status = Some(trf!("Exported to {}.", "Exportado a {}.", path.display()));
+            *error = None;
+            *status = Some(trf!("Exported to {}.", "Exportado a {}.", path.display()));
         }
-        Err(error) => {
-            state.status = None;
-            state.error = Some(trf!(
-                "Could not export {}: {error}",
-                "No se pudo exportar {}: {error}",
+        Err(io_error) => {
+            *status = None;
+            *error = Some(trf!(
+                "Could not export {}: {io_error}",
+                "No se pudo exportar {}: {io_error}",
                 path.display()
             ));
         }

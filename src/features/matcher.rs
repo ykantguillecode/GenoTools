@@ -7,7 +7,7 @@ use crate::analysis::alignment::{
 use crate::analysis::iupac;
 use crate::model::Strand;
 
-use super::library::FeatureLibraryEntry;
+use super::library::{FeatureLibraryEntry, normalize_sequence};
 
 #[derive(Clone, Copy, Debug)]
 pub struct MatchOptions {
@@ -69,12 +69,12 @@ fn scan_impl(
     options: &MatchOptions,
     cancel: Option<&AtomicBool>,
 ) -> Option<Vec<FeatureMatch>> {
-    let target = normalize(target);
+    let target = normalize_sequence(target);
     if target.is_empty() {
         return Some(Vec::new());
     }
 
-    let reverse_target = normalize(&iupac::reverse_complement(&target, false));
+    let reverse_target = normalize_sequence(&iupac::reverse_complement(&target, false));
     let config = AlignmentConfig::dna_local();
     let mut matches = Vec::new();
 
@@ -163,15 +163,6 @@ fn scan_impl(
     }
 
     Some(unique)
-}
-
-fn normalize(sequence: &str) -> String {
-    sequence
-        .chars()
-        .filter(|base| base.is_ascii_alphabetic())
-        .map(|base| base.to_ascii_uppercase())
-        .map(|base| if base == 'U' { 'T' } else { base })
-        .collect()
 }
 
 #[cfg(test)]

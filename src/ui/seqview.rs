@@ -1,33 +1,29 @@
 use eframe::egui::{self, Align2, FontId, Sense, Stroke, vec2};
-use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-pub use crate::analysis::codons::{protein_kda, translation_of};
-pub use crate::analysis::iupac::complement;
-pub use crate::analysis::layout::HIDDEN;
-pub use crate::ui::colors::display_color;
-pub use crate::ui::doc_tabs::DocTab;
-pub use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
-
 use crate::analysis::gel::{Agarose, Ladder};
+use crate::analysis::genetic_code::CODES;
 use crate::analysis::layout::{LaneFilter, compute_lanes_with_origin};
-use crate::feature_menu::{self, FeatureUi};
-use crate::genetic_code::CODES;
-use crate::mapview;
+use crate::analysis::orf::{self, OrfOptions};
+use crate::analysis::orf_score::{self, Organism};
+use crate::analysis::restriction::{Digest, ENZYMES};
+use crate::analysis::search::{Marks, SearchState};
 use crate::model::edit::{self, History};
 use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
-use crate::orf::{self, OrfOptions};
-use crate::orf_score::{self, Organism};
-use crate::restriction::{Digest, ENZYMES};
-use crate::search::{Marks, SearchState};
+use crate::session::grsx::StoredStorage;
+use crate::session::{StoredDocument, WorkspaceState};
 use crate::ui::common_features;
 use crate::ui::digest_ui;
+use crate::ui::doc_tabs::DocTab;
 use crate::ui::edit_input::EditCmd;
+use crate::ui::feature_menu::{self, FeatureUi};
 use crate::ui::features_page;
 use crate::ui::layout::DOC_HEADER_H;
+use crate::ui::mapview;
 use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
@@ -172,9 +168,6 @@ pub(crate) struct DocumentDerived {
     /// PCR panel UI state (primers, options, lanes)
     pub pcr_state: PcrState,
 
-    /// Pending PCR document to be opened as new tab
-    pub pending_pcr_document: Option<DocumentData>,
-
     /// Aviso (`Ok`) o error (`Err`) que la aplicación recoge tras el frame.
     pub pending_message: Option<Result<String, String>>,
 
@@ -204,8 +197,6 @@ impl DocumentDerived {
 
             pcr_state: PcrState::default(),
 
-            pending_pcr_document: None,
-
             pending_message: None,
 
             common_feature_matches: Vec::new(),
@@ -229,7 +220,15 @@ impl DocumentDerived {
 
 // ---------- Documento ----------
 
+/// Identidad de un documento abierto. Solo en memoria: no se guarda.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocId(pub(crate) u64);
+
+static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Document {
+    pub id: DocId,
+
     /// Única fuente de verdad de los datos del documento.
     pub data: DocumentData,
 
@@ -273,6 +272,7 @@ impl Document {
         let derived = DocumentDerived::new(&data.sequence);
 
         let mut document = Self {
+            id: DocId(NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed)),
             data,
             view,
             derived,
@@ -389,7 +389,7 @@ impl Document {
         Some(Self::new(sequence))
     }
 
-    fn apply_feature_move(&mut self, edit: crate::feature_menu::FeatureMove) {
+    fn apply_feature_move(&mut self, edit: crate::ui::feature_menu::FeatureMove) {
         let len = self.data.sequence.len();
         if edit
             .ranges
@@ -465,71 +465,6 @@ impl Document {
         self.view
             .feature_ui
             .set_properties(Some(index), &edit.updated);
-    }
-
-    /// Busca features conocidas en todo el documento o en un rango.
-    #[cfg(test)]
-    pub fn scan_common_features(&mut self, scope: Option<Range<usize>>) -> usize {
-        let sequence = &self.data.sequence;
-        let (start, end) = scope
-            .map(|range| {
-                (
-                    range.start.min(sequence.len()),
-                    range.end.min(sequence.len()),
-                )
-            })
-            .unwrap_or((0, sequence.len()));
-
-        if start >= end {
-            self.derived.common_feature_matches.clear();
-            self.view.feature_ui.common.message = Some(
-                tr!(
-                    "The search range is empty.",
-                    "El rango de búsqueda está vacío."
-                )
-                .to_owned(),
-            );
-            return 0;
-        }
-
-        if sequence.kind == SeqKind::Protein {
-            self.derived.common_feature_matches.clear();
-            self.view.feature_ui.common.message = Some(
-                tr!(
-                    "The common feature library is for nucleotides.",
-                    "La biblioteca de features comunes es de nucleótidos."
-                )
-                .to_owned(),
-            );
-            return 0;
-        }
-
-        let library = crate::features::FeatureLibrary::shared();
-        let target = &sequence.residues[start..end];
-        let mut matches = crate::features::scan(
-            library.entries(),
-            target,
-            &crate::features::MatchOptions::default(),
-        );
-
-        for hit in &mut matches {
-            for range in &mut hit.ranges {
-                range.start += start;
-                range.end += start;
-            }
-        }
-
-        self.derived.common_feature_matches = matches;
-        self.view.feature_ui.common.panel_open = true;
-        self.view.feature_ui.common.show_on_map = true;
-        self.view.feature_ui.common.message = Some(format!(
-            "{} coincidencia(s) en el rango {}..{}.",
-            self.derived.common_feature_matches.len(),
-            start + 1,
-            end
-        ));
-
-        self.derived.common_feature_matches.len()
     }
 
     pub fn annotate_common_match(&mut self, hit: crate::features::FeatureMatch) {
@@ -1023,67 +958,69 @@ impl SeqViewState {
     }
 }
 
-/// Estado de trabajo restaurable de un documento.
-///
-/// No forma parte de los datos científicos del documento:
-/// solo conserva preferencias y vista para reabrir la sesión
-/// aproximadamente donde se dejó.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct WorkspaceState {
-    #[serde(default)]
-    pub zoom: f32,
+impl Document {
+    /// Builds a document from an already validated stored document.
+    pub fn from_stored(stored: StoredDocument) -> Self {
+        let mut document = Document::from_data(stored.data);
 
-    #[serde(default)]
-    pub view_start: f32,
+        if let Some(workspace) = &stored.workspace {
+            document.apply_workspace(workspace);
+        }
 
-    #[serde(default)]
-    pub selected: Vec<usize>,
+        document.storage.source = stored.storage.source;
 
-    #[serde(default)]
-    pub enzyme_query: String,
+        document.storage.save_path = stored.storage.save_path;
 
-    #[serde(default)]
-    pub show_all_enzymes: bool,
+        document.storage.export_path = stored.storage.export_path;
 
-    #[serde(default)]
-    pub show_uncut: bool,
+        // Una sesión cargada es una referencia guardada.
+        document.mark_saved();
 
-    #[serde(default)]
-    pub annotations: bool,
+        document
+    }
+}
 
-    #[serde(default)]
-    pub orfs: bool,
+impl StoredDocument {
+    pub fn from_document(document: &Document) -> Self {
+        let mut data = document.data.clone();
 
-    #[serde(default)]
-    pub restriction: bool,
+        data.sequence.warnings.clear();
 
-    #[serde(default)]
-    pub hide_unlikely: bool,
+        Self {
+            data,
 
-    #[serde(default)]
-    pub orf_min_aa: usize,
+            storage: StoredStorage {
+                source: document.storage.source.clone(),
 
-    #[serde(default)]
-    pub code_idx: usize,
+                save_path: document.storage.save_path.clone(),
 
-    #[serde(default)]
-    pub alt_starts: bool,
+                export_path: document.storage.export_path.clone(),
+            },
 
-    #[serde(default)]
-    pub show_truncated: bool,
+            workspace: Some(document.workspace()),
+        }
+    }
 
-    /// Panel toggles for SnapGene-style layout
-    #[serde(default)]
-    pub pcr_panel_open: bool,
+    #[cfg(test)]
+    pub fn to_document(&self) -> Result<Document, String> {
+        let mut stored = self.clone();
+        stored.data = self.validated_data()?;
+        Ok(Document::from_stored(stored))
+    }
+}
 
-    #[serde(default)]
-    pub gel_panel_open: bool,
+/// Saves documents as a `.grsx` session.
+pub fn save_documents(
+    path: impl Into<PathBuf>,
+    documents: &[&Document],
+    active_document: Option<usize>,
+) -> Result<(), crate::session::SessionSaveError> {
+    let snapshots: Vec<StoredDocument> = documents
+        .iter()
+        .map(|document| StoredDocument::from_document(document))
+        .collect();
 
-    #[serde(default)]
-    pub common_features_panel_open: bool,
-
-    #[serde(default)]
-    pub common_features_on_map: bool,
+    crate::session::save_session(path, &snapshots, active_document)
 }
 
 // ---------- Reconstrucción de análisis ----------
@@ -1284,7 +1221,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                     }
 
                     DocTab::Sequence => {
-                        command = sequence_page::show(ui, data, view, derived, &marks, None, 0.0);
+                        command = sequence_page::show(ui, data, view, derived, &marks, None);
                     }
 
                     DocTab::Features => {
@@ -1511,7 +1448,7 @@ mod tests {
 
         let mut document = Document::new(sequence);
         document.mark_saved();
-        document.apply_feature_move(crate::feature_menu::FeatureMove {
+        document.apply_feature_move(crate::ui::feature_menu::FeatureMove {
             index: 0,
             ranges: crate::model::single_range(2..5),
         });
@@ -1540,7 +1477,7 @@ mod tests {
 
         let mut document = Document::new(sequence);
         document.mark_saved();
-        document.apply_feature_move(crate::feature_menu::FeatureMove {
+        document.apply_feature_move(crate::ui::feature_menu::FeatureMove {
             index: 0,
             ranges: crate::model::single_range(4..7),
         });
@@ -1621,16 +1558,15 @@ mod tests {
         let mut document = Document::new(sequence);
         document.mark_saved();
 
-        let count = document.scan_common_features(None);
-        let hit = document
-            .derived
-            .common_feature_matches
-            .iter()
-            .find(|hit| hit.entry.name == "T7 promoter")
-            .cloned()
-            .expect("debe encontrar el promotor T7");
+        let hit = crate::features::scan(
+            crate::features::FeatureLibrary::shared().entries(),
+            &document.data.sequence.residues,
+            &crate::features::MatchOptions::default(),
+        )
+        .into_iter()
+        .find(|hit| hit.entry.name == "T7 promoter")
+        .expect("debe encontrar el promotor T7");
 
-        assert!(count >= 1);
         assert_eq!(hit.ranges, crate::model::single_range(80..100));
         assert_eq!(hit.strand, Strand::Forward);
 
@@ -1644,25 +1580,6 @@ mod tests {
 
         assert!(document.data.sequence.features.is_empty());
         assert!(!document.is_dirty());
-    }
-
-    #[test]
-    fn common_feature_scan_finds_short_features() {
-        let mut sequence = Sequence::new_empty(SeqKind::Dna);
-        sequence.residues = "TTTTAGGAGGGGGGCCACCATGGAAAA".to_owned();
-
-        let mut document = Document::new(sequence);
-        document.scan_common_features(None);
-
-        let names: Vec<&str> = document
-            .derived
-            .common_feature_matches
-            .iter()
-            .map(|hit| hit.entry.name.as_str())
-            .collect();
-
-        assert!(names.contains(&"Shine-Dalgarno RBS"), "{names:?}");
-        assert!(names.contains(&"Kozak sequence"), "{names:?}");
     }
 
     #[test]
@@ -1863,7 +1780,7 @@ mod tests {
         joined.ranges = vec![0..2, 4..4];
         assert!(document.add_annotation(joined));
 
-        document.apply_feature_move(crate::feature_menu::FeatureMove {
+        document.apply_feature_move(crate::ui::feature_menu::FeatureMove {
             index: 1,
             ranges: vec![1..3, 5..5],
         });
