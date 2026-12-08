@@ -745,10 +745,10 @@ fn process_paired_files(
 
     let forward_consensus = forward_report
         .consensus
-        .ok_or(tr!("No forward consensus", "No hay consenso forward"))?;
+        .ok_or(tr!("No forward consensus", "No hay consenso directo"))?;
     let reverse_consensus = reverse_report
         .consensus
-        .ok_or(tr!("No reverse consensus", "No hay consenso reverse"))?;
+        .ok_or(tr!("No reverse consensus", "No hay consenso inverso"))?;
 
     // Reverse complement the reverse consensus
     let reverse_complement_seq = reverse_complement(&reverse_consensus.sequence, false);

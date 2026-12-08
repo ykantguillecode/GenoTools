@@ -30,7 +30,20 @@ impl SeqKind {
     pub fn unit(self) -> &'static str {
         match self {
             Self::Protein => "aa",
-            _ => "bp",
+            _ => tr!("bp", "pb"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_follows_the_language() {
+        assert_eq!(SeqKind::Dna.unit(), "bp");
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!((SeqKind::Dna.unit(), SeqKind::Protein.unit()), ("pb", "aa"));
     }
 }

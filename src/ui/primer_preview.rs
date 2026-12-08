@@ -141,7 +141,7 @@ impl<'a> PrimerPreview<'a> {
                 .on_hover_text(tr!(
                     "Tm of the perfect duplex, not corrected for mismatches at the site.",
                     "Tm del dúplex perfecto, sin corrección \
-                     por los mismatches del sitio."
+                     por los desapareamientos del sitio."
                 ));
                 ui.end_row();
             });
@@ -155,7 +155,7 @@ impl<'a> PrimerPreview<'a> {
             .data_mut(|data| data.get_temp::<usize>(options_id).unwrap_or(1));
 
         ui.horizontal(|ui| {
-            ui.weak(tr!("Mismatches", "Diferencias"));
+            ui.weak(tr!("Mismatches", "Desapareamientos"));
             ui.add(
                 egui::DragValue::new(&mut max_mismatches)
                     .range(0..=3)
@@ -236,8 +236,8 @@ impl<'a> PrimerPreview<'a> {
                                     hit.mismatch_count(),
                                     "{} · {} · {} mismatch",
                                     "{} · {} · {} mismatches",
-                                    "{} · {} · {} diferencia",
-                                    "{} · {} · {} diferencias",
+                                    "{} · {} · {} desapareamiento",
+                                    "{} · {} · {} desapareamientos",
                                     index + 1,
                                     site_label(&hit.site, seq.len()),
                                     hit.mismatch_count(),
@@ -263,7 +263,7 @@ impl<'a> PrimerPreview<'a> {
         } else {
             ui.label(trf!(
                 "Mismatches: {}",
-                "Diferencias: {}",
+                "Desapareamientos: {}",
                 hit.mismatch_count(),
             ));
 
@@ -397,8 +397,8 @@ impl<'a> PrimerPreview<'a> {
                     omitted_lanes,
                     "· +{omitted_lanes} lane in Sequence",
                     "· +{omitted_lanes} lanes in Sequence",
-                    "· +{omitted_lanes} carril en Sequence",
-                    "· +{omitted_lanes} carriles en Sequence"
+                    "· +{omitted_lanes} carril en Secuencia",
+                    "· +{omitted_lanes} carriles en Secuencia"
                 ));
             }
         });
@@ -552,7 +552,7 @@ impl<'a> PrimerPreview<'a> {
                     let mut tooltip = primer_tooltip(&marks[fragment.mark_index], seq.len());
 
                     if !hit.is_exact() {
-                        tooltip.push_str(tr!("\n\nMismatches:", "\n\nDiferencias:"));
+                        tooltip.push_str(tr!("\n\nMismatches:", "\n\nDesapareamientos:"));
 
                         for mismatch in &hit.mismatches {
                             tooltip.push_str(&trf!(

@@ -80,6 +80,9 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction
                 "Abre una carpeta para explorar aquí sus archivos y subcarpetas."
             ),
         );
+        if crate::ui::layout::text_action(ui, Command::OpenFolder.label()) {
+            *action = HomeAction::OpenFolder;
+        }
         return;
     };
 

@@ -498,8 +498,9 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                             };
 
                             ui.heading(&entry.name);
-                            ui.weak(format!(
+                            ui.weak(trf!(
                                 "{} · {} · {} bp",
+                                "{} · {} · {} pb",
                                 entry.feature_type.label(),
                                 entry.source,
                                 entry.sequence.len()

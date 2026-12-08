@@ -376,13 +376,13 @@ impl PrimerDesigner {
             ui.selectable_value(
                 &mut self.detail_tab,
                 DetailTab::Forward,
-                tr!("Forward sites", "Sitios forward"),
+                tr!("Forward sites", "Sitios del directo"),
             );
 
             ui.selectable_value(
                 &mut self.detail_tab,
                 DetailTab::Reverse,
-                tr!("Reverse sites", "Sitios reverse"),
+                tr!("Reverse sites", "Sitios del inverso"),
             );
         });
 
@@ -812,7 +812,7 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
 
     let marks = vec![
         PrimerMark {
-            name: "Forward".to_owned(),
+            name: tr!("Forward", "Directo").to_owned(),
             tail: String::new(),
             binding: pair.forward.sequence.clone(),
             color: None,
@@ -825,7 +825,7 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
             lane: 0,
         },
         PrimerMark {
-            name: "Reverse".to_owned(),
+            name: tr!("Reverse", "Inverso").to_owned(),
             tail: String::new(),
             binding: pair.reverse.sequence.clone(),
             color: None,

@@ -191,7 +191,7 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                 ui,
                 tr!(
                     "Select FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) or Sanger (.ab1, .abi) files. Paired files (forward/reverse) are detected automatically or can be paired manually.",
-                    "Selecciona archivos FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) o Sanger (.ab1, .abi). Los archivos pareados (forward/reverse) se detectan automáticamente o se pueden emparejar manualmente."
+                    "Selecciona archivos FASTQ (.fastq, .fq, .fastq.gz, .fq.gz) o Sanger (.ab1, .abi). Los archivos pareados (directo/inverso) se detectan automáticamente o se pueden emparejar manualmente."
                 ),
             );
             ui.add_space(spacing::SP_MD);
@@ -226,7 +226,7 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                                             ui.label(RichText::new("⟷").size(14.0).color(p.accent))
                                                 .on_hover_text(tr!(
                                                     "Paired reads (forward/reverse)",
-                                                    "Lecturas pareadas (forward/reverse)"
+                                                    "Lecturas pareadas (directa/inversa)"
                                                 ));
                                         } else {
                                             ui.label(
@@ -265,7 +265,7 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                                             ui.label(RichText::new(rev_name).size(13.0));
                                             ui.weak(format!("({rev_size})"));
                                         } else {
-                                            ui.weak(tr!("(no reverse)", "(sin reverse)"));
+                                            ui.weak(tr!("(no reverse)", "(sin inversa)"));
                                         }
 
                                         ui.with_layout(

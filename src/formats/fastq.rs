@@ -34,54 +34,109 @@ impl QualityEncoding {
 }
 
 /// Errors that can occur while parsing FASTQ.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum FastqError {
-    #[error("I/O error: {0}")]
-    Io(#[from] io::Error),
-
-    #[error("file {path}: record {record}: line {line}: expected '@' at start of header")]
+    Io(io::Error),
     MissingAt {
         path: String,
         record: usize,
         line: usize,
     },
-
-    #[error("file {path}: record {record}: empty sequence")]
-    EmptySequence { path: String, record: usize },
-
-    #[error("file {path}: record {record}: line {line}: invalid sequence character '{ch}'")]
+    EmptySequence {
+        path: String,
+        record: usize,
+    },
     InvalidSequenceChar {
         path: String,
         record: usize,
         line: usize,
         ch: char,
     },
-
-    #[error("file {path}: record {record}: missing '+' separator line")]
-    MissingPlus { path: String, record: usize },
-
-    #[error(
-        "file {path}: record {record}: quality length ({quality_len}) != sequence length ({sequence_len})"
-    )]
+    MissingPlus {
+        path: String,
+        record: usize,
+    },
     QualityLengthMismatch {
         path: String,
         record: usize,
         quality_len: usize,
         sequence_len: usize,
     },
-
-    #[error(
-        "file {path}: record {record}: line {line}: quality character out of range for {encoding:?}"
-    )]
     QualityOutOfRange {
         path: String,
         record: usize,
         line: usize,
         encoding: QualityEncoding,
     },
+    EmptyFile {
+        path: String,
+    },
+}
 
-    #[error("file {path}: empty file or no valid records")]
-    EmptyFile { path: String },
+impl std::fmt::Display for FastqError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::Io(source) => trf!("I/O error: {source}", "error de E/S: {source}"),
+            Self::MissingAt { path, record, line } => trf!(
+                "file {path}: record {record}: line {line}: expected '@' at start of header",
+                "archivo {path}: registro {record}: línea {line}: se esperaba '@' al inicio de la cabecera"
+            ),
+            Self::EmptySequence { path, record } => trf!(
+                "file {path}: record {record}: empty sequence",
+                "archivo {path}: registro {record}: secuencia vacía"
+            ),
+            Self::InvalidSequenceChar {
+                path,
+                record,
+                line,
+                ch,
+            } => trf!(
+                "file {path}: record {record}: line {line}: invalid sequence character '{ch}'",
+                "archivo {path}: registro {record}: línea {line}: carácter de secuencia no válido '{ch}'"
+            ),
+            Self::MissingPlus { path, record } => trf!(
+                "file {path}: record {record}: missing '+' separator line",
+                "archivo {path}: registro {record}: falta la línea separadora '+'"
+            ),
+            Self::QualityLengthMismatch {
+                path,
+                record,
+                quality_len,
+                sequence_len,
+            } => trf!(
+                "file {path}: record {record}: quality length ({quality_len}) != sequence length ({sequence_len})",
+                "archivo {path}: registro {record}: longitud de calidad ({quality_len}) != longitud de secuencia ({sequence_len})"
+            ),
+            Self::QualityOutOfRange {
+                path,
+                record,
+                line,
+                encoding,
+            } => trf!(
+                "file {path}: record {record}: line {line}: quality character out of range for {encoding:?}",
+                "archivo {path}: registro {record}: línea {line}: carácter de calidad fuera de rango para {encoding:?}"
+            ),
+            Self::EmptyFile { path } => trf!(
+                "file {path}: empty file or no valid records",
+                "archivo {path}: archivo vacío o sin registros válidos"
+            ),
+        })
+    }
+}
+
+impl std::error::Error for FastqError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for FastqError {
+    fn from(source: io::Error) -> Self {
+        Self::Io(source)
+    }
 }
 
 /// A single FASTQ record with pre-converted Phred quality scores.
@@ -309,6 +364,21 @@ mod tests {
             records.push(record.clone());
         }
         Ok(records)
+    }
+
+    #[test]
+    fn errors_follow_the_language() {
+        let error = FastqError::EmptySequence {
+            path: "a.fq".to_owned(),
+            record: 2,
+        };
+        assert_eq!(error.to_string(), "file a.fq: record 2: empty sequence");
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(
+            error.to_string(),
+            "archivo a.fq: registro 2: secuencia vacía"
+        );
     }
 
     #[test]

@@ -138,7 +138,7 @@ fn show_alignment_result(
                 );
                 stat_item(
                     ui,
-                    tr!("Mismatches", "Diferencias"),
+                    tr!("Mismatches", "Desapareamientos"),
                     alignment.mismatches().to_string(),
                 );
                 stat_item(ui, "Gaps", alignment.gaps().to_string());
@@ -246,7 +246,7 @@ fn show_alignment_viewer(ui: &mut Ui, alignment: &Alignment, query_offset: usize
                 legend_item(
                     ui,
                     ".",
-                    tr!("mismatch", "diferencia"),
+                    tr!("mismatch", "desapareamiento"),
                     colors.mismatch,
                     p.fg_muted,
                 );

@@ -170,7 +170,7 @@ fn provenance_markdown(provenance: &Provenance) -> String {
 
             output.push_str(&trf!("- Parameters: max mismatches {}; 3′ window {}; \
                  max 3′ mismatches {}; exact 3′ end {}; product {}–{} bp; \
-                 circular products {}\n\n", "- Parámetros: diferencias máximas {}; ventana 3′ {}; diferencias 3′ máximas {}; extremo 3′ exacto {}; producto {}–{} pb; productos circulares {}\n\n",
+                 circular products {}\n\n", "- Parámetros: desapareamientos máximos {}; ventana 3′ {}; desapareamientos 3′ máximos {}; extremo 3′ exacto {}; producto {}–{} pb; productos circulares {}\n\n",
                 pcr.parameters.max_mismatches,
                 pcr.parameters.three_prime_window,
                 pcr.parameters
@@ -250,7 +250,7 @@ fn provenance_markdown(provenance: &Provenance) -> String {
                 for junction in &overlap.designed_junctions {
                     output.push_str(&trf!(
                         "  - **{} → {}**: `{}` ({} bp), added by the right forward primer\n",
-                        "  - **{} → {}**: `{}` ({} pb), añadido por el primer forward derecho\n",
+                        "  - **{} → {}**: `{}` ({} pb), añadido por el primer directo derecho\n",
                         overlap
                             .fragments
                             .get(junction.left)
@@ -322,8 +322,8 @@ fn primer_ref_line(label: &str, primer: &PrimerRef) -> String {
         primer.mismatches.len(),
         "- {}: **{}** `{}` (tail {} nt{}, {} mismatch(es))\n",
         "- {}: **{}** `{}` (tail {} nt{}, {} mismatch(es))\n",
-        "- {}: **{}** `{}` (cola {} nt{}, {} diferencia)\n",
-        "- {}: **{}** `{}` (cola {} nt{}, {} diferencias)\n",
+        "- {}: **{}** `{}` (cola {} nt{}, {} desapareamiento)\n",
+        "- {}: **{}** `{}` (cola {} nt{}, {} desapareamientos)\n",
         label,
         primer.name,
         primer.sequence,

@@ -135,16 +135,16 @@ impl std::fmt::Display for RejectReason {
                 *found,
                 "{found} mismatch in the binding region, {allowed} allowed",
                 "{found} mismatches in the binding region, {allowed} allowed",
-                "hay {found} diferencia en la unión y se admiten {allowed}",
-                "hay {found} diferencias en la unión y se admiten {allowed}"
+                "hay {found} desapareamiento en la unión y se admiten {allowed}",
+                "hay {found} desapareamientos en la unión y se admiten {allowed}"
             )),
 
             Self::ThreePrimeMismatches { found, allowed } => formatter.write_str(&trn!(
                 *found,
                 "{found} mismatch in the 3′ end, {allowed} allowed",
                 "{found} mismatches in the 3′ end, {allowed} allowed",
-                "hay {found} diferencia en la zona 3′ y se admiten {allowed}",
-                "hay {found} diferencias en la zona 3′ y se admiten {allowed}"
+                "hay {found} desapareamiento en la zona 3′ y se admiten {allowed}",
+                "hay {found} desapareamientos en la zona 3′ y se admiten {allowed}"
             )),
 
             Self::InexactThreePrimeEnd => formatter.write_str(tr!(
@@ -285,7 +285,7 @@ Self::InvalidOptions { message } => {
                 formatter.write_str(&trf!("invalid PCR options: {message}", "opciones de PCR no válidas: {message}"))
             }
 
-            Self::TooManyCandidates { pairs } => formatter.write_str(&trf!("the simulation would produce {pairs} site pairs; lower the mismatch tolerance or narrow the primers", "la simulación produciría {pairs} parejas de sitios; reduce la tolerancia de diferencias o acota los primers")),
+            Self::TooManyCandidates { pairs } => formatter.write_str(&trf!("the simulation would produce {pairs} site pairs; lower the mismatch tolerance or narrow the primers", "la simulación produciría {pairs} parejas de sitios; reduce la tolerancia de desapareamientos o acota los primers")),
         }
     }
 }
@@ -588,8 +588,8 @@ fn apply_acceptance(
             product.forward_mismatches.len(),
             "Forward primer “{}” bound with {} mismatch.",
             "Forward primer “{}” bound with {} mismatches.",
-            "El primer directo «{}» se unió con {} diferencia.",
-            "El primer directo «{}» se unió con {} diferencias.",
+            "El primer directo «{}» se unió con {} desapareamiento.",
+            "El primer directo «{}» se unió con {} desapareamientos.",
             forward.name,
             product.forward_mismatches.len()
         ));
@@ -600,8 +600,8 @@ fn apply_acceptance(
             product.reverse_mismatches.len(),
             "Reverse primer “{}” bound with {} mismatch.",
             "Reverse primer “{}” bound with {} mismatches.",
-            "El primer inverso «{}» se unió con {} diferencia.",
-            "El primer inverso «{}» se unió con {} diferencias.",
+            "El primer inverso «{}» se unió con {} desapareamiento.",
+            "El primer inverso «{}» se unió con {} desapareamientos.",
             reverse.name,
             product.reverse_mismatches.len()
         ));

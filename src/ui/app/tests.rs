@@ -1114,3 +1114,46 @@ fn gel_save_result_is_consumed_into_the_notice() {
             .is_none()
     );
 }
+
+#[test]
+fn common_scan_refusals_follow_the_language() {
+    use crate::ui::common_features::ScanScope;
+
+    let mut app = GenoTools::for_tests();
+    app.tabs.clear();
+    let mut protein = Sequence::new_empty(SeqKind::Protein);
+    protein.residues = "MKV".to_owned();
+    app.tabs.push(Tab::sequence(Document::from_data(
+        crate::model::DocumentData::new(protein),
+    )));
+
+    use crate::i18n::Lang::{En, Es};
+    for (lang, scope, expected) in [
+        (En, ScanScope::Range(1..1), "The search range is empty."),
+        (
+            Es,
+            ScanScope::Range(1..1),
+            "El rango de búsqueda está vacío.",
+        ),
+        (
+            Es,
+            ScanScope::Document,
+            "La biblioteca de features comunes es de nucleótidos.",
+        ),
+    ] {
+        crate::i18n::set_lang(lang);
+        let Some(Tab::Sequence(document)) = app.tabs.first_mut() else {
+            panic!("sin documento");
+        };
+        document.view.feature_ui.common.request_scan(scope);
+        app.start_pending_common_scan(0);
+
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("sin documento");
+        };
+        assert_eq!(
+            document.view.feature_ui.common.message.as_deref(),
+            Some(expected)
+        );
+    }
+}

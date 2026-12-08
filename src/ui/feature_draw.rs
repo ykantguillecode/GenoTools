@@ -101,7 +101,14 @@ pub fn draw_codon_letters(
 pub fn feature_tip(f: &Feature, sequence: &Sequence) -> String {
     let bp: usize = f.ranges.iter().map(|r| r.end - r.start).sum();
     let ranges = format_location(&f.ranges, sequence.len(), sequence.topology);
-    let mut s = format!("{} ({})\n{} = {} bp", f.name, f.strand.symbol(), ranges, bp);
+    let mut s = trf!(
+        "{} ({})\n{} = {} bp",
+        "{} ({})\n{} = {} pb",
+        f.name,
+        f.strand.symbol(),
+        ranges,
+        bp
+    );
     if let Some(fr) = f.qualifier("frame") {
         s.push_str(&trf!(" · frame {fr}", " · marco {fr}"));
     }
