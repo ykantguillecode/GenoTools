@@ -214,27 +214,6 @@ impl GenoTools {
         }
     }
 
-    /// Convierte un editor de consenso en un documento sin guardar, en la
-    /// misma posición, para que se pueda guardar y exportar.
-    pub(super) fn editor_to_document(&mut self, index: usize) {
-        if !matches!(self.tabs.get(index), Some(Tab::SequenceEditor(_))) {
-            return;
-        }
-        if let Tab::SequenceEditor(state) = std::mem::replace(&mut self.tabs[index], Tab::Home) {
-            let mut document = state.document;
-            document.storage.saved_content = None;
-            self.tabs[index] = Tab::Sequence(document);
-        }
-    }
-
-    pub(super) fn convert_dirty_editors(&mut self) {
-        for index in 0..self.tabs.len() {
-            if self.tabs[index].is_dirty() {
-                self.editor_to_document(index);
-            }
-        }
-    }
-
     /// Anota en el documento query la región cubierta por el alineamiento.
     pub(super) fn save_alignment_feature(
         &mut self,
@@ -721,7 +700,6 @@ impl GenoTools {
 
         match choice {
             Some(Choice::Export) => {
-                self.convert_dirty_editors();
                 self.quit_pending = false;
                 // Se consume desde el final: primero la pestaña más a la izquierda.
                 self.quit_exports = Some(
@@ -738,8 +716,6 @@ impl GenoTools {
             }
 
             Some(Choice::SaveSession) => {
-                self.convert_dirty_editors();
-
                 match self.save_session_active(false) {
                     Ok(true) => {
                         self.quit(ctx);

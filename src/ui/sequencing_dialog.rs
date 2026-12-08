@@ -1,12 +1,12 @@
 //! Sequencing analysis dialog for FASTQ file selection and options.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use crate::analysis::sequencing::SequencingFilePair;
 use crate::analysis::sequencing::SequencingOptions;
 use crate::formats::fastq::QualityEncoding;
 use crate::ui::components::help_text;
-use crate::ui::layout::{action_bar, icon_button, primary_action};
+use crate::ui::layout::{ActionKind, action_bar, action_button, icon_button, primary_action};
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, RichText};
@@ -111,10 +111,7 @@ impl SequencingDialogState {
         let paths = self.all_paths();
         self.pairs.clear();
 
-        let mut unpaired = Vec::new();
-        for path in paths {
-            unpaired.push(path);
-        }
+        let mut unpaired = paths;
 
         // Sort by name for consistent pairing
         unpaired.sort_by(|a, b| {
@@ -130,7 +127,6 @@ impl SequencingDialogState {
                 continue;
             }
             let path_i = &unpaired[i];
-            let stem_i = path_i.file_stem().and_then(|s| s.to_str()).unwrap_or("");
 
             // Look for a matching reverse
             let mut found = false;
@@ -139,11 +135,15 @@ impl SequencingDialogState {
                     continue;
                 }
                 let path_j = &unpaired[j];
-                let stem_j = path_j.file_stem().and_then(|s| s.to_str()).unwrap_or("");
 
-                if Self::is_pair(stem_i, stem_j) {
+                if let Some(i_is_forward) = pair_order(path_i, path_j) {
+                    let (forward, reverse) = if i_is_forward {
+                        (path_i, path_j)
+                    } else {
+                        (path_j, path_i)
+                    };
                     self.pairs
-                        .push(SequencingFilePair::paired(path_i.clone(), path_j.clone()));
+                        .push(SequencingFilePair::paired(forward.clone(), reverse.clone()));
                     used[i] = true;
                     used[j] = true;
                     found = true;
@@ -157,29 +157,86 @@ impl SequencingDialogState {
         }
     }
 
-    /// Check if two filenames represent a forward/reverse pair.
-    fn is_pair(a: &str, b: &str) -> bool {
-        let a_lower = a.to_lowercase();
-        let b_lower = b.to_lowercase();
-
-        // Common naming patterns
-        let patterns = [
-            ("_r1_", "_r2_"),
-            ("_1.", "_2."),
-            ("_fwd", "_rev"),
-            ("_forward", "_reverse"),
-            ("_f.", "_r."),
-            (".fwd", ".rev"),
-        ];
-
-        for (fwd, rev) in patterns {
-            if (a_lower.contains(fwd) && b_lower.contains(rev))
-                || (a_lower.contains(rev) && b_lower.contains(fwd))
-            {
-                return true;
-            }
+    pub fn unpair(&mut self, idx: usize) {
+        let Some(pair) = self.pairs.get_mut(idx) else {
+            return;
+        };
+        pair.is_paired = false;
+        if let Some(reverse) = pair.reverse.take() {
+            self.pairs
+                .insert(idx + 1, SequencingFilePair::single(reverse));
         }
-        false
+    }
+}
+
+fn name_tokens(path: &Path) -> (Vec<String>, bool) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let name = name.strip_suffix(".gz").unwrap_or(&name);
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let fastq = matches!(extension, "fastq" | "fq");
+    let stem = if fastq || matches!(extension, "ab1" | "abi") {
+        stem
+    } else {
+        name
+    };
+    (
+        stem.split(['_', '.', '-']).map(str::to_owned).collect(),
+        fastq,
+    )
+}
+
+fn pair_order(a: &Path, b: &Path) -> Option<bool> {
+    let (a, a_fastq) = name_tokens(a);
+    let (b, b_fastq) = name_tokens(b);
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut differing = a.iter().zip(&b).filter(|(x, y)| x != y);
+    let (x, y) = differing.next()?;
+    if differing.next().is_some() {
+        return None;
+    }
+
+    let mut markers = vec![("f", "r"), ("fwd", "rev"), ("forward", "reverse")];
+    // Las muestras Sanger suelen numerarse (muestra_1, muestra_2) sin ser pareja.
+    if a_fastq && b_fastq {
+        markers.extend([("r1", "r2"), ("1", "2")]);
+    }
+    markers.into_iter().find_map(|(forward, reverse)| {
+        if (x.as_str(), y.as_str()) == (forward, reverse) {
+            Some(true)
+        } else if (x.as_str(), y.as_str()) == (reverse, forward) {
+            Some(false)
+        } else {
+            None
+        }
+    })
+}
+
+/// File name cut with "…" at `width`; the full path is in the tooltip.
+fn file_name_label(ui: &mut egui::Ui, path: &Path, width: f32) {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(
+            egui::Label::new(RichText::new(name).size(13.0))
+                .truncate()
+                .show_tooltip_when_elided(false),
+        )
+        .on_hover_text(path.display().to_string());
+    });
+}
+
+fn encoding_label(encoding: QualityEncoding) -> &'static str {
+    match encoding {
+        QualityEncoding::Phred33 => "Phred+33 (Sanger/Illumina 1.8+)",
+        QualityEncoding::Phred64 => "Phred+64 (Illumina 1.3–1.7)",
     }
 }
 
@@ -260,31 +317,30 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                                             ));
                                         }
 
+                                        // Ancho que ocupan los tamaños, flechas y botones.
+                                        let budget = if pair.reverse.is_some() {
+                                            (ui.available_width() - 300.0) / 2.0
+                                        } else {
+                                            ui.available_width() - 220.0
+                                        }
+                                        .max(60.0);
+
                                         // Forward file
-                                        let fwd_name = pair
-                                            .forward
-                                            .file_name()
-                                            .map(|n| n.to_string_lossy().to_string())
-                                            .unwrap_or_else(|| pair.forward.display().to_string());
                                         let fwd_size = std::fs::metadata(&pair.forward)
                                             .map(|m| format_size(m.len()))
                                             .unwrap_or_else(|_| "?".to_string());
-                                        ui.label(RichText::new(fwd_name).size(13.0));
+                                        file_name_label(ui, &pair.forward, budget);
                                         ui.weak(format!("({fwd_size})"));
 
                                         // Reverse file if paired
                                         if let Some(reverse) = &pair.reverse {
-                                            let rev_name = reverse
-                                                .file_name()
-                                                .map(|n| n.to_string_lossy().to_string())
-                                                .unwrap_or_else(|| reverse.display().to_string());
                                             let rev_size = std::fs::metadata(reverse)
                                                 .map(|m| format_size(m.len()))
                                                 .unwrap_or_else(|_| "?".to_string());
                                             ui.label(
                                                 RichText::new("←").size(12.0).color(p.fg_muted),
                                             );
-                                            ui.label(RichText::new(rev_name).size(13.0));
+                                            file_name_label(ui, reverse, budget);
                                             ui.weak(format!("({rev_size})"));
                                         } else {
                                             ui.weak(tr!("(no reverse)", "(sin inversa)"));
@@ -294,10 +350,11 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 if pair.is_paired
-                                                    && icon_button(
+                                                    && action_button(
                                                         ui,
-                                                        "⟳",
                                                         tr!("Unpair", "Desemparejar"),
+                                                        ActionKind::Secondary,
+                                                        true,
                                                     )
                                                     .clicked()
                                                 {
@@ -315,11 +372,8 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                             });
                             (to_unpair, to_remove)
                         };
-                        if let Some(idx) = to_unpair
-                            && let Some(pair) = state.pairs.get_mut(idx)
-                        {
-                            pair.reverse = None;
-                            pair.is_paired = false;
+                        if let Some(idx) = to_unpair {
+                            state.unpair(idx);
                         }
                         if let Some(idx) = to_remove {
                             state.remove_pair(idx);
@@ -390,18 +444,15 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                 ui.horizontal(|ui| {
                     ui.label(tr!("Quality encoding:", "Codificación de calidad:"));
                     egui::ComboBox::from_id_salt("quality_encoding")
-                        .selected_text(format!("{:?}", state.quality_encoding))
+                        .selected_text(encoding_label(state.quality_encoding))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut state.quality_encoding,
-                                QualityEncoding::Phred33,
-                                "Phred+33 (Sanger/Illumina 1.8+)",
-                            );
-                            ui.selectable_value(
-                                &mut state.quality_encoding,
-                                QualityEncoding::Phred64,
-                                "Phred+64 (Illumina 1.3–1.7)",
-                            );
+                            for encoding in [QualityEncoding::Phred33, QualityEncoding::Phred64] {
+                                ui.selectable_value(
+                                    &mut state.quality_encoding,
+                                    encoding,
+                                    encoding_label(encoding),
+                                );
+                            }
                         });
                 });
                 ui.add_space(spacing::SP_SM);
@@ -495,6 +546,152 @@ mod tests {
 
         assert_eq!(state.pairs.len(), 16);
         assert!(state.error.unwrap().contains("1 file"));
+    }
+
+    fn auto_paired(names: &[&str]) -> SequencingDialogState {
+        let mut state = SequencingDialogState::new();
+        state.add_single_files(names.iter().map(PathBuf::from).collect());
+        state.auto_pair();
+        state
+    }
+
+    fn pairs(state: &SequencingDialogState) -> Vec<(String, Option<String>)> {
+        let name = |path: &PathBuf| path.display().to_string();
+        state
+            .pairs
+            .iter()
+            .map(|pair| (name(&pair.forward), pair.reverse.as_ref().map(name)))
+            .collect()
+    }
+
+    #[test]
+    fn auto_pair_matches_only_names_that_differ_in_the_orientation() {
+        let paired = |f: &str, r: &str| (f.to_owned(), Some(r.to_owned()));
+
+        for names in [
+            ["A_forward.ab1", "B_reverse.ab1"],
+            ["sample_10.fastq", "sample_20.fastq"],
+            ["sample_1.ab1", "sample_2.ab1"],
+        ] {
+            let state = auto_paired(&names);
+            assert_eq!(state.pairs.len(), 2, "{names:?}");
+            assert!(state.pairs.iter().all(|pair| !pair.is_paired));
+        }
+
+        let state = auto_paired(&[
+            "B_reverse.ab1",
+            "A_forward.ab1",
+            "A_reverse.ab1",
+            "B_forward.ab1",
+        ]);
+        assert_eq!(
+            pairs(&state),
+            [
+                paired("A_forward.ab1", "A_reverse.ab1"),
+                paired("B_forward.ab1", "B_reverse.ab1"),
+            ]
+        );
+
+        for [forward, reverse] in [
+            ["s_R1_001.fastq.gz", "s_R2_001.fastq.gz"],
+            ["x_1.fastq", "x_2.fastq"],
+            ["A_F.ab1", "A_R.ab1"],
+        ] {
+            let state = auto_paired(&[reverse, forward]);
+            assert_eq!(pairs(&state), [paired(forward, reverse)]);
+        }
+    }
+
+    #[test]
+    fn unpair_keeps_both_files() {
+        let mut state = auto_paired(&["A_F.ab1", "A_R.ab1"]);
+
+        state.unpair(0);
+
+        assert_eq!(state.all_paths().len(), 2);
+        assert_eq!(state.pairs.len(), 2);
+    }
+
+    #[test]
+    fn long_file_names_keep_the_dialog_width() {
+        let width = |pair: SequencingFilePair| {
+            let mut state = SequencingDialogState::new();
+            state.open();
+            state.pairs = vec![pair];
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .with_accessibility_check(false)
+                .with_context_setup(crate::ui::fonts::setup)
+                .build_ui_state(
+                    |ui, state: &mut SequencingDialogState| {
+                        show(ui.ctx(), state);
+                    },
+                    state,
+                );
+            harness.run_steps(5);
+            harness
+                .ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("sequencing_dialog")))
+                .expect("dialog area")
+                .width()
+        };
+        let long = |suffix: &str| PathBuf::from(format!("{}{suffix}.fastq", "sample".repeat(14)));
+
+        let short = width(SequencingFilePair::paired(
+            "sample1.fastq".into(),
+            "sample2.fastq".into(),
+        ));
+        assert!(width(SequencingFilePair::paired(long("_1"), long("_2"))) <= short);
+        assert!(width(SequencingFilePair::single(long("_1"))) <= short);
+    }
+
+    #[test]
+    fn long_file_names_stay_clear_of_the_row_buttons() {
+        use crate::i18n::{Lang, set_lang};
+        use egui_kittest::kittest::Queryable as _;
+        let long = |suffix: &str| PathBuf::from(format!("{}{suffix}.fastq", "sample".repeat(14)));
+
+        for (lang, pair) in Lang::ALL.into_iter().flat_map(|lang| {
+            [
+                (lang, SequencingFilePair::paired(long("_1"), long("_2"))),
+                (lang, SequencingFilePair::single(long("_1"))),
+            ]
+        }) {
+            set_lang(lang);
+            let paired = pair.is_paired;
+            let mut state = SequencingDialogState::new();
+            state.open();
+            state.pairs = vec![pair];
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .with_accessibility_check(false)
+                .with_context_setup(crate::ui::fonts::setup)
+                .build_ui_state(
+                    |ui, state: &mut SequencingDialogState| {
+                        show(ui.ctx(), state);
+                    },
+                    state,
+                );
+            harness.run_steps(5);
+
+            let mut buttons = vec![harness.get_by_label(tr!("Remove", "Eliminar")).rect()];
+            if paired {
+                buttons.push(harness.get_by_label(tr!("Unpair", "Desemparejar")).rect());
+            }
+            let texts = harness
+                .query_all_by_label_contains("sample")
+                .chain(harness.query_all_by_label("(?)"))
+                .chain(harness.query_all_by_label(tr!("(no reverse)", "(sin inversa)")));
+            for text in texts {
+                for button in &buttons {
+                    assert!(
+                        !text.rect().intersects(*button),
+                        "{lang:?}, paired: {paired}"
+                    );
+                }
+            }
+        }
+        set_lang(Lang::En);
     }
 
     #[test]

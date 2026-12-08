@@ -299,6 +299,8 @@ pub enum AlignmentMode {
     Global,
     /// Local alignment (Smith-Waterman).
     Local,
+    /// Semi-global: end gaps are free in both sequences (reads against a template).
+    SemiGlobal,
 }
 
 /// Configuration for pairwise alignment.
@@ -368,6 +370,15 @@ impl AlignmentConfig {
 /// cada merge del MSA añade tres de `Step` (15 B por celda, 600 MB). Por
 /// encima se informa del límite en vez de intentar la reserva.
 pub(crate) const MAX_DP_CELLS: usize = 40_000_000;
+
+/// Producto consulta × objetivo hasta el que la búsqueda local alinea todo.
+const FULL_LOCAL_LIMIT: usize = 4_000_000;
+
+/// Whether the seeded local search stays within `MAX_DP_CELLS` for each window.
+pub(crate) fn local_search_fits(query_len: usize, target_len: usize) -> bool {
+    query_len.saturating_mul(target_len) <= FULL_LOCAL_LIMIT
+        || query_len.saturating_mul(query_len + 64) <= MAX_DP_CELLS
+}
 
 /// Traceback state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,7 +465,7 @@ fn align_pairwise_impl(
                 iy_score[0][j] = i32::MIN;
             }
         }
-        AlignmentMode::Local => {
+        AlignmentMode::Local | AlignmentMode::SemiGlobal => {
             // Local: M starts at 0; gap borders stay MIN so no gap opens for free.
             for row in &mut m_score {
                 row[0] = 0;
@@ -575,6 +586,23 @@ fn align_pairwise_impl(
             }
             (best_i, best_j, best_state)
         }
+        AlignmentMode::SemiGlobal => {
+            // Los huecos finales son gratis: se termina en la mejor celda de la última fila o columna.
+            let mut best = (i32::MIN, n, m, TraceState::Match);
+            let cells = (1..=m).map(|jj| (n, jj)).chain((1..n).map(|ii| (ii, m)));
+            for (ii, jj) in cells {
+                for (score, state) in [
+                    (m_score[ii][jj], TraceState::Match),
+                    (ix_score[ii][jj], TraceState::GapY),
+                    (iy_score[ii][jj], TraceState::GapX),
+                ] {
+                    if score > best.0 {
+                        best = (score, ii, jj, state);
+                    }
+                }
+            }
+            (best.1, best.2, best.3)
+        }
     };
 
     // Traceback
@@ -633,7 +661,7 @@ fn align_pairwise_impl(
             }
             TraceState::GapX => {
                 // gap in target: consume a query residue
-                if i == 0 || (config.mode == AlignmentMode::Local && j == 0) {
+                if i == 0 || (config.mode != AlignmentMode::Global && j == 0) {
                     break;
                 }
                 query_aligned.push(query_bytes[i - 1]);
@@ -662,7 +690,7 @@ fn align_pairwise_impl(
             }
             TraceState::GapY => {
                 // gap in query: consume a target residue
-                if j == 0 || (config.mode == AlignmentMode::Local && i == 0) {
+                if j == 0 || (config.mode != AlignmentMode::Global && i == 0) {
                     break;
                 }
                 query_aligned.push(b'-');
@@ -756,6 +784,9 @@ fn align_pairwise_impl(
             }
             best
         }
+        AlignmentMode::SemiGlobal => m_score[query_end][target_end]
+            .max(ix_score[query_end][target_end])
+            .max(iy_score[query_end][target_end]),
     };
 
     Some(Alignment {
@@ -842,9 +873,8 @@ fn find_best_local_match_impl(
 
     let query_len = query.len();
     let target_len = target.len();
-    let full_alignment_limit = 4_000_000usize;
 
-    if query_len.saturating_mul(target_len) <= full_alignment_limit {
+    if query_len.saturating_mul(target_len) <= FULL_LOCAL_LIMIT {
         let alignment = align_pairwise_optional(&query, &target, &local_config, cancel)?;
         return Some((alignment.score > 0).then_some(alignment));
     }
@@ -910,8 +940,12 @@ fn seed_windows(
     }
 
     let margin = (query_len / 8).clamp(4, 32);
-    let mut candidates = std::collections::BTreeSet::new();
 
+    // Tope para secuencias repetitivas, donde cada posición acierta en cientos de diagonales.
+    const MAX_SEED_VOTES: usize = 200_000;
+    // Votos por diagonal: el tope se queda con las diagonales con más semillas, no con las primeras del objetivo.
+    let mut votes: std::collections::HashMap<isize, u32> = std::collections::HashMap::new();
+    let mut spent = 0;
     'seeds: for target_position in 0..=target_len - k {
         if target_position % 4096 == 0 {
             check_cancel(cancel)?;
@@ -922,18 +956,38 @@ fn seed_windows(
         };
 
         for &query_position in query_positions {
-            let predicted_start = target_position as isize - query_position as isize;
-            let start = (predicted_start - margin as isize).max(0) as usize;
-            let end = (predicted_start + query_len as isize + margin as isize)
-                .min(target_len as isize) as usize;
-
-            if start < end {
-                candidates.insert((start, end));
-            }
-
-            if candidates.len() >= cap {
+            if spent == MAX_SEED_VOTES {
                 break 'seeds;
             }
+            spent += 1;
+            *votes
+                .entry(target_position as isize - query_position as isize)
+                .or_default() += 1;
+        }
+    }
+
+    let mut ranked: Vec<(isize, u32)> = votes.into_iter().collect();
+    ranked.sort_unstable_by_key(|&(diagonal, count)| (std::cmp::Reverse(count), diagonal));
+
+    let mut chosen: Vec<isize> = Vec::new();
+    let mut candidates = std::collections::BTreeSet::new();
+    for (diagonal, _) in ranked {
+        // Las diagonales vecinas (indels) caen en la misma ventana.
+        if chosen
+            .iter()
+            .any(|other| other.abs_diff(diagonal) <= margin)
+        {
+            continue;
+        }
+        let start = (diagonal - margin as isize).max(0) as usize;
+        let end =
+            (diagonal + query_len as isize + margin as isize).min(target_len as isize) as usize;
+        if start < end {
+            chosen.push(diagonal);
+            candidates.insert((start, end));
+        }
+        if candidates.len() >= cap {
+            break;
         }
     }
 
@@ -1005,7 +1059,7 @@ fn find_local_matches_impl(
     let candidates = seed_windows(query.as_bytes(), target.as_bytes(), k, 32, cancel)?;
 
     if candidates.is_empty() {
-        if query_len.saturating_mul(target_len) <= 4_000_000 {
+        if query_len.saturating_mul(target_len) <= FULL_LOCAL_LIMIT {
             let alignment = align_pairwise_optional(&query, &target, &local_config, cancel)?;
             return Some(
                 (alignment.score > 0)
@@ -1262,5 +1316,160 @@ mod tests {
             assert_eq!(best.target_start, 10_000);
             assert_eq!(best.target, target);
         }
+    }
+
+    /// Generador determinista (xorshift64) para las pruebas.
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    fn dna(state: &mut u64, len: usize) -> String {
+        (0..len)
+            .map(|_| char::from(b"ACGT"[(xorshift(state) % 4) as usize]))
+            .collect()
+    }
+
+    #[test]
+    fn best_local_match_ignores_earlier_partial_seeds() {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let query = dna(&mut state, 400);
+        let mut target = String::new();
+        for _ in 0..13 {
+            target.push_str(&query[..11]);
+            target.push_str(&dna(&mut state, 300));
+        }
+        let true_start = target.len();
+        target.push_str(&query);
+        target.push_str(&dna(&mut state, 5900));
+
+        let hit = find_best_local_match(&query, &target, &AlignmentConfig::dna_local()).unwrap();
+
+        assert_eq!(hit.target_start, true_start);
+        assert_eq!(hit.identity, 100.0);
+    }
+
+    /// Óptimo global por enumeración exhaustiva. `prev`: 0 par, 1 hueco en el
+    /// objetivo, 2 hueco en la consulta.
+    fn exhaustive(q: &[u8], t: &[u8], prev: u8, c: &AlignmentConfig) -> i32 {
+        if q.is_empty() && t.is_empty() {
+            return 0;
+        }
+        let gap = |kind| {
+            if prev == kind {
+                -c.gap_extend
+            } else {
+                -c.gap_open
+            }
+        };
+        let mut best = i32::MIN / 2;
+        if !q.is_empty() && !t.is_empty() {
+            best = best.max(c.matrix.score(q[0], t[0]) + exhaustive(&q[1..], &t[1..], 0, c));
+        }
+        if !q.is_empty() && prev != 2 {
+            best = best.max(gap(1) + exhaustive(&q[1..], t, 1, c));
+        }
+        if !t.is_empty() && prev != 1 {
+            best = best.max(gap(2) + exhaustive(q, &t[1..], 2, c));
+        }
+        best
+    }
+
+    #[test]
+    fn semiglobal_matches_exhaustive_search() {
+        let configs = [
+            (SubstitutionMatrix::NUC_4_4, 10, 1),
+            (SubstitutionMatrix::DNA_SIMPLE, 1, 1),
+            (SubstitutionMatrix::NUC_4_4, 2, 3),
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        for case in 0..300 {
+            let (matrix, gap_open, gap_extend) = configs[case % configs.len()];
+            let config = AlignmentConfig {
+                matrix,
+                gap_open,
+                gap_extend,
+                mode: AlignmentMode::SemiGlobal,
+            };
+            let n = 1 + (xorshift(&mut state) % 5) as usize;
+            let m = 1 + (xorshift(&mut state) % 5) as usize;
+            let q = dna(&mut state, n);
+            let t = dna(&mut state, m);
+
+            let mut expected = i32::MIN;
+            for i1 in 0..=n {
+                for i2 in i1..=n {
+                    for j1 in 0..=m {
+                        for j2 in j1..=m {
+                            if (i1 == 0 || j1 == 0) && (i2 == n || j2 == m) && (i1 < i2 || j1 < j2)
+                            {
+                                expected = expected.max(exhaustive(
+                                    &q.as_bytes()[i1..i2],
+                                    &t.as_bytes()[j1..j2],
+                                    0,
+                                    &config,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let a = align_pairwise(&q, &t, &config);
+            let context = format!("{q}/{t} {gap_open}/{gap_extend}: {a:?}");
+            assert_eq!(a.score, expected, "{context}");
+
+            let mut rescored = 0;
+            let mut prev = 0;
+            for (x, y) in a.query_aligned.bytes().zip(a.target_aligned.bytes()) {
+                let kind = match (x, y) {
+                    (_, b'-') => 1,
+                    (b'-', _) => 2,
+                    _ => 0,
+                };
+                rescored += if kind == 0 {
+                    config.matrix.score(x, y)
+                } else if prev == kind {
+                    -gap_extend
+                } else {
+                    -gap_open
+                };
+                prev = kind;
+            }
+            assert_eq!(rescored, a.score, "{context}");
+            assert_eq!(
+                a.query_aligned.replace('-', ""),
+                q[a.query_start..a.query_end],
+                "{context}"
+            );
+            assert_eq!(
+                a.target_aligned.replace('-', ""),
+                t[a.target_start..a.target_end],
+                "{context}"
+            );
+            assert!(a.query_start == 0 || a.target_start == 0, "{context}");
+            assert!(a.query_end == n || a.target_end == m, "{context}");
+        }
+    }
+
+    #[test]
+    fn semiglobal_aligns_a_partial_read_without_end_penalties() {
+        let config = AlignmentConfig {
+            mode: AlignmentMode::SemiGlobal,
+            ..AlignmentConfig::default()
+        };
+        let a = align_pairwise("CCCCACGTACGTAC", "ACGTACGTACGGGG", &config);
+        assert_eq!(a.score, 50);
+        assert_eq!(a.query_start, 4);
+        assert_eq!(a.target_end, 10);
+    }
+
+    #[test]
+    fn local_search_fits_rejects_long_queries() {
+        assert!(local_search_fits(6000, 50_000));
+        assert!(!local_search_fits(7000, 50_000));
+        assert!(local_search_fits(7000, 500));
     }
 }

@@ -22,7 +22,6 @@ impl GenoTools {
 
         let name = match self.tabs.get(index) {
             Some(Tab::Sequence(document)) => document.data.sequence.name.clone(),
-            Some(Tab::SequenceEditor(state)) => state.document.data.sequence.name.clone(),
 
             _ => {
                 self.pending_close = None;
@@ -83,7 +82,6 @@ impl GenoTools {
 
         match choice {
             Some(Choice::Export) => {
-                self.editor_to_document(index);
                 self.active = index;
 
                 self.export_active();
@@ -103,7 +101,6 @@ impl GenoTools {
             }
 
             Some(Choice::SaveSession) => {
-                self.editor_to_document(index);
                 self.active = index;
 
                 match self.save_session_active(false) {

@@ -1,9 +1,7 @@
 use super::*;
 
-use crate::analysis::sequencing::PairedConsensus;
 use crate::ui::layout;
 use crate::ui::overlay;
-use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::sequencing_results_page::OpenSequenceRequest;
 use crate::ui::window_frame::WindowFrame;
 
@@ -55,23 +53,6 @@ impl GenoTools {
                 self.error = Some(format!("{}: {error}", home::file_name(&path),));
             }
         }
-    }
-
-    /// Open a sequence editor tab from a paired consensus result.
-    ///
-    /// The consensus has no chromatogram of its own, so the editor is opened
-    /// without a trace instead of pairing it with the forward read's trace.
-    pub(super) fn open_sequence_editor(&mut self, paired: PairedConsensus) {
-        let name = trf!(
-            "{} (consensus)",
-            "{} (consenso)",
-            paired.sequence.chars().take(20).collect::<String>()
-        );
-
-        let state = SequenceEditorState::from_sequence(paired.sequence, name);
-
-        self.tabs.push(Tab::SequenceEditor(Box::new(state)));
-        self.active = self.tabs.len() - 1;
     }
 
     /// Open a sequence produced by the sequencing results page in the normal
@@ -376,10 +357,6 @@ impl GenoTools {
             return;
         };
 
-        if matches!(choice, Choice::SaveSession) {
-            self.convert_dirty_editors();
-        }
-
         match choice {
             Choice::SaveSession => match self.save_session_active(false) {
                 Ok(true) => {
@@ -543,8 +520,6 @@ impl GenoTools {
     }
 
     pub(super) fn save_all(&mut self) {
-        self.convert_dirty_editors();
-
         let dirty_indices: Vec<usize> = self
             .tabs
             .iter()

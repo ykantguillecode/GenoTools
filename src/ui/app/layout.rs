@@ -80,13 +80,6 @@ impl GenoTools {
                     5u8.hash(&mut hasher);
                     state.report.dataset_name.hash(&mut hasher);
                 }
-                Tab::SequenceEditor(state) => {
-                    6u8.hash(&mut hasher);
-                    state.document.data.sequence.name.hash(&mut hasher);
-                    let dirty = state.document.is_dirty();
-                    any_unsaved |= dirty;
-                    dirty.hash(&mut hasher);
-                }
             }
         }
 
@@ -423,7 +416,6 @@ impl eframe::App for GenoTools {
 
         let mut new_document: Option<Document> = None;
         let mut open_sequence: Option<sequencing_results_page::OpenSequenceRequest> = None;
-        let mut open_editor = None;
 
         // Central panel: Document content only
         // Las zonas del documento llegan hasta los bordes.
@@ -444,7 +436,7 @@ impl eframe::App for GenoTools {
                 };
                 egui::Frame::new().inner_margin(pad).show(ui, |ui| {
                     if let Some(error) = &self.error {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             let p = palette(ui);
                             ui.colored_label(p.danger, error);
 
@@ -489,7 +481,6 @@ impl eframe::App for GenoTools {
             let is_alignment_results =
                 matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
             let is_msa_results = matches!(self.tabs.get(index), Some(Tab::MsaResults(_)));
-            let is_sequence_editor = matches!(self.tabs.get(index), Some(Tab::SequenceEditor(_)));
 
             if is_home {
                 home::content(ui, self, &mut action);
@@ -547,28 +538,12 @@ impl eframe::App for GenoTools {
                 if close_tab {
                     self.close_tab(index);
                 }
-            } else if is_sequence_editor {
-                let mut open_as_document = false;
-                if let Some(Tab::SequenceEditor(state)) = self.tabs.get_mut(index) {
-                    open_as_document = crate::ui::layout::action_button(
-                        ui,
-                        tr!("Open as document", "Abrir como documento"),
-                        crate::ui::layout::ActionKind::Secondary,
-                        true,
-                    )
-                    .clicked();
-                    crate::ui::sequence_editor::show(ui, state);
-                }
-                if open_as_document {
-                    self.editor_to_document(index);
-                }
             } else {
                 // Sequencing results tab
                 let mut close_tab = false;
                 if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
                     close_tab = sequencing_results_page::show(ui, state);
                     open_sequence = state.take_open_request();
-                    open_editor = state.take_editor_request();
                 }
 
                 if close_tab {
@@ -579,9 +554,6 @@ impl eframe::App for GenoTools {
 
         if let Some(request) = open_sequence {
             self.open_sequence_in_viewer(request);
-        }
-        if let Some(paired) = open_editor {
-            self.open_sequence_editor(paired);
         }
 
         // Antes de abrir documentos nuevos, que cambian la pestaña activa.

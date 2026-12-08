@@ -8,7 +8,7 @@ use crate::ui::sequence_page;
 use crate::ui::seqview::Document;
 use eframe::egui::{self, FontId};
 
-/// State for the sequence editor tab.
+/// State of the sequence + chromatogram view of one read.
 pub struct SequenceEditorState {
     /// The document being edited.
     pub document: Box<Document>,
@@ -24,23 +24,9 @@ impl SequenceEditorState {
         self.document.view.selection()
     }
 
-    /// Create an editor for a sequence without a chromatogram.
-    pub fn from_sequence(sequence: String, name: String) -> Self {
-        Self::from_parts(None, sequence, Vec::new(), name)
-    }
-
     /// Create an editor from a single ABI read.
     pub fn from_read(
         chromatogram: ChromatogramData,
-        sequence: String,
-        quality: Vec<u8>,
-        name: String,
-    ) -> Self {
-        Self::from_parts(Some(chromatogram), sequence, quality, name)
-    }
-
-    fn from_parts(
-        chromatogram: Option<ChromatogramData>,
         sequence: String,
         quality: Vec<u8>,
         name: String,
@@ -53,7 +39,7 @@ impl SequenceEditorState {
         // Referencia para detectar ediciones: sin cambios no hay nada que perder.
         document.mark_saved();
 
-        let chromatogram = chromatogram.filter(|chrom| {
+        let chromatogram = Some(chromatogram).filter(|chrom| {
             !chrom.base_positions.is_empty()
                 && (!chrom.a.is_empty()
                     || !chrom.c.is_empty()
@@ -85,7 +71,7 @@ impl SequenceEditorState {
     }
 }
 
-/// Show the sequence editor tab.
+/// Show the sequence editor.
 pub fn show(ui: &mut egui::Ui, state: &mut SequenceEditorState) {
     state.document.flush_analysis(ui.ctx());
 
@@ -108,10 +94,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut SequenceEditorState) {
 
         if state.show_chromatogram && state.chromatogram_viewer.is_some() {
             ui.separator();
-            ui.weak(tr!(
-                "Traces: A=Green, C=Blue, G=Black, T=Red",
-                "Traces: A=Verde, C=Azul, G=Negro, T=Rojo"
-            ));
+            // En oscuro la traza G es casi blanca.
+            ui.weak(if ui.visuals().dark_mode {
+                tr!(
+                    "Traces: A=green, C=blue, G=white, T=red",
+                    "Trazas: A=verde, C=azul, G=blanco, T=rojo"
+                )
+            } else {
+                tr!(
+                    "Traces: A=green, C=blue, G=black, T=red",
+                    "Trazas: A=verde, C=azul, G=negro, T=rojo"
+                )
+            });
         }
     });
 
@@ -146,15 +140,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut SequenceEditorState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn consensus_without_traces_opens_in_sequence_view() {
-        let state = SequenceEditorState::from_sequence("ACGT".to_owned(), "demo".to_owned());
-
-        assert_eq!(state.document.data.sequence.residues, "ACGT");
-        assert!(state.chromatogram_viewer.is_none());
-        assert!(!state.show_chromatogram);
-    }
 
     #[test]
     fn read_with_traces_builds_the_chromatogram_view() {

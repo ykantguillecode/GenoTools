@@ -409,6 +409,14 @@ fn run_find_similar(
     cancel: &AtomicBool,
     progress: &Arc<AtomicU32>,
 ) -> JobResult {
+    if !alignment::local_search_fits(job.query.len(), job.target.len()) {
+        return JobResult::Failed(trf!(
+            "The query is too long to search for similar regions ({} residues; each candidate window would exceed {} cells). Select a shorter region and use pairwise alignment.",
+            "La consulta es demasiado larga para buscar regiones similares ({} residuos; cada ventana candidata superaría {} celdas). Selecciona una región más corta y usa el alineamiento por pares.",
+            job.query.len(),
+            MAX_DP_CELLS
+        ));
+    }
     progress.store(10, Ordering::Relaxed);
     let config = match job.kind {
         SeqKind::Protein => AlignmentConfig::protein_local(),

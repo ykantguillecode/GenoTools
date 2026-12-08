@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::analysis::alignment;
 use crate::analysis::iupac::reverse_complement;
 use crate::analysis::sequencing::histogram::{GcHistogram, LengthHistogram, QualityHistogram};
-use crate::analysis::sequencing::report::{ConsensusSequence, PairedConsensus, SequencingReadView};
+use crate::analysis::sequencing::report::{PairedConsensus, SequencingReadView};
 use crate::analysis::sequencing::{
     CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, SequencingOptions,
-    SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning,
+    SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning, consensus,
 };
 use crate::formats::abi::{open_abi, read_base_calls};
 use crate::formats::fastq::{FastqReader, FastqRecord, open_fastq};
@@ -35,8 +35,8 @@ pub struct SequencingAccumulator {
     cycle_n: Vec<u64>,
     cycle_other: Vec<u64>,
     cycle_sum_error: Vec<f64>,
-    // For consensus: track quality per cycle
-    cycle_quality_sum: Vec<u64>, // Divided by `cycle_reads` for consensus quality
+    // Muestra de lecturas FASTQ para el consenso alineado
+    consensus_sample: consensus::ReadSample,
     // Histograms
     quality_hist: QualityHistogram,
     length_hist: LengthHistogram,
@@ -82,8 +82,7 @@ impl SequencingAccumulator {
             cycle_n: vec![0; MAX_TRACKED_CYCLES],
             cycle_other: vec![0; MAX_TRACKED_CYCLES],
             cycle_sum_error: vec![0.0; MAX_TRACKED_CYCLES],
-            // Consensus tracking
-            cycle_quality_sum: vec![0; MAX_TRACKED_CYCLES],
+            consensus_sample: consensus::ReadSample::default(),
             quality_hist: QualityHistogram::new(),
             length_hist: LengthHistogram::new(10000),
             gc_hist: GcHistogram::new(),
@@ -103,7 +102,6 @@ impl SequencingAccumulator {
     fn process_any(
         &mut self,
         path: &Path,
-        own: Option<&mut SequencingAccumulator>,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
@@ -113,8 +111,8 @@ impl SequencingAccumulator {
             .unwrap_or_default();
 
         match ext.as_str() {
-            "fastq" | "fq" | "gz" => self.process_file(path, own, cancel, progress),
-            "ab1" | "abi" => self.process_abi_file(path, own, cancel, progress),
+            "fastq" | "fq" | "gz" => self.process_file(path, cancel, progress),
+            "ab1" | "abi" => self.process_abi_file(path, cancel, progress),
             _ => Err(trf!(
                 "Unsupported format: .{ext}",
                 "Formato no soportado: .{ext}"
@@ -126,7 +124,6 @@ impl SequencingAccumulator {
     pub fn process_file(
         &mut self,
         path: &Path,
-        mut own: Option<&mut SequencingAccumulator>,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
@@ -158,9 +155,8 @@ impl SequencingAccumulator {
             }
 
             self.process_record(&record);
-            if let Some(own) = own.as_deref_mut() {
-                own.process_record(&record);
-            }
+            self.consensus_sample
+                .offer(&record.sequence, &record.qualities);
             file_reads += 1;
             file_bases += record.sequence.len() as u64;
 
@@ -223,7 +219,6 @@ impl SequencingAccumulator {
     pub fn process_abi_file(
         &mut self,
         path: &Path,
-        own: Option<&mut SequencingAccumulator>,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
@@ -263,12 +258,10 @@ impl SequencingAccumulator {
         };
 
         self.process_record(&record);
-        if let Some(own) = own {
-            own.process_record(&record);
-        }
 
         self.read_views.push(SequencingReadView {
             name: record.id.clone(),
+            path: path.to_path_buf(),
             sequence: record.sequence.clone(),
             quality: record.qualities.clone(),
             chromatogram: (!chromatogram.base_positions.is_empty()).then_some(chromatogram),
@@ -366,8 +359,6 @@ impl SequencingAccumulator {
             if i < MAX_TRACKED_CYCLES {
                 self.cycle_reads[i] += 1;
                 self.cycle_sum_error[i] += p_err;
-                // Store quality for consensus quality calculation
-                self.cycle_quality_sum[i] += u64::from(q);
                 match base {
                     b'A' => self.cycle_a[i] += 1,
                     b'C' => self.cycle_c[i] += 1,
@@ -493,96 +484,6 @@ impl SequencingAccumulator {
             .unwrap_or(tr!("Sequencing", "Secuenciación"))
             .to_string();
 
-        // Compute consensus sequence
-        let consensus = if !cycles.is_empty() {
-            let num_cycles = cycles.len();
-            let mut sequence = String::with_capacity(num_cycles);
-            let mut quality = Vec::with_capacity(num_cycles);
-            let mut confidence = Vec::with_capacity(num_cycles);
-            let mut coverage = Vec::with_capacity(num_cycles);
-            let mut ambiguities = Vec::with_capacity(num_cycles);
-
-            for i in 0..num_cycles {
-                let reads = self.cycle_reads[i];
-                if reads == 0 {
-                    sequence.push('N');
-                    quality.push(0.0);
-                    confidence.push(0.0);
-                    coverage.push(0);
-                    ambiguities.push('N');
-                    continue;
-                }
-
-                // Base counts at this position
-                let a = self.cycle_a[i];
-                let c = self.cycle_c[i];
-                let g = self.cycle_g[i];
-                let t = self.cycle_t[i];
-                let n = self.cycle_n[i];
-
-                // Find top two bases
-                let mut counts = [('A', a), ('C', c), ('G', g), ('T', t), ('N', n)];
-                counts.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
-
-                let (top_base, top_count) = counts[0];
-                let second_count = counts[1].1;
-
-                // Consensus base
-                let consensus_base = if top_count == 0 || top_base == 'N' {
-                    'N'
-                } else {
-                    top_base
-                };
-                sequence.push(consensus_base);
-
-                // Coverage
-                coverage.push(reads);
-
-                // Consensus quality: mean quality of reads supporting the consensus base
-                // For simplicity, use mean quality of all reads at this position
-                let mean_q = if reads > 0 {
-                    self.cycle_quality_sum[i] as f32 / reads as f32
-                } else {
-                    0.0
-                };
-                quality.push(mean_q);
-
-                // Confidence: fraction of reads matching consensus
-                let conf = if reads > 0 {
-                    top_count as f32 / reads as f32
-                } else {
-                    0.0
-                };
-                confidence.push(conf);
-
-                // Ambiguity: if second base is close, mark with IUPAC code
-                let ambiguity = if second_count == 0 {
-                    consensus_base // No ambiguity
-                } else {
-                    // Check if second base is significant (> 20% or close to top)
-                    let ratio = second_count as f32 / top_count as f32;
-                    if ratio > 0.2 {
-                        // Mixed base - use IUPAC ambiguity code
-                        iupac_ambiguity(top_base, counts[1].0)
-                    } else {
-                        consensus_base
-                    }
-                };
-                ambiguities.push(ambiguity);
-            }
-
-            Some(ConsensusSequence {
-                sequence,
-                length: num_cycles,
-                quality,
-                confidence,
-                coverage,
-                ambiguities,
-            })
-        } else {
-            None
-        };
-
         SequencingReport {
             dataset_name,
             files: self.file_summaries,
@@ -607,56 +508,22 @@ impl SequencingAccumulator {
                 count: self.gc_hist.total,
             },
             warnings: self.warnings,
-            consensus,
+            consensus: None,
             reads: self.read_views,
             paired_consensuses: Vec::new(),
         }
     }
 }
 
-/// IUPAC ambiguity codes for mixed bases.
-fn iupac_ambiguity(b1: char, b2: char) -> char {
-    use std::collections::HashSet;
-    let mut bases = HashSet::new();
-    bases.insert(b1);
-    bases.insert(b2);
-    match bases.len() {
-        1 => b1,
-        2 => {
-            if bases.contains(&'A') && bases.contains(&'G') {
-                'R'
-            } else if bases.contains(&'C') && bases.contains(&'T') {
-                'Y'
-            } else if bases.contains(&'G') && bases.contains(&'C') {
-                'S'
-            } else if bases.contains(&'A') && bases.contains(&'T') {
-                'W'
-            } else if bases.contains(&'G') && bases.contains(&'T') {
-                'K'
-            } else if bases.contains(&'A') && bases.contains(&'C') {
-                'M'
-            } else {
-                'N'
-            }
-        }
-        _ => 'N',
-    }
-}
-
-/// Consensus of one input file on its own, if it has one.
-type FileConsensus = (PathBuf, Option<ConsensusSequence>);
-
-/// Analyze multiple sequencing files (FASTQ and/or ABI). Files listed in `keep`
-/// also get their own consensus, from the same read.
+/// Analyze multiple sequencing files (FASTQ and/or ABI).
 fn analyze_paths(
     paths: &[PathBuf],
-    keep: &[PathBuf],
     options: &SequencingOptions,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(SequencingProgress),
-) -> Result<(SequencingReport, Vec<FileConsensus>), String> {
+) -> Result<SequencingReport, String> {
     let mut accumulator = SequencingAccumulator::new(options.clone(), paths);
-    let mut kept = Vec::new();
+    let mut skipped: Vec<(PathBuf, String)> = Vec::new();
 
     for path in paths {
         progress(SequencingProgress {
@@ -668,17 +535,24 @@ fn analyze_paths(
             phase: tr!("Reading", "Leyendo").to_string(),
         });
 
-        let mut own = keep
-            .contains(path)
-            .then(|| SequencingAccumulator::new(options.clone(), &[]));
-        accumulator.process_any(path, own.as_mut(), cancel, progress)?;
-        if let Some(own) = own {
-            kept.push((path.clone(), own.finalize().consensus));
+        let reads_before = accumulator.reads;
+        if let Err(error) = accumulator.process_any(path, cancel, progress) {
+            // Solo se omite un archivo que no aportó lecturas; uno roto a mitad ya cuenta en los totales.
+            if cancel.load(Ordering::Relaxed) || accumulator.reads != reads_before {
+                return Err(error);
+            }
+            skipped.push((path.clone(), error));
         }
 
         if cancel.load(Ordering::Relaxed) {
             return Err(tr!("Cancelled", "Cancelado").to_string());
         }
+    }
+
+    if accumulator.reads == 0
+        && let Some((_, error)) = skipped.first()
+    {
+        return Err(error.clone());
     }
 
     progress(SequencingProgress {
@@ -690,7 +564,37 @@ fn analyze_paths(
         phase: tr!("Finishing", "Finalizando").to_string(),
     });
 
-    Ok((accumulator.finalize(), kept))
+    let sample = std::mem::take(&mut accumulator.consensus_sample);
+    let mut report = accumulator.finalize();
+    report
+        .warnings
+        .extend(skipped.into_iter().map(|(path, error)| {
+            // El aviso ya nombra el archivo: se quita el «archivo {ruta}: » del analizador.
+            let reason = match error.split_once(&format!("{}: ", path.display())) {
+                Some((_, rest)) => rest.to_string(),
+                None => error,
+            };
+            SequencingWarning::FileSkipped { path, reason }
+        }));
+    // Hay lecturas FASTQ: la muestra solo contiene esas, así que el consenso es válido también junto a archivos ABI.
+    if report.totals.reads > report.reads.len() as u64 {
+        match consensus::aligned_consensus(sample, cancel) {
+            None => return Err(tr!("Cancelled", "Cancelado").to_string()),
+            Some(Ok(consensus)) => {
+                if consensus.reads_used * 10 < consensus.reads_sampled * 9 {
+                    report.warnings.push(SequencingWarning::ConsensusPartial {
+                        used: consensus.reads_used,
+                        sampled: consensus.reads_sampled,
+                    });
+                }
+                report.consensus = Some(consensus);
+            }
+            Some(Err(reason)) => report
+                .warnings
+                .push(SequencingWarning::ConsensusSkipped { reason }),
+        }
+    }
+    Ok(report)
 }
 
 /// Analyze paired sequencing files and generate paired consensuses.
@@ -712,23 +616,7 @@ pub fn analyze_paired_paths(
         })
         .collect();
 
-    let keep: Vec<PathBuf> = pairs
-        .iter()
-        .filter(|p| p.is_paired)
-        .filter_map(|p| {
-            p.reverse
-                .as_ref()
-                .map(|rev| [p.forward.clone(), rev.clone()])
-        })
-        .flatten()
-        .collect();
-
-    let (mut report, kept) = analyze_paths(&all_paths, &keep, options, cancel, progress)?;
-    let consensus_of = |path: &Path| {
-        kept.iter()
-            .find(|(kept, _)| kept == path)
-            .and_then(|(_, consensus)| consensus.clone())
-    };
+    let mut report = analyze_paths(&all_paths, options, cancel, progress)?;
 
     // Now generate paired consensuses for each pair
     let mut paired_consensuses = Vec::new();
@@ -737,11 +625,24 @@ pub fn analyze_paired_paths(
         if pair.is_paired
             && let Some(reverse_path) = &pair.reverse
         {
-            let result = paired_consensus(
-                consensus_of(&pair.forward),
-                consensus_of(reverse_path),
-                cancel,
-            );
+            let read_of = |path: &Path| report.reads.iter().find(|read| read.path == path);
+            let skipped = report.warnings.iter().any(|warning| {
+                matches!(warning, SequencingWarning::FileSkipped { path, .. }
+                    if *path == pair.forward || path == reverse_path)
+            });
+            let result = match (read_of(&pair.forward), read_of(reverse_path)) {
+                (Some(forward), Some(reverse)) => paired_consensus(forward, reverse, cancel),
+                _ if skipped => Err(tr!(
+                    "one of the files was skipped",
+                    "se omitió uno de los dos archivos"
+                )
+                .to_owned()),
+                _ => Err(tr!(
+                    "paired consensus is only built for Sanger (.ab1/.abi) pairs",
+                    "el consenso pareado solo se calcula para parejas Sanger (.ab1/.abi)"
+                )
+                .to_owned()),
+            };
             match result {
                 Ok(paired_consensus) => paired_consensuses.push(paired_consensus),
                 Err(_) if cancel.load(Ordering::Relaxed) => {
@@ -760,28 +661,54 @@ pub fn analyze_paired_paths(
     Ok(report)
 }
 
-/// Merge the consensuses of a forward/reverse pair.
+const MOTT_CUTOFF: f64 = 0.05;
+const MIN_TRIMMED_LEN: usize = 20;
+
+/// Tramo [inicio, fin) que conserva el recorte de Mott modificado (límite de error 0,05, como phred -trim_alt).
+fn mott_trim(quality: &[u8], cutoff: f64) -> (usize, usize) {
+    let (mut start, mut sum, mut best) = (0, 0.0, 0.0);
+    let mut kept = (0, 0);
+    for (index, &q) in quality.iter().enumerate() {
+        sum += cutoff - crate::analysis::sequencing::quality::phred_to_error_prob(q);
+        if sum <= 0.0 {
+            sum = 0.0;
+            start = index + 1;
+        } else if sum > best {
+            best = sum;
+            kept = (start, index + 1);
+        }
+    }
+    kept
+}
+
+fn trimmed(read: &SequencingReadView) -> Result<(&str, Vec<f32>), String> {
+    let (start, end) = mott_trim(&read.quality, MOTT_CUTOFF);
+    if end - start < MIN_TRIMMED_LEN {
+        return Err(trf!(
+            "{}: fewer than 20 bases left after quality trimming",
+            "{}: quedan menos de 20 bases tras el recorte por calidad",
+            read.name
+        ));
+    }
+    let quality = read.quality[start..end].iter().map(|&q| f32::from(q));
+    Ok((&read.sequence[start..end], quality.collect()))
+}
+
 fn paired_consensus(
-    forward: Option<ConsensusSequence>,
-    reverse: Option<ConsensusSequence>,
+    forward: &SequencingReadView,
+    reverse: &SequencingReadView,
     cancel: &AtomicBool,
 ) -> Result<PairedConsensus, String> {
-    let forward_consensus =
-        forward.ok_or(tr!("No forward consensus", "No hay consenso directo"))?;
-    let reverse_consensus =
-        reverse.ok_or(tr!("No reverse consensus", "No hay consenso inverso"))?;
+    let (forward_seq, forward_quality) = trimmed(forward)?;
+    let (reverse_seq, mut reverse_quality) = trimmed(reverse)?;
 
-    // Reverse complement the reverse consensus
-    let reverse_complement_seq = reverse_complement(&reverse_consensus.sequence, false);
-    let mut reverse_complement_quality = reverse_consensus.quality.clone();
-    reverse_complement_quality.reverse();
-    let mut reverse_complement_confidence = reverse_consensus.confidence.clone();
-    reverse_complement_confidence.reverse();
+    let reverse_complement_seq = reverse_complement(reverse_seq, false);
+    reverse_quality.reverse();
 
     // Align forward and reverse complement
     let config = alignment::AlignmentConfig::default(); // dna_global
     let alignment = alignment::align_pairwise_cancellable(
-        &forward_consensus.sequence,
+        forward_seq,
         &reverse_complement_seq,
         &config,
         cancel,
@@ -790,16 +717,17 @@ fn paired_consensus(
 
     // Build consensus from alignment
     let (consensus_seq, consensus_qual, consensus_conf, consensus_cov) = build_paired_consensus(
-        &forward_consensus.sequence,
-        &forward_consensus.quality,
-        &forward_consensus.confidence,
+        forward_seq,
+        &forward_quality,
+        &vec![1.0; forward_seq.len()],
         &reverse_complement_seq,
-        &reverse_complement_quality,
-        &reverse_complement_confidence,
+        &reverse_quality,
+        &vec![1.0; reverse_complement_seq.len()],
         &alignment,
     );
 
-    Ok(crate::analysis::sequencing::report::PairedConsensus {
+    Ok(PairedConsensus {
+        name: format!("{} + {}", forward.name, reverse.name),
         sequence: consensus_seq,
         quality: consensus_qual,
         confidence: consensus_conf,
@@ -864,6 +792,12 @@ fn build_paired_consensus(
                 (fwd_base, fwd_q, fwd_c)
             } else {
                 (rev_base, rev_q, rev_c)
+            };
+            // Si las lecturas discrepan, la base elegida es menos fiable.
+            let conf = if fwd_base == rev_base {
+                conf
+            } else {
+                conf * 0.5
             };
 
             consensus_seq.push(base);
@@ -986,8 +920,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut progress = |_progress: SequencingProgress| {};
 
-        analyze_paths(&paths, &[], &options, &cancel, &mut progress)
-            .map(|(report, _)| report)
+        analyze_paths(&paths, &options, &cancel, &mut progress)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
     }
 
@@ -1038,6 +971,121 @@ mod tests {
         Ok(())
     }
 
+    fn random_dna(state: &mut u64, len: usize) -> String {
+        (0..len)
+            .map(|_| {
+                *state ^= *state << 13;
+                *state ^= *state >> 7;
+                *state ^= *state << 17;
+                char::from(b"ACGT"[(*state % 4) as usize])
+            })
+            .collect()
+    }
+
+    fn analyze_reads(
+        name: &str,
+        reads: &[String],
+    ) -> Result<SequencingReport, Box<dyn std::error::Error>> {
+        let path = temporary_path(name);
+        let fastq: String = reads
+            .iter()
+            .map(|read| format!("@r\n{read}\n+\n{}\n", "0".repeat(read.len())))
+            .collect();
+        std::fs::write(&path, fastq)?;
+
+        let result = analyze_one(&path);
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+
+    #[test]
+    fn aligned_consensus_recovers_the_template() -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let template = random_dna(&mut state, 120);
+        let mut reads: Vec<String> = (0..22)
+            .map(|i| {
+                let mut read = template.clone().into_bytes();
+                let substituted = (i * 13 + 5) % 120;
+                read[substituted] = if read[substituted] == b'A' {
+                    b'C'
+                } else {
+                    b'A'
+                };
+                read.remove((i * 7 + 3) % 120);
+                read.insert((i * 11 + 1) % 119, b'G');
+                let mut read: String = read.into_iter().map(char::from).collect();
+                if i % 5 == 4 {
+                    read = read[10..90].to_string();
+                }
+                if i % 3 == 2 {
+                    read = reverse_complement(&read, false);
+                }
+                read
+            })
+            .collect();
+        reads.push(format!(
+            "{template}{}",
+            reverse_complement(&template, false)
+        ));
+        reads.push(random_dna(&mut state, 120));
+        reads.push(random_dna(&mut state, 120));
+
+        let report = analyze_reads("aligned.fastq", &reads)?;
+
+        let consensus = report.consensus.ok_or("no consensus")?;
+        assert_eq!(consensus.sequence, template);
+        assert_eq!(consensus.reads_used, 23);
+        assert_eq!(consensus.reads_sampled, 25);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let length = consensus.sequence.len();
+        assert_eq!(consensus.quality.len(), length);
+        assert_eq!(consensus.confidence.len(), length);
+        assert_eq!(consensus.coverage.len(), length);
+        assert_eq!(consensus.ambiguities.len(), length);
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_reads_give_no_consensus() -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        let reads: Vec<String> = (0..8).map(|_| random_dna(&mut state, 80)).collect();
+
+        let report = analyze_reads("unrelated.fastq", &reads)?;
+
+        assert!(report.consensus.is_none());
+        assert!(matches!(
+            &report.warnings[..],
+            [SequencingWarning::ConsensusSkipped { reason }] if reason.contains('8')
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn reads_longer_than_the_limit_are_not_sampled() -> Result<(), Box<dyn std::error::Error>> {
+        let read = "A".repeat(consensus::MAX_READ_LEN + 1);
+
+        let report = analyze_reads("long.fastq", &[read.clone(), read])?;
+
+        assert!(report.consensus.is_none());
+        assert!(matches!(
+            report.warnings[..],
+            [SequencingWarning::ConsensusSkipped { .. }]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn abi_run_has_no_run_level_consensus() -> Result<(), Box<dyn std::error::Error>> {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1/A_forward.ab1");
+
+        let report = analyze_one(&path)?;
+
+        assert!(report.consensus.is_none());
+        assert_eq!(report.reads.len(), 1);
+        Ok(())
+    }
+
     #[test]
     fn processed_bytes_match_the_file_size_on_disk() -> Result<(), Box<dyn std::error::Error>> {
         let path = temporary_path("bytes.fastq.gz");
@@ -1051,7 +1099,7 @@ mod tests {
         let mut accumulator = SequencingAccumulator::new(SequencingOptions::default(), &paths);
         let cancel = AtomicBool::new(false);
         for input in &paths {
-            accumulator.process_any(input, None, &cancel, &mut |_| {})?;
+            accumulator.process_any(input, &cancel, &mut |_| {})?;
         }
         let _ = std::fs::remove_file(&path);
 
@@ -1060,28 +1108,142 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn paired_consensus_matches_single_file_analysis() -> Result<(), Box<dyn std::error::Error>> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1");
-        let (forward, reverse) = (root.join("A_forward.ab1"), root.join("A_reverse.ab1"));
-        let cancel = AtomicBool::new(false);
-        let pair = crate::analysis::sequencing::SequencingFilePair::paired(
-            forward.clone(),
-            reverse.clone(),
+    fn analyze_with_bad_file(
+        name: &str,
+        bad: &str,
+    ) -> Result<SequencingReport, Box<dyn std::error::Error>> {
+        let paths = [
+            temporary_path(&format!("{name}-bad.fastq")),
+            temporary_path(&format!("{name}-good.fastq")),
+        ];
+        std::fs::write(&paths[0], bad)?;
+        std::fs::write(&paths[1], FASTQ)?;
+
+        let result = analyze_paths(
+            &paths,
+            &SequencingOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
         );
-        let report =
-            analyze_paired_paths(&[pair], &SequencingOptions::default(), &cancel, &mut |_| {})?;
-        let expected = paired_consensus(
-            analyze_one(&forward)?.consensus,
-            analyze_one(&reverse)?.consensus,
-            &cancel,
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(result?)
+    }
+
+    fn assert_one_skipped_file(report: &SequencingReport) {
+        assert_eq!(report.totals.reads, 2);
+        let skipped = report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, SequencingWarning::FileSkipped { .. }));
+        assert_eq!(skipped.count(), 1);
+        let directory = std::env::temp_dir().display().to_string();
+        assert!(!report.warnings.iter().any(|w| matches!(w,
+            SequencingWarning::FileSkipped { reason, .. } if reason.contains(&directory))));
+    }
+
+    #[test]
+    fn an_empty_file_is_skipped_with_a_warning() -> Result<(), Box<dyn std::error::Error>> {
+        assert_one_skipped_file(&analyze_with_bad_file("empty", "")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_corrupt_first_record_is_skipped() -> Result<(), Box<dyn std::error::Error>> {
+        assert_one_skipped_file(&analyze_with_bad_file("corrupt", "not a fastq\n")?);
+        Ok(())
+    }
+
+    #[test]
+    fn only_bad_files_still_fail() -> Result<(), Box<dyn std::error::Error>> {
+        let path = temporary_path("only-bad.fastq");
+        std::fs::write(&path, "")?;
+
+        let result = analyze_one(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_abi_and_fastq_runs_build_the_fastq_consensus() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let template = random_dna(&mut 0x9E37_79B9_7F4A_7C15, 120);
+        let fastq = temporary_path("mixed.fastq");
+        std::fs::write(
+            &fastq,
+            format!("@r\n{template}\n+\n{}\n", "0".repeat(120)).repeat(20),
+        )?;
+        let abi =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1/A_forward.ab1");
+
+        let result = analyze_paths(
+            &[abi, fastq.clone()],
+            &SequencingOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        let _ = std::fs::remove_file(&fastq);
+
+        let consensus = result?.consensus.ok_or("no consensus")?;
+        assert_eq!(consensus.length, 120);
+        Ok(())
+    }
+
+    #[test]
+    fn mott_trim_keeps_the_good_stretch() {
+        let mut quality = vec![5, 5];
+        quality.extend([40; 30]);
+        quality.extend([5, 5]);
+
+        assert_eq!(mott_trim(&quality, 0.05), (2, 32));
+        assert_eq!(mott_trim(&[0; 10], 0.05), (0, 0));
+    }
+
+    #[test]
+    fn paired_reads_keep_iupac_calls() -> Result<(), String> {
+        let sequence = "GATTCMGGCATAGCTTACGGATCCAGTTGACACGTAGGCTAACCGTTAGCAATGCGTCAT";
+        let read = |name: &str, sequence: String| SequencingReadView {
+            name: name.to_owned(),
+            path: PathBuf::new(),
+            quality: vec![40; sequence.len()],
+            sequence,
+            chromatogram: None,
+        };
+        let forward = read("f", sequence.to_owned());
+        let reverse = read("r", reverse_complement(&sequence[20..], false));
+
+        let consensus = paired_consensus(&forward, &reverse, &AtomicBool::new(false))?;
+
+        assert_eq!(consensus.sequence, sequence);
+        assert_eq!(consensus.coverage, [vec![1; 20], vec![2; 40]].concat());
+        Ok(())
+    }
+
+    #[test]
+    fn paired_fixture_consensus_is_trimmed() -> Result<(), String> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ab1");
+        let pair = crate::analysis::sequencing::SequencingFilePair::paired(
+            root.join("A_forward.ab1"),
+            root.join("A_reverse.ab1"),
+        );
+        let report = analyze_paired_paths(
+            &[pair],
+            &SequencingOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
         )?;
 
-        let actual = &report.paired_consensuses[0];
-        assert_eq!(actual.sequence, expected.sequence);
-        assert_eq!(actual.quality, expected.quality);
-        assert_eq!(actual.confidence, expected.confidence);
-        assert_eq!(actual.coverage, expected.coverage);
+        let consensus = &report.paired_consensuses[0];
+        // Sin recortar, el contig mide unas 1063 pb.
+        assert!(
+            (801..1063).contains(&consensus.sequence.len()),
+            "{}",
+            consensus.sequence.len()
+        );
+        assert_eq!(consensus.name, "A_forward + A_reverse");
         Ok(())
     }
 

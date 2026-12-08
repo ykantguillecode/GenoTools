@@ -73,13 +73,24 @@ pub enum SequencingWarning {
         max_tracked: usize,
         actual_max: usize,
     },
-    /// File was empty or had no valid records.
-    EmptyFile { path: PathBuf },
+    /// A file with no readable record was left out of the run.
+    FileSkipped {
+        path: PathBuf,
+        reason: String,
+    },
     /// A forward/reverse pair produced no consensus.
     PairFailed {
         forward: PathBuf,
         reverse: PathBuf,
         reason: String,
+    },
+    ConsensusSkipped {
+        reason: String,
+    },
+    /// The consensus matches less than 90% of the sampled reads.
+    ConsensusPartial {
+        used: usize,
+        sampled: usize,
     },
 }
 
@@ -133,6 +144,35 @@ pub struct Histogram {
     pub count: u64,
 }
 
+/// ONT kit sequences (barcodes, PCR tails) found at the consensus ends.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KitTrim {
+    /// Bases from the 5′ end through the innermost kit element.
+    pub start: usize,
+    /// Bases from the 3′ end through the innermost kit element.
+    pub end: usize,
+    /// Elements found, outermost first, joined with " + " (e.g. "BC01 + forward tail").
+    pub start_names: String,
+    pub end_names: String,
+}
+
+impl KitTrim {
+    pub fn summary(&self) -> String {
+        let or_dash = |names: &str| match names {
+            "" => "–".to_owned(),
+            names => names.to_owned(),
+        };
+        trf!(
+            "ONT kit sequences at the ends: {} bp at the start ({}), {} bp at the end ({}).",
+            "Secuencias del kit de ONT en los extremos: {} pb al inicio ({}), {} pb al final ({}).",
+            self.start,
+            or_dash(&self.start_names),
+            self.end,
+            or_dash(&self.end_names)
+        )
+    }
+}
+
 /// Consensus sequence with quality information.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConsensusSequence {
@@ -146,6 +186,18 @@ pub struct ConsensusSequence {
     pub coverage: Vec<u64>,
     /// Ambiguity codes where base is mixed (IUPAC)
     pub ambiguities: Vec<char>,
+    /// Reads aligned into the consensus
+    #[serde(default)]
+    pub reads_used: usize,
+    /// Reads sampled for the consensus (0 = not an aligned consensus)
+    #[serde(default)]
+    pub reads_sampled: usize,
+    /// Kit ends detected (not removed) in this sequence
+    #[serde(default)]
+    pub kit_trim: Option<KitTrim>,
+    /// This copy is the consensus with `kit_trim` removed
+    #[serde(default)]
+    pub kit_removed: bool,
 }
 
 impl ConsensusSequence {
@@ -153,12 +205,44 @@ impl ConsensusSequence {
     pub fn to_fasta(&self, name: &str) -> String {
         format!(">{}\n{}\n", name, self.sequence)
     }
+
+    /// The consensus without its kit ends, or `None` when none were found.
+    pub fn without_kit(&self) -> Option<ConsensusSequence> {
+        let kit = self.kit_trim.as_ref()?;
+        let len = self.sequence.len();
+        // Un informe de sesión es entrada externa: nada de cortes fuera de rango.
+        if kit.start.saturating_add(kit.end) > len
+            || !self.sequence.is_ascii()
+            || [
+                self.quality.len(),
+                self.confidence.len(),
+                self.coverage.len(),
+                self.ambiguities.len(),
+            ]
+            .iter()
+            .any(|&l| l < len)
+        {
+            return None;
+        }
+        let range = kit.start..len - kit.end;
+        Some(ConsensusSequence {
+            sequence: self.sequence[range.clone()].to_owned(),
+            length: range.len(),
+            quality: self.quality[range.clone()].to_vec(),
+            confidence: self.confidence[range.clone()].to_vec(),
+            coverage: self.coverage[range.clone()].to_vec(),
+            ambiguities: self.ambiguities[range].to_vec(),
+            kit_removed: true,
+            ..self.clone()
+        })
+    }
 }
 
 /// Paired-read consensus. It intentionally has no chromatogram: the trace
 /// belongs to a single read, not to the merged consensus.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedConsensus {
+    pub name: String,
     pub sequence: String,
     pub quality: Vec<f32>,
     pub confidence: Vec<f32>,
@@ -169,6 +253,8 @@ pub struct PairedConsensus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequencingReadView {
     pub name: String,
+    #[serde(default)]
+    pub path: PathBuf,
     pub sequence: String,
     #[serde(default)]
     pub quality: Vec<u8>,
@@ -243,6 +329,36 @@ mod tests {
         bins[1001] = 2;
 
         assert_eq!(median_from_bins(&bins, 2, 2000), 1005);
+    }
+
+    #[test]
+    fn without_kit_slices_every_vector() {
+        let full = ConsensusSequence {
+            sequence: "AACGTACGGG".to_owned(),
+            length: 10,
+            quality: vec![30.0; 10],
+            confidence: vec![1.0; 10],
+            coverage: vec![1; 10],
+            ambiguities: vec!['A'; 10],
+            reads_used: 1,
+            reads_sampled: 1,
+            kit_trim: Some(KitTrim {
+                start: 2,
+                end: 3,
+                ..KitTrim::default()
+            }),
+            kit_removed: false,
+        };
+
+        let trimmed = full.without_kit().expect("kit ends");
+
+        assert_eq!(trimmed.sequence, full.sequence[2..7]);
+        assert_eq!(trimmed.length, 5);
+        assert_eq!(trimmed.quality.len(), 5);
+        assert_eq!(trimmed.confidence.len(), 5);
+        assert_eq!(trimmed.coverage.len(), 5);
+        assert_eq!(trimmed.ambiguities.len(), 5);
+        assert!(trimmed.kit_removed);
     }
 
     #[test]
