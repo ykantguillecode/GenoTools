@@ -652,7 +652,7 @@ fn column_score(
             let left_residue = left[a_column];
             let right_residue = right[b_column];
             if left_residue != b'-' && right_residue != b'-' {
-                total += matrix.score(left_residue, right_residue);
+                total += matrix.score_full(left_residue, right_residue);
                 pairs += 1;
             }
         }
@@ -895,6 +895,21 @@ mod tests {
                 &cancel,
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn profile_merge_uses_the_full_blosum62() {
+        let profile = |residue: &[u8]| Profile {
+            names: Vec::new(),
+            indices: vec![0],
+            rows: vec![residue.to_vec()],
+        };
+        let matrix = SubstitutionMatrix::BLOSUM62_FULL;
+
+        assert_eq!(
+            column_score(&profile(b"I"), 0, &profile(b"V"), 0, &matrix),
+            3
         );
     }
 }

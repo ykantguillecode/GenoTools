@@ -111,7 +111,7 @@ impl FeatureEditor {
             name: feature.name.clone(),
             kind: feature.kind.clone(),
             strand: feature.strand,
-            location: location_string(&feature.ranges, feature.strand),
+            location: location_string(&feature.ranges, feature.strand, None),
             qualifiers: feature.qualifiers.clone(),
         }
     }

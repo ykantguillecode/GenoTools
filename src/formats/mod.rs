@@ -70,7 +70,7 @@ pub(crate) const GENBANK_EXTENSIONS: &[&str] = &["gb", "gbk", "genbank", "gbff"]
 
 /// Extensions accepted by Open and drag-and-drop.
 pub(crate) fn openable_extensions() -> Vec<&'static str> {
-    [FASTA_EXTENSIONS, GENBANK_EXTENSIONS, &["dna"]].concat()
+    [FASTA_EXTENSIONS, GENBANK_EXTENSIONS, &["dna", "ab1", "abi"]].concat()
 }
 
 pub(crate) fn lowercase_extension(path: &Path) -> String {

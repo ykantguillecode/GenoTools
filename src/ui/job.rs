@@ -31,6 +31,7 @@ pub(crate) struct PairwiseJob {
     pub query_doc_name: String,
     pub query_doc: Option<DocId>,
     pub query_offset: usize,
+    pub target_name: String,
 }
 
 pub(crate) struct MsaJob {
@@ -135,6 +136,7 @@ pub(crate) enum JobResult {
         query_doc_name: String,
         query_doc: Option<DocId>,
         query_offset: usize,
+        target_name: String,
     },
     Msa(Result<MsaResult, String>),
     CommonScan {
@@ -302,6 +304,7 @@ fn run_pairwise(job: PairwiseJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>
         query_doc_name: job.query_doc_name,
         query_doc: job.query_doc,
         query_offset: job.query_offset,
+        target_name: job.target_name,
     }
 }
 
@@ -520,6 +523,7 @@ mod tests {
             query_doc_name: "large".to_owned(),
             query_doc: None,
             query_offset: 0,
+            target_name: "large".to_owned(),
         }));
 
         match wait_for_result(&job) {

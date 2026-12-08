@@ -4,6 +4,7 @@
 //! es estado de trabajo y no se guarda en las sesiones.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::ui::layout::{self, action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
@@ -17,13 +18,12 @@ use crate::analysis::overlap::product_document;
 use crate::analysis::overlap::{
     self, Assembly, AssemblyError, AssemblyFragment, AssemblyOptions, Orientation,
 };
-use crate::analysis::primer_design::DesignOptions;
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
 use crate::model::provenance::{
     OverlapExternalPrimerRef, OverlapExternalPrimers, OverlapProvenance,
 };
-use crate::model::{DocumentData, Sequence};
+use crate::model::{DocumentData, SeqKind, Sequence, Topology};
 use crate::ui::icons;
 
 fn default_name() -> &'static str {
@@ -91,6 +91,18 @@ struct Part {
     orientation: Orientation,
 }
 
+/// Everything `assemble` reads; an unchanged frame reuses the result.
+#[derive(PartialEq)]
+struct AssemblyKey {
+    // doc, orientation, revision, residue length, kind, topology
+    parts: Vec<(DocId, Orientation, u64, usize, SeqKind, Topology)>,
+    mode: AssemblyMode,
+    options: AssemblyOptions,
+    designed_overlap: usize,
+    // Some errors store already translated text.
+    lang: crate::i18n::Lang,
+}
+
 pub(crate) struct AssemblyState {
     pub open: bool,
 
@@ -115,6 +127,8 @@ pub(crate) struct AssemblyState {
     internal_error: Option<String>,
 
     create_error: Option<String>,
+
+    assembly_cache: Option<(AssemblyKey, Arc<Result<Assembly, AssemblyError>>)>,
 }
 
 impl Default for AssemblyState {
@@ -143,6 +157,8 @@ impl Default for AssemblyState {
             internal_error: None,
 
             create_error: None,
+
+            assembly_cache: None,
         }
     }
 }
@@ -316,6 +332,46 @@ impl AssemblyState {
 
             AssemblyMode::Designed => overlap::assemble_designed(&fragments, self.designed_overlap),
         }
+    }
+
+    fn cached_assembly(
+        &mut self,
+        candidates: &[Candidate<'_>],
+    ) -> Arc<Result<Assembly, AssemblyError>> {
+        let key = AssemblyKey {
+            parts: self
+                .parts
+                .iter()
+                .filter_map(|part| {
+                    let candidate = candidates
+                        .iter()
+                        .find(|candidate| candidate.doc == part.doc)?;
+
+                    Some((
+                        part.doc,
+                        part.orientation,
+                        candidate.revision,
+                        candidate.sequence.residues.len(),
+                        candidate.sequence.kind,
+                        candidate.sequence.topology,
+                    ))
+                })
+                .collect(),
+            mode: self.mode,
+            options: self.options.clone(),
+            designed_overlap: self.designed_overlap,
+            lang: crate::i18n::lang(),
+        };
+
+        if let Some((cached, result)) = &self.assembly_cache
+            && *cached == key
+        {
+            return Arc::clone(result);
+        }
+
+        let result = Arc::new(self.assemble(candidates));
+        self.assembly_cache = Some((key, Arc::clone(&result)));
+        result
     }
 
     fn reaction(&self, candidates: &[Candidate<'_>]) -> TmParams {
@@ -797,13 +853,13 @@ pub(crate) fn show(
                         }
                     }
 
-                    let result = state.assemble(candidates);
+                    let result = state.cached_assembly(candidates);
 
                     divider(ui, None);
 
                     section_header(ui, tr!("Assembly result", "Resultado del ensamblaje"));
 
-                    match &result {
+                    match &*result {
                         Ok(assembly) => {
                             ui.label(RichText::new(trn!(assembly.features.len(), "Product: {} bp · {} annotation", "Product: {} bp · {} annotations", "Producto: {} pb · {} anotación", "Producto: {} pb · {} anotaciones", assembly.len(), assembly.features.len())).size(13.0).color(palette(ui).fg));
 
@@ -941,7 +997,7 @@ pub(crate) fn show(
                     }
                 }
 
-                let external_pair = match &result {
+                let external_pair = match &*result {
                     Ok(assembly) => resolve_external_pair(state, candidates, &assembly.residues),
 
                     Err(_) => Ok(None),
@@ -974,7 +1030,7 @@ pub(crate) fn show(
                 if state.internal_primers.is_empty() {
                     ui.add_space(spacing::SP_SM);
                     if ui.button(tr!("Design internal primers", "Diseñar primers internos")).clicked()
-                        && let Ok(assembly) = &result {
+                        && let Ok(assembly) = &*result {
                             let fragments = state.fragments(candidates);
                             let reaction = state.reaction(candidates);
 
@@ -982,7 +1038,7 @@ pub(crate) fn show(
                                 &fragments,
                                 assembly,
                                 &reaction,
-                                &DesignOptions::default(),
+                                &crate::ui::settings::current().primer_design,
                             ) {
                                 Ok(primers) => {
                                     state.internal_primers = primers;
@@ -1096,7 +1152,7 @@ pub(crate) fn show(
 
         ui.add_space(spacing::SP_SM);
 
-        let blocker = create_blocker(&state.parts, &result, &external_pair);
+        let blocker = create_blocker(&state.parts, &*result, &external_pair);
 
         if let Some(error) = &state.create_error {
             ui.colored_label(palette(ui).danger, error);
@@ -1127,7 +1183,7 @@ pub(crate) fn show(
 
         if create_clicked
             && blocker.is_none()
-            && let (Ok(assembly), Ok(external)) = (&result, &external_pair)
+            && let (Ok(assembly), Ok(external)) = (&*result, &external_pair)
         {
             let fragments = state.fragments(candidates);
             let sources = state.sources(candidates);
@@ -1218,7 +1274,7 @@ pub(crate) fn show(
 mod tests {
     use super::*;
 
-    use crate::model::SeqKind;
+    use crate::analysis::primer_design::DesignOptions;
     use egui_kittest::kittest::{NodeT, Queryable};
 
     fn dna(name: &str, residues: &str) -> Sequence {
@@ -1249,6 +1305,26 @@ mod tests {
                 revision: 0,
             },
         ]
+    }
+
+    #[test]
+    fn assembly_is_reused_until_a_part_changes() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "TTTTAAAA");
+        let mut candidates = candidates(&left, &right);
+        let mut state = AssemblyState {
+            mode: AssemblyMode::Designed,
+            designed_overlap: 4,
+            ..AssemblyState::default()
+        };
+        state.add(DocId(0));
+        state.add(DocId(1));
+
+        let first = state.cached_assembly(&candidates);
+        assert!(Arc::ptr_eq(&first, &state.cached_assembly(&candidates)));
+
+        candidates[0].revision = 1;
+        assert!(!Arc::ptr_eq(&first, &state.cached_assembly(&candidates)));
     }
 
     #[test]

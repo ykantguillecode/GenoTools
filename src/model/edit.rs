@@ -96,7 +96,8 @@ struct Edit {
     removed: String,
     inserted: String,
     features_before: Vec<Feature>,
-    features_after: Vec<Feature>,
+    /// Features after a feature-only edit; residue edits are replayed on redo.
+    features_after: Option<Vec<Feature>>,
 
     state_before: u64,
     state_after: u64,
@@ -200,14 +201,13 @@ impl History {
         let state_after = self.allocate_state();
 
         let removed = replace_raw(seq, start, end, text);
-        let features_after = seq.features.clone();
 
         self.undo.push(Edit {
             start,
             removed,
             inserted: text.to_owned(),
             features_before,
-            features_after,
+            features_after: None,
             state_before,
             state_after,
         });
@@ -243,7 +243,7 @@ impl History {
             removed: String::new(),
             inserted: String::new(),
             features_before,
-            features_after,
+            features_after: Some(features_after),
             state_before,
             state_after,
         });
@@ -299,7 +299,9 @@ impl History {
             replace_raw(seq, edit.start, end, &edit.inserted);
         }
 
-        seq.features = edit.features_after.clone();
+        if let Some(features) = &edit.features_after {
+            seq.features = features.clone();
+        }
 
         let selection = if feature_only {
             first_feature_range(&seq.features)
@@ -584,5 +586,36 @@ mod tests {
         assert!(sequence.features.is_empty());
         history.undo(&mut sequence);
         assert_eq!(sequence, original);
+    }
+
+    #[test]
+    fn insertions_replay_features_and_deletions_restore_them() {
+        // Insertion at a feature's start, at its end and at a zero-length site.
+        for (range, position) in [(4..8, 4), (4..8, 8), (6..6, 6)] {
+            let mut sequence = seq();
+            sequence.features[0].ranges = crate::model::single_range(range);
+            let original = sequence.clone();
+            let mut history = History::default();
+
+            history.apply(&mut sequence, position, position, "TT");
+            let edited = sequence.clone();
+            assert!(history.undo.last().unwrap().features_after.is_none());
+
+            history.undo(&mut sequence);
+            assert_eq!(sequence, original);
+            history.redo(&mut sequence);
+            assert_eq!(sequence, edited);
+        }
+
+        let mut sequence = seq();
+        let original = sequence.clone();
+        let mut history = History::default();
+
+        history.apply(&mut sequence, 3, 9, "");
+        assert!(sequence.features.is_empty());
+        history.undo(&mut sequence);
+        assert_eq!(sequence, original);
+        history.redo(&mut sequence);
+        assert!(sequence.features.is_empty());
     }
 }

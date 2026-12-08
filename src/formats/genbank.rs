@@ -177,7 +177,12 @@ fn finish(b: Builder) -> Result<Sequence, ParseError> {
             b.residues.len()
         ));
     }
-    let features = parse_features(&b.feature_lines, b.residues.len(), &mut warnings);
+    let features = parse_features(
+        &b.feature_lines,
+        b.residues.len(),
+        b.topology == Topology::Circular,
+        &mut warnings,
+    );
 
     Ok(Sequence {
         name: b.name,
@@ -200,6 +205,7 @@ struct RawFeature {
 fn parse_features(
     lines: &[(usize, String)],
     seq_len: usize,
+    circular: bool,
     warnings: &mut Vec<String>,
 ) -> Vec<Feature> {
     let mut raws: Vec<RawFeature> = Vec::new();
@@ -238,7 +244,7 @@ fn parse_features(
     let mut out = Vec::new();
     for raw in raws {
         match parse_location(&raw.location) {
-            Ok((ranges, strand)) => {
+            Ok((mut ranges, strand)) => {
                 if ranges.iter().any(|r| r.end > seq_len) {
                     warnings.push(trf!(
                         "line {}: feature {} extends past the sequence",
@@ -247,6 +253,14 @@ fn parse_features(
                         raw.key
                     ));
                     continue;
+                }
+                // `{len}^1` is the insertion site at the origin of a circular sequence.
+                if circular {
+                    for range in &mut ranges {
+                        if range.start == seq_len && range.end == seq_len {
+                            *range = 0..0;
+                        }
+                    }
                 }
                 let qualifiers: Vec<(String, String)> = raw
                     .qualifiers
@@ -303,12 +317,19 @@ pub(crate) fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), S
 
 /// Devuelve una localización GenBank equivalente a los rangos
 /// y la hebra indicada.
-pub(crate) fn location_string(ranges: &[Range<usize>], strand: Strand) -> String {
+pub(crate) fn location_string(
+    ranges: &[Range<usize>],
+    strand: Strand,
+    circular_len: Option<usize>,
+) -> String {
     let spans: Vec<String> = ranges
         .iter()
         .map(|range| {
             if range.start == range.end {
-                format!("{}^{}", range.start, range.start + 1)
+                match circular_len {
+                    Some(len) if range.start == 0 || range.start == len => format!("{len}^1"),
+                    _ => format!("{}^{}", range.start, range.start + 1),
+                }
             } else {
                 format!("{}..{}", range.start + 1, range.end)
             }
@@ -478,7 +499,7 @@ ORIGIN
     fn insertion_location_round_trips() {
         for location in ["5^6", "0^1"] {
             let (ranges, strand) = parse_location(location).unwrap();
-            assert_eq!(location_string(&ranges, strand), location);
+            assert_eq!(location_string(&ranges, strand, None), location);
         }
     }
 }

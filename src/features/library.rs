@@ -167,6 +167,8 @@ impl FeatureLibrary {
             )),
         }
 
+        // Los tests no leen la configuración real del usuario.
+        #[cfg(not(test))]
         if let Some(directory) = dirs::config_dir().map(|path| path.join("genotools/features")) {
             library.load_directory(&directory);
         }
@@ -238,6 +240,10 @@ impl FeatureLibrary {
         &self.entries
     }
 
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
     pub fn types(&self) -> Vec<String> {
         let mut types: Vec<String> = self
             .entries
@@ -296,6 +302,22 @@ mod tests {
                 .iter()
                 .all(|entry| !entry.sequence.is_empty())
         );
+    }
+
+    #[test]
+    fn unreadable_user_files_become_visible_warnings() {
+        let dir = std::env::temp_dir().join(format!("genotools-features-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("broken.json"), "{").unwrap();
+
+        let mut library = FeatureLibrary {
+            entries: Vec::new(),
+            warnings: Vec::new(),
+        };
+        library.load_directory(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(library.warnings()[0].contains("broken.json"));
     }
 
     #[test]

@@ -33,20 +33,7 @@ impl GenoTools {
                 let mut import_warnings = Vec::new();
                 for imported in imported {
                     import_warnings.extend(imported.sequence.warnings.iter().cloned());
-                    let document = if path
-                        .extension()
-                        .and_then(|value| value.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("dna"))
-                    {
-                        let mut data = crate::model::DocumentData::new(imported.sequence);
-                        data.reaction = settings::current().reaction;
-                        data.primers = imported.primers;
-                        let mut document = Document::from_data(data);
-                        document.storage.source = Some(path.clone());
-                        document
-                    } else {
-                        Document::from_import(imported.sequence, path.clone())
-                    };
+                    let document = Document::from_import(imported, path.clone());
 
                     self.tabs.push(Tab::sequence(document));
                 }
@@ -273,6 +260,7 @@ impl GenoTools {
                 self.tabs.retain(|tab| matches!(tab, Tab::Home));
                 self.pending_close = None;
                 self.pending_export = None;
+                self.quit_exports = None;
 
                 for mut document in documents.into_iter().map(Document::from_stored) {
                     // La copia no es un guardado: el usuario debe decidir.
@@ -355,6 +343,7 @@ impl GenoTools {
                 self.tabs.retain(|tab| matches!(tab, Tab::Home));
                 self.pending_close = None;
                 self.pending_export = None;
+                self.quit_exports = None;
 
                 for document in documents.into_iter().map(Document::from_stored) {
                     self.tabs.push(Tab::sequence(document));

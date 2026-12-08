@@ -140,7 +140,7 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
             sequence_length,
             topology,
             &mut warnings,
-        )?);
+        ));
     }
 
     for xml in &raw_primers {
@@ -194,10 +194,10 @@ fn parse_features(
     length: usize,
     topology: Topology,
     warnings: &mut Vec<String>,
-) -> Result<Vec<Feature>, ParseError> {
+) -> Vec<Feature> {
     let mut result = Vec::new();
 
-    for block in blocks(xml, "Feature") {
+    'features: for block in blocks(xml, "Feature") {
         let header = opening_tag(block).unwrap_or(block);
         let name = attribute(header, "name")
             .unwrap_or_else(|| tr!("Unnamed feature", "Feature sin nombre").into());
@@ -236,9 +236,13 @@ fn parse_features(
                 continue;
             };
 
-            // Un rango fuera de la secuencia indica un archivo incompatible.
-            // No importamos el documento con anotaciones recortadas en silencio.
-            ranges.extend(parse_range(&raw_range, length, topology, &name)?);
+            match parse_range(&raw_range, length, topology, &name) {
+                Ok(segment) => ranges.extend(segment),
+                Err(reason) => {
+                    warnings.push(trf!("{reason}; skipped.", "{reason}; se omitió."));
+                    continue 'features;
+                }
+            }
         }
 
         if ranges.is_empty() {
@@ -283,7 +287,7 @@ fn parse_features(
         });
     }
 
-    Ok(result)
+    result
 }
 
 fn parse_primers(
@@ -397,51 +401,44 @@ fn parse_range(
     length: usize,
     topology: Topology,
     name: &str,
-) -> Result<Vec<Range<usize>>, ParseError> {
+) -> Result<Vec<Range<usize>>, String> {
     let (start, end) = value.split_once('-').ok_or_else(|| {
-        format_error(&trf!(
+        trf!(
             "Feature “{name}” has an invalid range",
             "Feature «{name}» tiene rango inválido"
-        ))
+        )
     })?;
 
     let start = start.trim().parse::<usize>().map_err(|_| {
-        format_error(&trf!(
+        trf!(
             "Feature “{name}” has an invalid coordinate",
             "Feature «{name}» tiene coordenada inválida"
-        ))
+        )
     })?;
 
     let end = end.trim().parse::<usize>().map_err(|_| {
-        format_error(&trf!(
+        trf!(
             "Feature “{name}” has an invalid coordinate",
             "Feature «{name}» tiene coordenada inválida"
-        ))
+        )
     })?;
 
     if start == 0 || end == 0 || start > length || end > length {
-        return Err(format_error(&trf!(
+        return Err(trf!(
             "Feature “{name}” is outside the sequence bounds",
             "Feature «{name}» está fuera de los límites de la secuencia"
-        )));
+        ));
     }
 
     if start > end {
         if topology != Topology::Circular {
-            return Err(format_error(&trf!(
+            return Err(trf!(
                 "Feature “{name}” has a reversed range",
                 "Feature «{name}» tiene un rango invertido"
-            )));
+            ));
         }
 
         return Ok(vec![start - 1..length, 0..end]);
-    }
-
-    if start == end {
-        return Err(format_error(&trf!(
-            "Feature “{name}” has an empty range",
-            "Feature «{name}» tiene un rango vacío"
-        )));
     }
 
     Ok(crate::model::single_range(start - 1..end))
@@ -661,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_feature_outside_sequence() {
+    fn feature_outside_sequence_is_skipped_with_a_warning() {
         let feature =
             br#"<Features><Feature name="bad"><Segment range="1-9"/></Feature></Features>"#;
 
@@ -669,7 +666,33 @@ mod tests {
         bytes.extend(packet(0x00, b"\x00ACGT"));
         bytes.extend(packet(0x0a, feature));
 
-        assert!(parse(&bytes).is_err());
+        let imported = parse(&bytes).expect("a bad feature does not reject the file");
+
+        assert!(imported.sequence.features.is_empty());
+        assert!(
+            imported
+                .sequence
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("outside"))
+        );
+    }
+
+    #[test]
+    fn single_base_feature_imports_as_one_base() {
+        let feature =
+            br#"<Features><Feature name="one"><Segment range="2-2"/></Feature></Features>"#;
+
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, b"\x00ACGT"));
+        bytes.extend(packet(0x0a, feature));
+
+        let imported = parse(&bytes).expect("one-base feature");
+
+        assert_eq!(
+            imported.sequence.features[0].ranges,
+            crate::model::single_range(1..2)
+        );
     }
 
     #[test]

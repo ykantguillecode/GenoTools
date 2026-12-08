@@ -171,13 +171,13 @@ fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut H
     let picked: Option<PathBuf> = ui.data(|d| d.get_temp(picked_id));
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        for path in files {
+        for (path, is_dir) in files {
+            let is_dir = *is_dir;
             let name = file_name(path);
             if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
                 continue;
             }
             let selected = picked.as_ref().or(active_path.as_ref()) == Some(path);
-            let is_dir = path.is_dir();
 
             let resp = list_row(
                 ui,

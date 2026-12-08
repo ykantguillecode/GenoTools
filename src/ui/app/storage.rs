@@ -4,7 +4,7 @@ pub(super) const RECENT_FILES: &str = "recent_files.txt";
 pub(super) const RECENT_PROJECTS: &str = "recent_projects.txt";
 pub(super) const RECENT_SESSIONS: &str = "recent_sessions.txt";
 
-pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn read_project_files(folder: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
     let entries = std::fs::read_dir(folder).map_err(|error| {
         trf!(
             "Could not read {}: {error}",
@@ -24,12 +24,13 @@ pub(super) fn read_project_files(folder: &Path) -> Result<Vec<PathBuf>, String> 
         })?;
         let path = entry.path();
 
-        if (path.is_file() || path.is_dir()) && !home::file_name(&path).starts_with('.') {
-            files.push(path);
+        let is_dir = path.is_dir();
+        if (is_dir || path.is_file()) && !home::file_name(&path).starts_with('.') {
+            files.push((path, is_dir));
         }
     }
 
-    files.sort_by_key(|path| (!path.is_dir(), home::file_name(path).to_lowercase()));
+    files.sort_by_key(|(path, is_dir)| (!*is_dir, home::file_name(path).to_lowercase()));
     Ok(files)
 }
 

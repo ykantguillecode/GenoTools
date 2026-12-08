@@ -249,8 +249,8 @@ impl<R: BufRead> FastqReader<R> {
         // Read sequence (may span multiple lines)
         self.sequence_buf.clear();
         loop {
-            let mut line_buf = String::new();
-            let bytes_read = self.reader.read_line(&mut line_buf)?;
+            self.quality_buf.clear();
+            let bytes_read = self.reader.read_line(&mut self.quality_buf)?;
             self.line_number += 1;
             if bytes_read == 0 {
                 return Err(FastqError::MissingPlus {
@@ -258,18 +258,19 @@ impl<R: BufRead> FastqReader<R> {
                     record: self.record_count + 1,
                 });
             }
-            let line = line_buf.trim_end_matches('\n').trim_end_matches('\r');
+            let line = self
+                .quality_buf
+                .trim_end_matches('\n')
+                .trim_end_matches('\r');
             if line.starts_with('+') {
                 break;
             }
-            // Collect valid characters first to avoid borrow conflict
-            let mut valid_chars = String::new();
             for c in line.chars() {
                 if c.is_whitespace() {
                     continue;
                 }
                 if c.is_ascii_alphabetic() || c == '-' || c == '.' {
-                    valid_chars.push(c.to_ascii_uppercase());
+                    self.sequence_buf.push(c.to_ascii_uppercase());
                 } else {
                     return Err(FastqError::InvalidSequenceChar {
                         path: self.path.clone(),
@@ -279,7 +280,6 @@ impl<R: BufRead> FastqReader<R> {
                     });
                 }
             }
-            self.sequence_buf.push_str(&valid_chars);
         }
 
         let sequence_len = self.sequence_buf.len();
@@ -289,7 +289,7 @@ impl<R: BufRead> FastqReader<R> {
                 record: self.record_count + 1,
             });
         }
-        record.sequence = std::mem::take(&mut self.sequence_buf);
+        std::mem::swap(&mut record.sequence, &mut self.sequence_buf);
 
         // Read quality (may span multiple lines)
         self.quality_buf.clear();

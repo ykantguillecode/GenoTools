@@ -163,10 +163,8 @@ pub struct GenoTools {
     pub recent_projects: Vec<PathBuf>,
     pub recent_sessions: Vec<PathBuf>,
 
-    /// Entradas del proyecto abierto (carpetas primero y archivos),
-    /// ordenadas y sin ocultos. Se refresca al abrir la carpeta o bajo
-    /// petición, nunca por frame.
-    pub project_files: Vec<PathBuf>,
+    /// Project folder entries and whether each is a folder, read when the folder is opened or refreshed.
+    pub project_files: Vec<(PathBuf, bool)>,
 
     /// Preferencia del panel de proyecto. El auto-colapso la oculta en
     /// ventanas estrechas salvo que el usuario la haya fijado manualmente.
@@ -227,6 +225,9 @@ pub struct GenoTools {
     recovery_deferred: bool,
     /// Exportación a la espera de confirmar el aviso: pestaña, destino y texto.
     pending_export: Option<(usize, PathBuf, String)>,
+    /// Documentos que faltan por exportar antes de salir; `Some` mientras dura
+    /// Salir → Exportar. Un documento solo sale de la cola al exportarse.
+    quit_exports: Option<Vec<DocId>>,
 
     /// Borrador de la ventana de ajustes mientras está abierta.
     settings_window: Option<SettingsDraft>,
@@ -349,6 +350,7 @@ impl GenoTools {
             recovery_available: None,
             recovery_deferred: false,
             pending_export: None,
+            quit_exports: None,
 
             settings_window: None,
 

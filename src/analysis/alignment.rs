@@ -869,7 +869,6 @@ fn find_best_local_match_impl(
 
         alignment.target_start += start;
         alignment.target_end += start;
-        alignment.target = target.clone();
 
         let covered = alignment.query_end.saturating_sub(alignment.query_start);
         let coverage = covered as f32 / query_len as f32;
@@ -882,7 +881,10 @@ fn find_best_local_match_impl(
         }
     }
 
-    Some(best.map(|(_, _, alignment)| alignment))
+    Some(best.map(|(_, _, mut alignment)| {
+        alignment.target = target;
+        alignment
+    }))
 }
 
 /// Ventanas candidatas del objetivo a partir de semillas exactas de longitud
@@ -893,7 +895,7 @@ fn seed_windows(
     k: usize,
     cap: usize,
     cancel: Option<&AtomicBool>,
-) -> Option<std::collections::HashSet<(usize, usize)>> {
+) -> Option<std::collections::BTreeSet<(usize, usize)>> {
     let query_len = query.len();
     let target_len = target.len();
     let mut seeds: std::collections::HashMap<&[u8], Vec<usize>> = std::collections::HashMap::new();
@@ -908,7 +910,7 @@ fn seed_windows(
     }
 
     let margin = (query_len / 8).clamp(4, 32);
-    let mut candidates = std::collections::HashSet::new();
+    let mut candidates = std::collections::BTreeSet::new();
 
     'seeds: for target_position in 0..=target_len - k {
         if target_position % 4096 == 0 {
@@ -1027,7 +1029,6 @@ fn find_local_matches_impl(
 
         alignment.target_start += start;
         alignment.target_end += start;
-        alignment.target = target.clone();
 
         if let Some(existing) = hits.iter_mut().find(|hit| {
             let overlap_start = hit.target_start.max(alignment.target_start);
@@ -1055,6 +1056,9 @@ fn find_local_matches_impl(
             .then_with(|| left.target_start.cmp(&right.target_start))
     });
     hits.truncate(20);
+    for hit in &mut hits {
+        hit.target.clone_from(&target);
+    }
     Some(hits)
 }
 
@@ -1243,5 +1247,20 @@ mod tests {
         assert_eq!(a.target_aligned, "ACGT");
         assert_eq!(a.identity, 100.0);
         assert_eq!((a.query_start, a.target_start), (2, 3));
+    }
+
+    #[test]
+    fn tied_local_matches_pick_the_leftmost_window_and_keep_the_full_target() {
+        let query = "ACGGCAGCCAGGACGACCAGCAAGCGGACCAGGACGCAGGCAACGACGCA";
+        let mut target = "T".repeat(100_000);
+        target.replace_range(10_000..10_050, query);
+        target.replace_range(70_000..70_050, query);
+
+        // Repeated because a hash-ordered tie only fails some of the time.
+        for _ in 0..20 {
+            let best = find_best_local_match(query, &target, &AlignmentConfig::default()).unwrap();
+            assert_eq!(best.target_start, 10_000);
+            assert_eq!(best.target, target);
+        }
     }
 }

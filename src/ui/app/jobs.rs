@@ -323,21 +323,27 @@ impl GenoTools {
     }
 
     pub(super) fn start_pairwise_job(&mut self, request: PairwiseRequest) {
-        let query_doc_name = if self.alignment_dialog.use_manual_query {
-            self.alignment_dialog
-                .manual_query_name
-                .clone()
-                .unwrap_or_else(|| tr!("Manual sequence", "Secuencia manual").to_string())
-        } else if let Some(doc) = self.alignment_dialog.query_doc {
-            self.document_index(doc)
+        let doc_name = |doc: Option<DocId>| {
+            doc.and_then(|doc| self.document_index(doc))
                 .and_then(|i| self.tabs.get(i))
                 .and_then(|tab| match tab {
                     Tab::Sequence(doc) => Some(doc.data.sequence.name.clone()),
                     _ => None,
                 })
                 .unwrap_or_else(|| tr!("Unknown", "Desconocido").to_string())
+        };
+        let query_doc_name = if self.alignment_dialog.use_manual_query {
+            self.alignment_dialog
+                .manual_query_name
+                .clone()
+                .unwrap_or_else(|| tr!("Manual sequence", "Secuencia manual").to_string())
         } else {
-            tr!("Unknown", "Desconocido").to_string()
+            doc_name(self.alignment_dialog.query_doc)
+        };
+        let target_name = if self.alignment_dialog.use_manual_target {
+            tr!("Manual sequence", "Secuencia manual").to_string()
+        } else {
+            doc_name(self.alignment_dialog.target_doc)
         };
 
         let job = PairwiseJob {
@@ -347,6 +353,7 @@ impl GenoTools {
             query_doc_name,
             query_doc: self.alignment_dialog.query_doc,
             query_offset: request.query_offset,
+            target_name,
         };
 
         self.background_job = Some(BackgroundJob::start(JobRequest::Pairwise(job)));
@@ -534,6 +541,7 @@ impl GenoTools {
                 query_doc_name,
                 query_doc,
                 query_offset,
+                target_name,
             } => {
                 self.tabs
                     .push(Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
@@ -541,6 +549,7 @@ impl GenoTools {
                         query_doc_name,
                         query_doc,
                         query_offset,
+                        target_name,
                     ))));
                 self.active = self.tabs.len() - 1;
                 self.error = None;
@@ -692,6 +701,7 @@ impl GenoTools {
                         format!("Feature: {label}"),
                         None,
                         0,
+                        target_name.clone(),
                     ))));
                 self.active = self.tabs.len() - 1;
                 self.error = None;
