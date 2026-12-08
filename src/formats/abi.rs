@@ -155,17 +155,13 @@ pub fn read_base_calls(
         .collect();
 
     // Try to extract chromatogram data (trace channels)
-    let chromatogram = extract_chromatogram(dataset, path, sequence.len());
+    let chromatogram = extract_chromatogram(dataset);
 
     Ok((sequence, qualities, chromatogram))
 }
 
 /// Extract raw chromatogram trace data from the dataset.
-fn extract_chromatogram(
-    dataset: &mut dyn Dataset,
-    _path: &Path,
-    _expected_bases: usize,
-) -> ChromatogramData {
+fn extract_chromatogram(dataset: &mut dyn Dataset) -> ChromatogramData {
     let mut chrom = ChromatogramData::default();
 
     // A trace holds all four dye channels. Trace 0 is the analysed trace

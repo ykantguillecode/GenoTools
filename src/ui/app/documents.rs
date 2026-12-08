@@ -161,7 +161,11 @@ impl GenoTools {
             copies.push(copy);
         }
         let references = copies.iter().collect::<Vec<_>>();
-        match session::save_session(&destination, &references, self.active_session_index()) {
+        match crate::ui::seqview::save_documents(
+            &destination,
+            &references,
+            self.active_session_index(),
+        ) {
             Ok(()) => {
                 self.error = None;
                 self.notice = Some(trf!(
@@ -176,18 +180,15 @@ impl GenoTools {
         }
     }
     pub(super) fn open_project(&mut self, path: PathBuf) {
-        self.recent_projects.retain(|candidate| candidate != &path);
-
-        self.recent_projects.insert(0, path.clone());
-
-        self.recent_projects
-            .truncate(settings::current().recent_limit);
-
-        save_list("recent_projects.txt", &self.recent_projects);
+        remember(&mut self.recent_projects, &path, RECENT_PROJECTS);
 
         self.project_folder = Some(path.clone());
 
-        match read_project_files(&path) {
+        self.load_project_files(&path);
+    }
+
+    pub(super) fn load_project_files(&mut self, folder: &Path) {
+        match read_project_files(folder) {
             Ok(files) => {
                 self.project_files = files;
                 self.error = None;
@@ -243,14 +244,16 @@ impl GenoTools {
         let Some(Tab::AlignmentResults(state)) = self.tabs.get(results_index) else {
             return;
         };
-        let Some(tab_idx) = state.query_doc_tab else {
+        let Some(query_doc) = state.query_doc else {
             return;
         };
         let query_offset = state.query_offset;
         let query_name = state.query_doc_name.clone();
 
-        // El índice puede ser antiguo si se cerraron pestañas durante el trabajo.
-        if let Some(Tab::Sequence(doc)) = self.tabs.get_mut(tab_idx)
+        // El documento puede haberse cerrado durante el trabajo o cambiado de nombre.
+        if let Some(Tab::Sequence(doc)) = self
+            .document_index(query_doc)
+            .and_then(|i| self.tabs.get_mut(i))
             && doc.data.sequence.name == query_name
         {
             let len = doc.data.sequence.len();
@@ -304,17 +307,18 @@ impl GenoTools {
             return;
         }
 
-        self.tabs.remove(index);
-
-        for tab in &mut self.tabs {
-            if let Tab::AlignmentResults(state) = tab {
-                state.query_doc_tab = match state.query_doc_tab {
-                    Some(query) if query == index => None,
-                    Some(query) if query > index => Some(query - 1),
-                    other => other,
-                };
+        if let Tab::Sequence(document) = &self.tabs[index] {
+            let closed = document.id;
+            for tab in &mut self.tabs {
+                if let Tab::AlignmentResults(state) = tab
+                    && state.query_doc == Some(closed)
+                {
+                    state.query_doc = None;
+                }
             }
         }
+
+        self.tabs.remove(index);
 
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -337,21 +341,17 @@ impl GenoTools {
     /// exporta únicamente la secuencia original.
     ///
     /// No marca el documento completo como guardado.
-    pub(super) fn export_active(&mut self, choose_new_path: bool) -> ExportOutcome {
+    pub(super) fn export_active(&mut self) -> ExportOutcome {
         let target = {
             let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
                 return ExportOutcome::Cancelled;
             };
 
-            if !choose_new_path {
-                if let Some(path) = &document.storage.export_path {
-                    Some(path.clone())
-                } else {
-                    self.export_dialog(document)
-                }
-            } else {
-                self.export_dialog(document)
-            }
+            document
+                .storage
+                .export_path
+                .clone()
+                .or_else(|| self.export_dialog(document))
         };
 
         let Some(mut path) = target else {
@@ -466,16 +466,10 @@ impl GenoTools {
             );
             return;
         }
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let extension = formats::lowercase_extension(&path);
         match extension.as_str() {
             "grsx" => self.open_session(path),
-            "fa" | "fasta" | "fna" | "faa" | "fas" | "gb" | "gbk" | "genbank" | "gbff" | "dna" => {
-                self.open_sequence(path)
-            }
+            e if formats::openable_extensions().contains(&e) => self.open_sequence(path),
             _ => {
                 self.error = Some(trf!(
                     "Unsupported file type: {}.",
@@ -499,12 +493,8 @@ impl GenoTools {
         let Some(Tab::Sequence(_)) = tab else {
             return None;
         };
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let format = if matches!(extension.as_str(), "fa" | "fasta" | "fna" | "faa" | "fas") {
+        let extension = formats::lowercase_extension(path);
+        let format = if formats::FASTA_EXTENSIONS.contains(&extension.as_str()) {
             "FASTA"
         } else {
             "GenBank"
@@ -666,7 +656,7 @@ impl GenoTools {
 
                     self.active = index;
 
-                    match self.export_active(false) {
+                    match self.export_active() {
                         ExportOutcome::Exported => {}
                         ExportOutcome::Cancelled | ExportOutcome::Failed => {
                             break;
@@ -684,7 +674,7 @@ impl GenoTools {
             Some(Choice::SaveSession) => {
                 self.convert_dirty_editors();
 
-                match self.try_save_native(false) {
+                match self.save_session_active(false) {
                     Ok(true) => {
                         self.quit(ctx);
                     }

@@ -2,8 +2,8 @@
 
 use eframe::egui;
 
-use crate::home::HomeAction;
 use crate::ui::commands::{self, Command, MenuEntry};
+use crate::ui::home::HomeAction;
 use crate::ui::layout::{TOOL_BUTTON, TOOLBAR_H, svg_button};
 use crate::ui::theme::{palette, spacing};
 use crate::ui::titlebar::MenuState;

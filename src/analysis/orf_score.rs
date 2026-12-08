@@ -1,9 +1,9 @@
 //! Puntuación heurística de un ORF: señal de inicio (Shine-Dalgarno o Kozak)
 //! y probabilidad de que su longitud sea fruto del azar.
 
-use crate::genetic_code::GeneticCode;
+use crate::analysis::genetic_code::GeneticCode;
+use crate::analysis::orf::Orf;
 use crate::model::{Feature, Sequence, Strand, Topology};
-use crate::orf::Orf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Organism {
@@ -307,7 +307,7 @@ mod tests {
             freq: [0.25; 4],
             n: 6000,
         };
-        let code = &crate::genetic_code::CODES[0];
+        let code = &crate::analysis::genetic_code::CODES[0];
         assert!(chance_e(&comp, 300, code) < chance_e(&comp, 100, code));
         assert!(chance_e(&comp, 300, code) < 1e-3);
     }

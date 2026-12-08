@@ -1,11 +1,11 @@
-use crate::icons;
+use crate::ui::icons;
 use crate::ui::layout::{DOC_TABS_H, SMALL_BUTTON, svg_button};
 use crate::ui::theme::{palette, spacing};
 use eframe::egui;
 
-use crate::app::{GenoTools, Tab};
-use crate::home::HomeAction;
+use crate::ui::app::{GenoTools, Tab};
 use crate::ui::commands::Command;
+use crate::ui::home::HomeAction;
 
 pub(crate) fn all_tabs_label() -> &'static str {
     tr!("All tabs", "Todas las pestañas")

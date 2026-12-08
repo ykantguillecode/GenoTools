@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use eframe::egui;
 
+use crate::analysis::iupac::{is_acgt, strip_whitespace_upper};
 use crate::analysis::tm::TmParams;
 use crate::model::Sequence;
 use crate::model::primer::Primer;
@@ -218,8 +219,8 @@ impl PrimerEditor {
         ui.separator();
         ui.add_space(spacing::SP_XS);
 
-        let tail = normalize(&self.tail);
-        let binding = normalize(&self.binding);
+        let tail = strip_whitespace_upper(&self.tail);
+        let binding = strip_whitespace_upper(&self.binding);
 
         PrimerPreview::new(&tail, &binding)
             .with_color(self.color)
@@ -342,10 +343,10 @@ impl PrimerEditor {
             .to_owned());
         }
 
-        let tail = normalize(&self.tail);
-        let binding = normalize(&self.binding);
+        let tail = strip_whitespace_upper(&self.tail);
+        let binding = strip_whitespace_upper(&self.binding);
 
-        if !valid_dna(&tail) {
+        if !is_acgt(&tail) {
             return Err(tr!(
                 "The tail only accepts A, C, G and T. Resolve ambiguous bases before saving.",
                 "La cola solo admite A, C, G y T. Concreta las bases ambiguas antes de guardar."
@@ -353,7 +354,7 @@ impl PrimerEditor {
             .to_owned());
         }
 
-        if !valid_dna(&binding) {
+        if !is_acgt(&binding) {
             return Err(binding_bases_error().to_owned());
         }
 
@@ -413,20 +414,6 @@ fn submitted(response: &egui::Response) -> bool {
         && response
             .ctx
             .input(|input| input.key_pressed(egui::Key::Enter))
-}
-
-fn normalize(sequence: &str) -> String {
-    sequence
-        .chars()
-        .filter(|base| !base.is_whitespace())
-        .map(|base| base.to_ascii_uppercase())
-        .collect()
-}
-
-fn valid_dna(sequence: &str) -> bool {
-    sequence
-        .bytes()
-        .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
 }
 
 #[cfg(test)]

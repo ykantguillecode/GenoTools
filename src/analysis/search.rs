@@ -1,6 +1,7 @@
 use crate::analysis::iupac::mask;
+use crate::analysis::iupac::revcomp;
+use crate::analysis::restriction::{Digest, ENZYMES};
 use crate::model::{SeqKind, Sequence, Strand, Topology};
-use crate::restriction::{Digest, ENZYMES, revcomp};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {

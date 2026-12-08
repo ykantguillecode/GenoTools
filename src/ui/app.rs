@@ -4,10 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::home::{self, HomeAction};
 use crate::model::{Feature, SeqKind, Sequence};
 use crate::report;
-use crate::seqview::{self, Document};
 use crate::ui::alignment_dialog;
 use crate::ui::alignment_dialog::{
     AlignmentDialogState, DialogResult, MsaRequest, PairwiseRequest,
@@ -17,6 +15,7 @@ use crate::ui::alignment_results_page::AlignmentResultsState;
 use crate::ui::assembly_page::{self, AssemblyAction, AssemblyPrimerAddition, AssemblyState};
 use crate::ui::doc_tabs::DocTab;
 use crate::ui::feature_menu::{FeatureAlignments, FeatureRequest};
+use crate::ui::home::{self, HomeAction};
 use crate::ui::job::{
     AutosaveJobData, BackgroundJob, CommonScanJob, FeatureAlignmentsJob, FindSimilarJob,
     JobRequest, JobResult, MsaJob, PairwiseJob,
@@ -26,11 +25,13 @@ use crate::ui::msa_results_page::MsaResultsState;
 use crate::ui::sequence_editor::SequenceEditorState;
 use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
+use crate::ui::seqview::{self, DocId, Document};
 use crate::ui::settings;
 use crate::ui::settings_window::{self, SettingsDraft};
 use crate::ui::toolbar;
 use crate::ui::window_frame::WindowFrame;
-use crate::{export, formats, newseq, tabs, titlebar};
+use crate::ui::{newseq, tabs, titlebar};
+use crate::{export, formats};
 
 use crate::session::{self, LoadedSession, SessionSaveError};
 
@@ -44,12 +45,12 @@ pub(crate) use self::storage::config_path;
 use self::storage::*;
 
 /// Información ligera de los documentos de secuencia para diálogos y
-/// análisis entre documentos: índice de pestaña, nombre, residuos y tipo.
-type SequenceDocInfo = (usize, String, String, SeqKind);
+/// análisis entre documentos: identidad del documento, nombre, residuos y tipo.
+type SequenceDocInfo = (DocId, String, String, SeqKind);
 
 #[derive(Clone)]
 struct CachedFeatureAlignments {
-    doc_tab: usize,
+    doc: DocId,
     revision: u64,
     docs_revision: u64,
     feature: Feature,
@@ -256,28 +257,26 @@ pub struct GenoTools {
 struct AutosaveBuild {
     path: PathBuf,
     snapshots: Vec<session::StoredDocument>,
-    document_count: usize,
-    active_index: Option<usize>,
+    ids: Vec<DocId>,
     next: usize,
 }
 
 impl AutosaveBuild {
-    fn new(path: PathBuf, documents: &[&Document], active_index: Option<usize>) -> Self {
+    fn new(path: PathBuf, documents: &[&Document]) -> Self {
         Self {
             path,
             snapshots: Vec::new(),
-            document_count: documents.len(),
-            active_index,
+            ids: documents.iter().map(|d| d.id).collect(),
             next: 0,
         }
     }
 
     fn matches_session(&self, documents: &[&Document]) -> bool {
-        documents.len() == self.document_count
+        documents.iter().map(|d| d.id).eq(self.ids.iter().copied())
     }
 
     fn is_complete(&self) -> bool {
-        self.next == self.document_count
+        self.next == self.ids.len()
     }
 
     /// Captura como máximo un documento. Devuelve `false` si ya terminó.
@@ -298,6 +297,13 @@ const AUTOSAVE_BACKOFF_INITIAL: Duration = Duration::from_secs(30);
 const AUTOSAVE_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 impl GenoTools {
+    /// Pestaña actual del documento `id`, si sigue abierto.
+    pub(crate) fn document_index(&self, id: DocId) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| matches!(tab, Tab::Sequence(document) if document.id == id))
+    }
+
     /// Estado inicial sin tocar disco ni configuración del usuario.
     fn blank() -> Self {
         Self {
@@ -386,9 +392,7 @@ impl GenoTools {
         rfd::FileDialog::new()
             .add_filter(
                 tr!("Sequences", "Secuencias"),
-                &[
-                    "fa", "fasta", "fna", "faa", "fas", "gb", "gbk", "genbank", "gbff", "dna",
-                ],
+                &formats::openable_extensions(),
             )
             .pick_file()
     }
@@ -410,8 +414,8 @@ fn test_autosave_path() -> PathBuf {
 impl Default for GenoTools {
     fn default() -> Self {
         Self {
-            recent_files: load_list("recent_files.txt"),
-            recent_projects: load_list("recent_projects.txt"),
+            recent_files: load_list(RECENT_FILES),
+            recent_projects: load_list(RECENT_PROJECTS),
             recent_sessions: load_recent_sessions(),
             recovery_available: recovery_path().filter(|path| path.exists()),
             ..Self::blank()

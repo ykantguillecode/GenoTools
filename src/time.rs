@@ -21,6 +21,16 @@ pub fn utc_timestamp() -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
+/// Fecha UTC de hoy como año, mes y día.
+pub fn utc_date() -> (i64, u32, u32) {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+
+    civil_from_days(seconds.div_euclid(86_400))
+}
+
 /// Convierte días desde la época Unix en año, mes y día del calendario civil.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let shifted = days + 719_468;

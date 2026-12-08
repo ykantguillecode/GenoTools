@@ -65,6 +65,21 @@ impl From<std::io::Error> for ParseError {
     }
 }
 
+pub(crate) const FASTA_EXTENSIONS: &[&str] = &["fa", "fasta", "fna", "faa", "fas"];
+pub(crate) const GENBANK_EXTENSIONS: &[&str] = &["gb", "gbk", "genbank", "gbff"];
+
+/// Extensions accepted by Open and drag-and-drop.
+pub(crate) fn openable_extensions() -> Vec<&'static str> {
+    [FASTA_EXTENSIONS, GENBANK_EXTENSIONS, &["dna"]].concat()
+}
+
+pub(crate) fn lowercase_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 #[cfg(test)]
 pub fn read_path(path: &Path) -> Result<Vec<Sequence>, ParseError> {
     Ok(read_imported_path(path)?
@@ -80,7 +95,7 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
         .unwrap_or_default();
 
     let result = match ext.as_str() {
-        "fa" | "fasta" | "fna" | "faa" | "fas" => {
+        e if FASTA_EXTENSIONS.contains(&e) => {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
             fasta::parse(&text).map(|sequences| {
                 sequences
@@ -92,7 +107,7 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
                     .collect()
             })
         }
-        "gb" | "gbk" | "genbank" | "gbff" => {
+        e if GENBANK_EXTENSIONS.contains(&e) => {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
             genbank::parse(&text).map(|sequences| {
                 sequences

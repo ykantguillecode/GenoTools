@@ -1,6 +1,7 @@
 //! Reparto de features en carriles sin solapes.
 
 use crate::analysis::codons::is_orf_kind;
+use crate::analysis::orf_score::Verdict;
 use crate::model::{Feature, Sequence};
 
 pub const MAX_LANES: usize = 8;
@@ -62,7 +63,7 @@ fn compute_lanes_internal(
             && if predicted(index) {
                 filter.orfs
                     && !(filter.hide_unlikely
-                        && feature.qualifier("orf_verdict") == Some("unlikely"))
+                        && feature.qualifier("orf_verdict") == Some(Verdict::Unlikely.label()))
             } else {
                 filter.annotations
             }

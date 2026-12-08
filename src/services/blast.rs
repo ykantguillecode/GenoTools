@@ -5,8 +5,6 @@ use std::time::Duration;
 
 const URL: &str = "https://blast.ncbi.nlm.nih.gov/Blast.cgi";
 const TOOL: &str = "GenoTools";
-/// El NCBI pide un correo de contacto; ponlo aquí si quieres enviarlo.
-const EMAIL: Option<&str> = None;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlastKind {
@@ -67,7 +65,7 @@ fn put(kind: BlastKind, fasta: &str) -> Result<Submitted, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(30))
         .build();
-    let mut form: Vec<(&str, &str)> = vec![
+    let form: Vec<(&str, &str)> = vec![
         ("CMD", "Put"),
         ("PROGRAM", kind.program()),
         ("DATABASE", kind.database()),
@@ -75,9 +73,6 @@ fn put(kind: BlastKind, fasta: &str) -> Result<Submitted, String> {
         ("SHORT_QUERY_ADJUST", "true"),
         ("tool", TOOL),
     ];
-    if let Some(e) = EMAIL {
-        form.push(("email", e));
-    }
 
     let body = agent
         .post(URL)

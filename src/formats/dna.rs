@@ -144,7 +144,7 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
     }
 
     for xml in &raw_primers {
-        primers.extend(parse_primers(xml, Some(&residues), &mut warnings)?);
+        primers.extend(parse_primers(xml, &residues, &mut warnings)?);
     }
 
     if name == untitled {
@@ -152,16 +152,6 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
             "The file has no document name; “{untitled}” was used.",
             "El archivo no contiene un nombre de documento; se usó «{untitled}»."
         ));
-    }
-
-    if features
-        .iter()
-        .any(|feature: &Feature| feature.ranges.is_empty())
-    {
-        return Err(format_error(tr!(
-            "found an annotation without coordinates",
-            "se encontró una anotación sin coordenadas"
-        )));
     }
 
     Ok(ImportedSequence {
@@ -298,7 +288,7 @@ fn parse_features(
 
 fn parse_primers(
     xml: &str,
-    residues: Option<&str>,
+    residues: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Primer>, ParseError> {
     let mut result = Vec::new();
@@ -315,7 +305,7 @@ fn parse_primers(
         let has_explicit_sequence = explicit_sequence.is_some();
 
         let sites = self_closing_tags(block, "BindingSite");
-        let sequence = explicit_sequence.or_else(|| binding_site_bases(sites.first()?, residues?));
+        let sequence = explicit_sequence.or_else(|| binding_site_bases(sites.first()?, residues));
 
         let Some(sequence) = sequence else {
             warnings.push(trf!(
@@ -349,7 +339,7 @@ fn parse_primers(
         let mut tail_len = 0;
         if has_explicit_sequence && !sites.is_empty() {
             let tail = sites.iter().find_map(|site| {
-                let bases = binding_site_bases(site, residues?)?;
+                let bases = binding_site_bases(site, residues)?;
                 let tail = sequence.len().checked_sub(bases.len())?;
                 sequence.as_bytes()[tail..]
                     .eq_ignore_ascii_case(bases.as_bytes())

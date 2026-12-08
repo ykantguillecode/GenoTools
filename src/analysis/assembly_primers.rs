@@ -474,8 +474,7 @@ fn binding_candidate(
         return None;
     }
 
-    let penalty = (thermo.tm - options.preferred_tm).abs()
-        + 0.1 * binding.len().abs_diff(options.preferred_len) as f64;
+    let penalty = options.penalty(thermo.tm, binding.len());
 
     Some(BindingCandidate {
         binding: binding.to_owned(),

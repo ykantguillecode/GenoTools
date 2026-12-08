@@ -86,7 +86,7 @@ impl GenoTools {
                 self.editor_to_document(index);
                 self.active = index;
 
-                self.export_active(false);
+                self.export_active();
 
                 // Exportar no equivale a guardar el documento.
                 // La pestaña permanece abierta.
@@ -106,7 +106,7 @@ impl GenoTools {
                 self.editor_to_document(index);
                 self.active = index;
 
-                match self.try_save_native(false) {
+                match self.save_session_active(false) {
                     Ok(true) => {
                         self.close_tab(index);
                         self.pending_close = None;
@@ -213,14 +213,14 @@ impl GenoTools {
             let candidates: Vec<assembly_page::Candidate<'_>> = self
                 .tabs
                 .iter()
-                .enumerate()
-                .filter_map(|(tab, value)| match value {
+                .filter_map(|value| match value {
                     Tab::Sequence(document) => Some(assembly_page::Candidate {
-                        tab,
+                        doc: document.id,
                         sequence: &document.data.sequence,
                         source: document.storage.source.clone(),
                         primers: &document.data.primers,
                         reaction: document.data.reaction,
+                        revision: document.history.version,
                     }),
 
                     _ => None,
@@ -328,9 +328,9 @@ impl GenoTools {
                 .manual_query_name
                 .clone()
                 .unwrap_or_else(|| tr!("Manual sequence", "Secuencia manual").to_string())
-        } else if let Some(idx) = self.alignment_dialog.query_doc {
-            self.tabs
-                .get(idx)
+        } else if let Some(doc) = self.alignment_dialog.query_doc {
+            self.document_index(doc)
+                .and_then(|i| self.tabs.get(i))
                 .and_then(|tab| match tab {
                     Tab::Sequence(doc) => Some(doc.data.sequence.name.clone()),
                     _ => None,
@@ -345,7 +345,7 @@ impl GenoTools {
             target: request.target,
             config: request.config,
             query_doc_name,
-            query_doc_tab: self.alignment_dialog.query_doc,
+            query_doc: self.alignment_dialog.query_doc,
             query_offset: request.query_offset,
         };
 
@@ -422,7 +422,7 @@ impl GenoTools {
         }
 
         let job = CommonScanJob {
-            doc_tab: tab_index,
+            doc: document.id,
             revision: document.history.version,
             kind: document.data.sequence.kind,
             sequence: document.data.sequence.residues.clone(),
@@ -454,7 +454,7 @@ impl GenoTools {
         // refrescamos antes de copiar `docs` y calcular la revisión global.
         self.refresh_sequence_doc_infos();
 
-        let Some((feature, sequence, revision)) =
+        let Some((doc, feature, sequence, revision)) =
             self.tabs.get_mut(tab_index).and_then(|tab| match tab {
                 Tab::Sequence(document) => {
                     document
@@ -463,6 +463,7 @@ impl GenoTools {
                         .take_alignments_request()
                         .map(|feature| {
                             (
+                                document.id,
                                 feature,
                                 document.data.sequence.clone(),
                                 document.history.version,
@@ -480,7 +481,7 @@ impl GenoTools {
             .feature_alignment_cache
             .iter()
             .find(|cached| {
-                cached.doc_tab == tab_index
+                cached.doc == doc
                     && cached.revision == revision
                     && cached.docs_revision == docs_revision
                     && cached.feature == feature
@@ -497,7 +498,7 @@ impl GenoTools {
             return;
         }
 
-        let docs: Vec<(usize, String, String, SeqKind)> =
+        let docs: Vec<(DocId, String, String, SeqKind)> =
             self.sequence_doc_infos.iter().cloned().collect();
 
         if let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) {
@@ -505,7 +506,7 @@ impl GenoTools {
         }
 
         let job = FeatureAlignmentsJob {
-            doc_tab: tab_index,
+            doc,
             revision,
             docs_revision,
             feature,
@@ -516,19 +517,29 @@ impl GenoTools {
         self.error = None;
     }
 
+    /// Solo corre un trabajo a la vez y `cancel_alignments` ignora los paneles
+    /// que no calculan: así se detiene el documento que lo lanzó, no el activo.
+    fn cancel_feature_alignments(&mut self) {
+        for tab in &mut self.tabs {
+            if let Tab::Sequence(document) = tab {
+                document.view.feature_ui.cancel_alignments();
+            }
+        }
+    }
+
     pub(super) fn handle_job_result(&mut self, result: JobResult) {
         match result {
             JobResult::Pairwise {
                 alignment,
                 query_doc_name,
-                query_doc_tab,
+                query_doc,
                 query_offset,
             } => {
                 self.tabs
                     .push(Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
                         alignment,
                         query_doc_name,
-                        query_doc_tab,
+                        query_doc,
                         query_offset,
                     ))));
                 self.active = self.tabs.len() - 1;
@@ -559,13 +570,15 @@ impl GenoTools {
                 ));
             }
             JobResult::CommonScan {
-                doc_tab,
+                doc,
                 revision,
                 start,
                 end,
                 matches,
             } => {
-                let Some(Tab::Sequence(document)) = self.tabs.get_mut(doc_tab) else {
+                let Some(Tab::Sequence(document)) =
+                    self.document_index(doc).and_then(|i| self.tabs.get_mut(i))
+                else {
                     return;
                 };
 
@@ -604,14 +617,16 @@ impl GenoTools {
                 self.error = None;
             }
             JobResult::FeatureAlignments {
-                doc_tab,
+                doc,
                 revision,
                 docs_revision,
                 feature,
                 alignments,
             } => {
                 let docs_changed = self.docs_revision_hash() != docs_revision;
-                let Some(Tab::Sequence(document)) = self.tabs.get_mut(doc_tab) else {
+                let Some(Tab::Sequence(document)) =
+                    self.document_index(doc).and_then(|i| self.tabs.get_mut(i))
+                else {
                     return;
                 };
 
@@ -634,13 +649,13 @@ impl GenoTools {
                     .finish_alignments(&feature, alignments);
 
                 self.feature_alignment_cache.retain(|cached| {
-                    !(cached.doc_tab == doc_tab
+                    !(cached.doc == doc
                         && cached.revision == revision
                         && cached.docs_revision == docs_revision
                         && cached.feature == feature)
                 });
                 self.feature_alignment_cache.push(CachedFeatureAlignments {
-                    doc_tab,
+                    doc,
                     revision,
                     docs_revision,
                     feature,
@@ -686,16 +701,12 @@ impl GenoTools {
                 ));
             }
             JobResult::Failed(error) => {
-                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
-                    document.view.feature_ui.cancel_alignments();
-                }
+                self.cancel_feature_alignments();
                 self.notice = None;
                 self.error = Some(error);
             }
             JobResult::Cancelled => {
-                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
-                    document.view.feature_ui.cancel_alignments();
-                }
+                self.cancel_feature_alignments();
                 self.notice = Some(tr!("Job cancelled.", "Trabajo cancelado.").to_owned());
             }
             JobResult::Sequencing(result) => match *result {
@@ -791,9 +802,7 @@ impl GenoTools {
             if cancel {
                 job.cancel();
                 self.background_job = None;
-                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
-                    document.view.feature_ui.cancel_alignments();
-                }
+                self.cancel_feature_alignments();
                 self.notice = Some(tr!("Job cancelled.", "Trabajo cancelado.").to_owned());
                 return;
             }
@@ -906,7 +915,10 @@ impl GenoTools {
     }
 
     pub(super) fn add_assembly_primer(&mut self, addition: AssemblyPrimerAddition) {
-        let Some(Tab::Sequence(document)) = self.tabs.get_mut(addition.tab) else {
+        let Some(Tab::Sequence(document)) = self
+            .document_index(addition.doc)
+            .and_then(|i| self.tabs.get_mut(i))
+        else {
             return;
         };
 

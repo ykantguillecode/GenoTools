@@ -22,6 +22,22 @@ pub fn mask(b: u8) -> u8 {
     }
 }
 
+/// `true` si todas las bases son A, C, G o T en mayúsculas.
+pub fn is_acgt(sequence: &str) -> bool {
+    sequence
+        .bytes()
+        .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+}
+
+/// Quita los espacios en blanco y pasa a mayúsculas.
+pub fn strip_whitespace_upper(sequence: &str) -> String {
+    sequence
+        .chars()
+        .filter(|base| !base.is_whitespace())
+        .map(|base| base.to_ascii_uppercase())
+        .collect()
+}
+
 /// Complemento de una base IUPAC. Conserva mayúsculas/minúsculas;
 /// con `rna` la A se complementa a U en lugar de T.
 pub fn complement(base: char, rna: bool) -> char {

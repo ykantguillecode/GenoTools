@@ -119,7 +119,6 @@ impl AnnealMatch {
 
 /// Encuentra todas las coincidencias exactas.
 ///
-/// Conserva la API que utiliza actualmente la interfaz.
 /// Incluye sitios solapantes y ambas direcciones de extensión.
 #[cfg(test)]
 pub fn find_exact(seq: &Sequence, primer: &str) -> Vec<BindingSite> {

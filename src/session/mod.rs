@@ -15,8 +15,8 @@ mod tests;
 
 pub use load::{LoadedSession, load_session};
 
-pub use grsx::StoredDocument;
-pub use save::{SessionSaveError, save_session, save_session_snapshots};
+pub use grsx::{StoredDocument, WorkspaceState};
+pub use save::{SessionSaveError, save_session};
 
 /// Identificador actual del formato de sesión.
 pub const SESSION_FORMAT: &str = "genotools-session";

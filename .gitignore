@@ -15,3 +15,7 @@
 **/tests/snapshots/**/*.diff.png
 **/tests/snapshots/**/*.new.png
 **/tests/snapshots/**/*.old.png
+
+# notas de trabajo locales
+/docs/revision/
+/docs/redesign/

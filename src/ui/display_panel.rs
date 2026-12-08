@@ -10,9 +10,9 @@ use crate::ui::overlay;
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, Align, Layout, RectAlign};
 
-use crate::genetic_code::CODES;
+use crate::analysis::genetic_code::CODES;
+use crate::analysis::orf_score::Organism;
 use crate::model::{SeqKind, Sequence, Topology};
-use crate::orf_score::Organism;
 use crate::ui::seqview::{DocumentDerived, EnzymeFilter, SeqViewState};
 
 pub(crate) const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
@@ -441,25 +441,15 @@ fn display_contents(
 }
 
 fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState) {
-    if ui
-        .checkbox(&mut view.pcr_panel_open, tr!("PCR panel", "Panel de PCR"))
+    ui.checkbox(&mut view.pcr_panel_open, tr!("PCR panel", "Panel de PCR"))
         .on_hover_text(tr!(
             "Show or hide the PCR primer panel at the bottom",
             "Mostrar u ocultar el panel de primers de PCR en la parte inferior"
-        ))
-        .changed()
-    {
-        // Panel state changes are persisted via WorkspaceState
-    }
+        ));
 
-    if ui
-        .checkbox(&mut view.gel_panel_open, tr!("Gel panel", "Panel de gel"))
+    ui.checkbox(&mut view.gel_panel_open, tr!("Gel panel", "Panel de gel"))
         .on_hover_text(tr!(
             "Show or hide the agarose gel panel on the right",
             "Mostrar u ocultar el panel de gel de agarosa a la derecha"
-        ))
-        .changed()
-    {
-        // Panel state changes are persisted via WorkspaceState
-    }
+        ));
 }

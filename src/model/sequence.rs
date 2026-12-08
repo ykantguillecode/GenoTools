@@ -122,9 +122,6 @@ pub struct Sequence {
     pub residues: String,
 
     /// Anotaciones de la secuencia.
-    ///
-    /// En la migración de Document separaremos de aquí
-    /// las predicciones generadas durante la ejecución.
     pub features: Vec<Feature>,
 
     /// Diagnósticos de importación o ejecución.

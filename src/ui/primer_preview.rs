@@ -8,9 +8,11 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::analysis::anneal::{self, AnnealMatch, BindingSite, MatchOptions};
+use crate::analysis::iupac::is_acgt;
 use crate::analysis::layout::{HIDDEN, LaneFilter, compute_lanes};
 use crate::analysis::tm::{self, TmParams};
 use crate::model::{SeqKind, Sequence, Strand, Topology};
+use crate::ui::primers_page::THREE_PRIME_WINDOW;
 use crate::ui::sequence_viewer::{
     PrimerLayout, PrimerMark, SequenceBlock, base_x, draw_features, draw_primers_with_mismatches,
     draw_ruler, draw_strands, primer_lane_counts, primer_tooltip,
@@ -19,7 +21,6 @@ use crate::ui::sequence_viewer::{
 const INFO_WIDTH: f32 = 220.0;
 const CONTEXT_FLANK: usize = 12;
 const MAX_PREVIEW_LANES: usize = 3;
-const THREE_PRIME_WINDOW: usize = 5;
 
 #[derive(Clone)]
 struct SearchCache {
@@ -96,7 +97,7 @@ impl<'a> PrimerPreview<'a> {
         let tail_len = self.tail.chars().count();
         let binding_len = self.binding.chars().count();
 
-        let gc = if binding_len > 0 && valid_dna(self.binding) {
+        let gc = if binding_len > 0 && is_acgt(self.binding) {
             let count = self
                 .binding
                 .bytes()
@@ -108,7 +109,7 @@ impl<'a> PrimerPreview<'a> {
             None
         };
 
-        let temperature = if valid_dna(self.binding) {
+        let temperature = if is_acgt(self.binding) {
             tm::tm(self.binding, reaction).filter(|value| value.is_finite())
         } else {
             None
@@ -185,7 +186,7 @@ impl<'a> PrimerPreview<'a> {
             return None;
         }
 
-        if self.binding.len() < 2 || !valid_dna(self.binding) {
+        if self.binding.len() < 2 || !is_acgt(self.binding) {
             ui.weak(tr!(
                 "Enter at least 2 bases: A, C, G or T.",
                 "Introduce al menos 2 bases A, C, G o T."
@@ -664,12 +665,6 @@ fn preview_ranges(seq: &Sequence, site: &BindingSite, flank: usize) -> Vec<Range
     } else {
         vec![start..n, 0..width - until_end]
     }
-}
-
-fn valid_dna(sequence: &str) -> bool {
-    sequence
-        .bytes()
-        .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
 }
 
 fn site_label(site: &BindingSite, template_len: usize) -> String {

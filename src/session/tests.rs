@@ -14,10 +14,10 @@ use crate::model::provenance::{
     PcrProvenance, PrimerRef, TemplateRef,
 };
 use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology};
-use crate::seqview::Document;
 use crate::ui::pcr_page;
+use crate::ui::seqview::{Document, save_documents};
 
-use super::{load_session, save_session};
+use super::load_session;
 
 use crate::session::container::SessionWriter;
 use crate::session::grsx::StoredDocument;
@@ -137,7 +137,7 @@ fn session_round_trip_preserves_documents() {
 
     third.storage.export_path = Some(PathBuf::from("/tmp/export.gb"));
 
-    save_session(&path, &[&first, &second, &third], Some(2)).unwrap();
+    save_documents(&path, &[&first, &second, &third], Some(2)).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
@@ -146,7 +146,7 @@ fn session_round_trip_preserves_documents() {
     assert_eq!(loaded.active_document, Some(2),);
 
     for (index, original) in [&first, &second, &third].into_iter().enumerate() {
-        let restored = &loaded.documents[index];
+        let restored = &Document::from_stored(loaded.documents[index].clone());
 
         assert_eq!(restored.data.sequence.name, original.data.sequence.name,);
 
@@ -203,11 +203,11 @@ fn edited_session_restores_clean_state() {
 
     original.data.reaction.oligo_nm = 500.0;
 
-    save_session(&path, &[&original], Some(0)).unwrap();
+    save_documents(&path, &[&original], Some(0)).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
-    let restored = &loaded.documents[0];
+    let restored = &Document::from_stored(loaded.documents[0].clone());
 
     assert_eq!(restored.data.primers.len(), 3,);
 
@@ -234,7 +234,7 @@ fn session_does_not_persist_warnings() {
         .warnings
         .push("Aviso temporal de ejecución".to_owned());
 
-    save_session(&path, &[&original], Some(0)).unwrap();
+    save_documents(&path, &[&original], Some(0)).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
@@ -274,7 +274,7 @@ fn invalid_session_does_not_return_documents() {
 
     let first = document("First");
 
-    save_session(&path, &[&first], Some(0)).unwrap();
+    save_documents(&path, &[&first], Some(0)).unwrap();
 
     // Sobrescribimos con un manifiesto que
     // anuncia un documento inexistente.
@@ -440,11 +440,11 @@ fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
     assert_eq!(product_document.data.sequence.features, product.features);
     assert!(product_document.is_dirty());
 
-    save_session(&path, &[&product_document], Some(0)).expect("session save");
+    save_documents(&path, &[&product_document], Some(0)).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
 
-    let restored = &loaded.documents[0];
+    let restored = &Document::from_stored(loaded.documents[0].clone());
 
     assert_eq!(
         restored.data.provenance,
@@ -554,12 +554,12 @@ fn designed_junction_session_round_trip_preserves_product_and_internal_primer() 
 
     assert!(right_document.is_dirty());
 
-    save_session(&path, &[&product, &right_document], Some(0)).expect("session save");
+    save_documents(&path, &[&product, &right_document], Some(0)).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
 
-    let restored_product = &loaded.documents[0];
-    let restored_right = &loaded.documents[1];
+    let restored_product = &Document::from_stored(loaded.documents[0].clone());
+    let restored_right = &Document::from_stored(loaded.documents[1].clone());
 
     assert_eq!(
         restored_product.data.sequence.residues,
@@ -693,11 +693,11 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
         Some(Provenance::Overlap(provenance.clone())),
     );
 
-    save_session(&path, &[&document], Some(0)).expect("session save");
+    save_documents(&path, &[&document], Some(0)).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
 
-    let restored = &loaded.documents[0];
+    let restored = &Document::from_stored(loaded.documents[0].clone());
 
     assert_eq!(
         restored.data.provenance,
@@ -793,10 +793,10 @@ fn internal_assembly_primers_can_be_added_to_a_source_document_and_saved() {
 
     assert!(source.is_dirty());
 
-    save_session(&path, &[&source], Some(0)).expect("session save");
+    save_documents(&path, &[&source], Some(0)).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
-    let restored = &loaded.documents[0];
+    let restored = &Document::from_stored(loaded.documents[0].clone());
 
     assert_eq!(restored.data.primers, vec![designed[0].primer.clone()]);
     assert_eq!(restored.data.primers[0].tail_len, 4);
@@ -817,7 +817,7 @@ fn session_round_trip_preserves_provenance() {
 
     original.data.provenance = Some(pcr_provenance(&original));
 
-    save_session(&path, &[&original], Some(0)).unwrap();
+    save_documents(&path, &[&original], Some(0)).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
@@ -826,7 +826,7 @@ fn session_round_trip_preserves_provenance() {
         original.data.provenance,
     );
 
-    assert!(!loaded.documents[0].is_dirty(),);
+    assert!(!Document::from_stored(loaded.documents[0].clone()).is_dirty(),);
 
     let _ = std::fs::remove_file(&path);
 

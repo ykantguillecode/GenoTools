@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 use crate::analysis::iupac::mask;
-pub use crate::analysis::iupac::revcomp;
+use crate::analysis::iupac::revcomp;
 
 const MAX_SITE: usize = 32;
 
@@ -188,6 +188,13 @@ pub struct Site {
     pub forward: bool,
     pub top_cut: usize,
     pub bottom_cut: usize,
+}
+
+impl Site {
+    /// Selección que cubre el sitio en una secuencia de `n` bases.
+    pub fn selection(&self, n: usize) -> (usize, usize) {
+        (self.start, (self.start + self.len - 1).min(n - 1))
+    }
 }
 
 #[derive(Default)]

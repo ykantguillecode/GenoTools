@@ -1,9 +1,7 @@
 //! Sequencing analysis results page.
 
 use crate::analysis::sequencing::histogram::length_bin_label;
-use crate::analysis::sequencing::{
-    CycleMetrics, SequencingReport, cycles_to_csv, to_markdown, write_atomically,
-};
+use crate::analysis::sequencing::{CycleMetrics, SequencingReport, cycles_to_csv, to_markdown};
 use crate::ui::charts::{
     ChartHighlight, bar_chart, line_chart, multi_line_chart, seq_colors, stacked_bar_chart,
 };
@@ -53,11 +51,17 @@ pub struct SequencingResultsState {
     consensus_selection: SequenceSelection,
     /// Document requested from a context menu, consumed by the application.
     pending_open: Option<OpenSequenceRequest>,
+    /// Paired consensus to open in the editor, consumed by the application.
+    pending_editor: Option<crate::analysis::sequencing::PairedConsensus>,
 }
 
 impl SequencingResultsState {
     pub fn take_open_request(&mut self) -> Option<OpenSequenceRequest> {
         self.pending_open.take()
+    }
+
+    pub fn take_editor_request(&mut self) -> Option<crate::analysis::sequencing::PairedConsensus> {
+        self.pending_editor.take()
     }
 
     pub fn new(report: SequencingReport) -> Self {
@@ -82,12 +86,35 @@ impl SequencingResultsState {
             editor,
             consensus_selection: SequenceSelection::default(),
             pending_open: None,
+            pending_editor: None,
         }
     }
 }
 
 fn export_error(path: &Path, contents: &str) -> Option<String> {
-    write_atomically(path, contents).err()
+    crate::export::write_atomically(path, contents.as_bytes())
+        .err()
+        .map(|error| {
+            trf!(
+                "Could not write {}: {error}",
+                "No se pudo escribir {}: {error}",
+                path.display()
+            )
+        })
+}
+
+fn export_consensus(
+    dataset: &str,
+    consensus: &crate::analysis::sequencing::report::ConsensusSequence,
+    error: &mut Option<String>,
+) {
+    if let Some(path) = FileDialog::new()
+        .add_filter("FASTA", &["fasta", "fa", "fas"])
+        .set_file_name(format!("{dataset}_consensus.fasta"))
+        .save_file()
+    {
+        *error = export_error(&path, &consensus.to_fasta(&format!("{dataset}_consensus")));
+    }
 }
 
 fn quality_color(score: usize) -> Color32 {
@@ -126,7 +153,7 @@ fn base_count(bases: u64) -> String {
 
 /// Show the sequencing results page.
 /// Returns `true` if the tab should be closed.
-pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn FnMut()) -> bool {
+pub fn show(ui: &mut Ui, state: &mut SequencingResultsState) -> bool {
     let mut close_tab = false;
     let mut open_request = None;
     let p = palette(ui);
@@ -386,14 +413,8 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                         ui.add_space(spacing::SP_SM);
 
                         // Export consensus FASTA
-                        if primary_action(ui, tr!("Export consensus (FASTA)", "Exportar consenso (FASTA)"))
-                            && let Some(path) = FileDialog::new()
-                                .add_filter("FASTA", &["fasta", "fa", "fas"])
-                                .set_file_name(format!("{}_consensus.fasta", state.report.dataset_name))
-                                .save_file()
-                        {
-                            let fasta = consensus.to_fasta(&format!("{}_consensus", state.report.dataset_name));
-                            state.export_error = export_error(&path, &fasta);
+                        if primary_action(ui, tr!("Export consensus (FASTA)", "Exportar consenso (FASTA)")) {
+                            export_consensus(&state.report.dataset_name, consensus, &mut state.export_error);
                         }
 
                         // Quality/confidence chart
@@ -485,13 +506,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                             // Open in Editor button
                             ui.add_space(spacing::SP_MD);
                             if primary_action(ui, &trf!("Open in editor (Pair {})", "Abrir en editor (Pareado {})", idx + 1)) {
-                                // Signal to open editor - we'll use a custom approach
-                                ui.ctx().memory_mut(|mem| {
-                                    mem.data.insert_temp(
-                                        egui::Id::unique("open_sequencing_editor"),
-                                        paired.clone(),
-                                    );
-                                });
+                                state.pending_editor = Some(paired.clone());
                             }
                         })
                         .response;
@@ -756,19 +771,10 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, _on_close: &mut dyn
                         state.export_error = export_error(&path, &csv);
                     }
 
-                if state.report.consensus.is_some()
+                if let Some(consensus) = &state.report.consensus
                     && primary_action(ui, tr!("Export consensus (FASTA)", "Exportar consenso (FASTA)"))
-                    && let Some(path) = FileDialog::new()
-                        .add_filter("FASTA", &["fasta", "fa", "fas"])
-                        .set_file_name(format!("{}_consensus.fasta", state.report.dataset_name))
-                        .save_file()
                 {
-                    let fasta = state.report.consensus.as_ref().map(|consensus| {
-                        consensus.to_fasta(&format!("{}_consensus", state.report.dataset_name))
-                    });
-                    if let Some(fasta) = fasta {
-                        state.export_error = export_error(&path, &fasta);
-                    }
+                    export_consensus(&state.report.dataset_name, consensus, &mut state.export_error);
                 }
             });
 

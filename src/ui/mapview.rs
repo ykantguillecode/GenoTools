@@ -11,17 +11,17 @@ use eframe::egui::{
 };
 
 use crate::analysis::iupac;
-use crate::feature_menu::selection_feature;
+use crate::analysis::layout::HIDDEN;
+use crate::analysis::restriction::ENZYMES;
+use crate::analysis::search::Marks;
 use crate::model::{SeqKind, Sequence, Strand, Topology};
-use crate::restriction::ENZYMES;
-use crate::search::Marks;
+use crate::ui::colors::display_color;
 use crate::ui::common_features;
+use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
 use crate::ui::feature_draw::{INSERTION_REACH, draw_insertion, feature_hit};
+use crate::ui::feature_menu::selection_feature;
 use crate::ui::map_panels::{show_gel_panel, show_pcr_panel};
-use crate::ui::seqview::{
-    CodonStyle, DocumentDerived, HIDDEN, SeqViewState, display_color, draw_codon_letters,
-    feature_tip,
-};
+use crate::ui::seqview::{DocumentDerived, SeqViewState};
 
 const BAND_W: f32 = 14.0;
 const BAND_GAP: f32 = 3.0;
@@ -99,6 +99,114 @@ fn base_color(base: u8, p: &crate::ui::theme::Palette) -> Color32 {
 
 fn feature_lane(derived: &DocumentDerived, index: usize) -> usize {
     derived.lanes.get(index).copied().unwrap_or(HIDDEN)
+}
+
+// ---------- Puntero (común a ambos mapas) ----------
+
+#[allow(clippy::too_many_arguments)]
+fn map_pointer(
+    response: &egui::Response,
+    view: &mut SeqViewState,
+    seq: &Sequence,
+    derived: &DocumentDerived,
+    n: usize,
+    base_at: impl Fn(Pos2) -> usize,
+    in_lane: impl Fn(Pos2, usize) -> bool,
+    near_insertion: impl Fn(Pos2, usize) -> bool,
+    label_at: impl Fn(Pos2) -> Option<(usize, usize)>,
+    sequence_at: impl Fn(Pos2, usize) -> Option<(usize, usize)>,
+) {
+    let hit = |position: Pos2, base: usize| {
+        feature_hit(
+            &seq.features,
+            |index| in_lane(position, index),
+            base,
+            |at| near_insertion(position, at),
+        )
+    };
+
+    if let Some(position) = response.interact_pointer_pos() {
+        let base = base_at(position);
+
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let feature_to_drag = seq
+                .features
+                .iter()
+                .enumerate()
+                .find(|(index, feature)| {
+                    in_lane(position, *index)
+                        && feature.ranges.iter().any(|range| range.contains(&base))
+                })
+                .filter(|(index, _)| *index < derived.annotation_count);
+
+            if let Some((index, feature)) = feature_to_drag {
+                view.feature_ui
+                    .begin_feature_drag(index, feature.ranges.clone(), base);
+            } else {
+                view.anchor = Some(base);
+                view.head = base;
+                view.caret = None;
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            if view.feature_ui.is_dragging_feature() {
+                view.feature_ui.drag_feature_to(base, n);
+            } else {
+                view.head = base;
+            }
+        } else if response.drag_stopped_by(egui::PointerButton::Primary) {
+            view.feature_ui.drag_feature_to(base, n);
+            view.feature_ui.end_feature_drag();
+        } else if response.clicked() {
+            let from_label = label_at(position);
+
+            let from_feature = hit(position, base);
+
+            let from_sequence = sequence_at(position, base);
+
+            if let Some((start, end)) = from_label {
+                view.anchor = Some(start);
+                view.head = end;
+                view.caret = None;
+            } else if let Some((index, feature)) = from_feature {
+                view.select_feature(feature);
+                view.feature_ui.open_properties_at(Some(index), feature);
+            } else if let Some((start, end)) = from_sequence {
+                view.anchor = Some(start);
+                view.head = end;
+                view.caret = None;
+            } else {
+                view.anchor = None;
+            }
+        }
+    }
+
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
+        view.feature_ui.end_feature_drag();
+    }
+
+    if let Some(position) = response.hover_pos() {
+        let base = base_at(position);
+
+        let hovered = hit(position, base);
+
+        if let Some((index, feature)) = hovered {
+            let _ = response.clone().on_hover_text(feature_tip(feature, seq));
+
+            if response.double_clicked() {
+                view.feature_ui.open_properties_at(Some(index), feature);
+            }
+
+            if response.secondary_clicked() {
+                view.feature_ui.open_menu(feature, position);
+            }
+        } else if response.secondary_clicked()
+            && let Some((lo, hi)) = view.selection()
+            && (lo..=hi).contains(&base)
+        {
+            view.feature_ui
+                .open_menu(&selection_feature(lo, hi), position);
+        }
+    }
 }
 
 // ---------- Mapa lineal ----------
@@ -790,7 +898,7 @@ fn show_linear(
 
         let site = &derived.digest.sites[label.site];
 
-        let selected = selection == Some((site.start, (site.start + site.len - 1).min(n - 1)));
+        let selected = selection == Some(site.selection(n));
 
         let color = if selected {
             painter.rect_filled(
@@ -867,114 +975,33 @@ fn show_linear(
         }
     }
 
-    let linear_hit = |position: Pos2, base: usize| {
-        let in_lane = |index| {
+    map_pointer(
+        &response,
+        view,
+        seq,
+        derived,
+        n,
+        |position| base_at(position.x).min(n - 1),
+        |position, index| {
             let lane = feature_lane(derived, index);
             lane != HIDDEN && position.y >= lane_y(lane) && position.y <= lane_y(lane) + BAND_W
-        };
-        feature_hit(&seq.features, in_lane, base, |at| {
+        },
+        |position, at| {
             shifts
                 .iter()
                 .any(|&shift| (position.x - x_of(at as f32 + shift)).abs() <= INSERTION_REACH)
-        })
-    };
-
-    if let Some(position) = response.interact_pointer_pos() {
-        let base = base_at(position.x).min(n - 1);
-
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            let feature_to_drag = seq
-                .features
-                .iter()
-                .enumerate()
-                .find(|(index, feature)| {
-                    let lane = feature_lane(derived, *index);
-
-                    lane != HIDDEN
-                        && position.y >= lane_y(lane)
-                        && position.y <= lane_y(lane) + BAND_W
-                        && feature.ranges.iter().any(|range| range.contains(&base))
-                })
-                .filter(|(index, _)| *index < derived.annotation_count);
-
-            if let Some((index, feature)) = feature_to_drag {
-                view.feature_ui
-                    .begin_feature_drag(index, feature.ranges.clone(), base);
-            } else {
-                view.anchor = Some(base);
-                view.head = base;
-                view.caret = None;
-            }
-        } else if response.dragged_by(egui::PointerButton::Primary) {
-            if view.feature_ui.is_dragging_feature() {
-                view.feature_ui.drag_feature_to(base, n);
-            } else {
-                view.head = base;
-            }
-        } else if response.drag_stopped_by(egui::PointerButton::Primary) {
-            view.feature_ui.drag_feature_to(base, n);
-            view.feature_ui.end_feature_drag();
-        } else if response.clicked() {
-            let from_label = label_rects
+        },
+        |position| {
+            label_rects
                 .iter()
                 .find(|(rect, _)| rect.contains(position))
-                .map(|(_, index)| {
-                    let site = &derived.digest.sites[*index];
-
-                    (site.start, (site.start + site.len - 1).min(n - 1))
-                });
-
-            let from_feature = linear_hit(position, base);
-
-            let from_sequence = (show_bases
-                && position.y >= sequence_top
-                && position.y <= sequence_top + 2.0 * SEQ_ROW)
-                .then_some((base, base));
-
-            if let Some((start, end)) = from_label {
-                view.anchor = Some(start);
-                view.head = end;
-                view.caret = None;
-            } else if let Some((index, feature)) = from_feature {
-                view.select_feature(feature);
-                view.feature_ui.open_properties_at(Some(index), feature);
-            } else if let Some((start, end)) = from_sequence {
-                view.anchor = Some(start);
-                view.head = end;
-                view.caret = None;
-            } else {
-                view.anchor = None;
-            }
-        }
-    }
-
-    if response.drag_stopped_by(egui::PointerButton::Primary) {
-        view.feature_ui.end_feature_drag();
-    }
-
-    if let Some(position) = response.hover_pos() {
-        let base = base_at(position.x).min(n - 1);
-
-        let hovered = linear_hit(position, base);
-
-        if let Some((index, feature)) = hovered {
-            let _ = response.clone().on_hover_text(feature_tip(feature, seq));
-
-            if response.double_clicked() {
-                view.feature_ui.open_properties_at(Some(index), feature);
-            }
-
-            if response.secondary_clicked() {
-                view.feature_ui.open_menu(feature, position);
-            }
-        } else if response.secondary_clicked()
-            && let Some((lo, hi)) = view.selection()
-            && (lo..=hi).contains(&base)
-        {
-            view.feature_ui
-                .open_menu(&selection_feature(lo, hi), position);
-        }
-    }
+                .map(|(_, index)| derived.digest.sites[*index].selection(n))
+        },
+        |position, base| {
+            (show_bases && position.y >= sequence_top && position.y <= sequence_top + 2.0 * SEQ_ROW)
+                .then_some((base, base))
+        },
+    );
 }
 
 // ---------- Mapa circular ----------
@@ -1408,7 +1435,7 @@ fn show_circular(
 
             let site = &derived.digest.sites[label.site];
 
-            let selected = selection == Some((site.start, (site.start + site.len - 1).min(n - 1)));
+            let selected = selection == Some(site.selection(n));
 
             let size = painter
                 .layout_no_wrap(label.text.clone(), font.clone(), text_color)
@@ -1464,104 +1491,27 @@ fn show_circular(
         }
     }
 
-    let circular_hit = |position: Pos2, base: usize| {
-        let distance = (position - center).length();
-        let in_lane = |index| {
+    map_pointer(
+        &response,
+        view,
+        seq,
+        derived,
+        n,
+        |position| pos_of(center, position, n),
+        |position, index| {
             let lane = feature_lane(derived, index);
-            lane != HIDDEN && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
-        };
-        feature_hit(&seq.features, in_lane, base, |at| {
-            near_angle(center, position, at, n)
-        })
-    };
-
-    if let Some(position) = response.interact_pointer_pos() {
-        let base = pos_of(center, position, n);
-
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            let distance = (position - center).length();
-            let feature_to_drag = seq
-                .features
-                .iter()
-                .enumerate()
-                .find(|(index, feature)| {
-                    let lane = feature_lane(derived, *index);
-
-                    lane != HIDDEN
-                        && (distance - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
-                        && feature.ranges.iter().any(|range| range.contains(&base))
-                })
-                .filter(|(index, _)| *index < derived.annotation_count);
-
-            if let Some((index, feature)) = feature_to_drag {
-                view.feature_ui
-                    .begin_feature_drag(index, feature.ranges.clone(), base);
-            } else {
-                view.anchor = Some(base);
-                view.head = base;
-                view.caret = None;
-            }
-        } else if response.dragged_by(egui::PointerButton::Primary) {
-            if view.feature_ui.is_dragging_feature() {
-                view.feature_ui.drag_feature_to(base, n);
-            } else {
-                view.head = base;
-            }
-        } else if response.drag_stopped_by(egui::PointerButton::Primary) {
-            view.feature_ui.drag_feature_to(base, n);
-            view.feature_ui.end_feature_drag();
-        } else if response.clicked() {
-            let from_label = labels
+            lane != HIDDEN
+                && ((position - center).length() - lane_radius(lane)).abs() <= BAND_W / 2.0 + 3.0
+        },
+        |position, at| near_angle(center, position, at, n),
+        |position| {
+            labels
                 .iter()
                 .find(|label| label.rect.contains(position))
-                .map(|label| {
-                    let site = &derived.digest.sites[label.site];
-
-                    (site.start, (site.start + site.len - 1).min(n - 1))
-                });
-
-            let from_feature = circular_hit(position, base);
-
-            if let Some((start, end)) = from_label {
-                view.anchor = Some(start);
-                view.head = end;
-                view.caret = None;
-            } else if let Some((index, feature)) = from_feature {
-                view.select_feature(feature);
-                view.feature_ui.open_properties_at(Some(index), feature);
-            } else {
-                view.anchor = None;
-            }
-        }
-    }
-
-    if response.drag_stopped_by(egui::PointerButton::Primary) {
-        view.feature_ui.end_feature_drag();
-    }
-
-    if let Some(position) = response.hover_pos() {
-        let base = pos_of(center, position, n);
-
-        let hovered = circular_hit(position, base);
-
-        if let Some((index, feature)) = hovered {
-            let _ = response.clone().on_hover_text(feature_tip(feature, seq));
-
-            if response.double_clicked() {
-                view.feature_ui.open_properties_at(Some(index), feature);
-            }
-
-            if response.secondary_clicked() {
-                view.feature_ui.open_menu(feature, position);
-            }
-        } else if response.secondary_clicked()
-            && let Some((lo, hi)) = view.selection()
-            && (lo..=hi).contains(&base)
-        {
-            view.feature_ui
-                .open_menu(&selection_feature(lo, hi), position);
-        }
-    }
+                .map(|label| derived.digest.sites[label.site].selection(n))
+        },
+        |_, _| None,
+    );
 }
 
 fn map_label() -> &'static str {

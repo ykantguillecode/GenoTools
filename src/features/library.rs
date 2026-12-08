@@ -263,7 +263,7 @@ impl FeatureLibrary {
     }
 }
 
-fn normalize_sequence(sequence: &str) -> String {
+pub(super) fn normalize_sequence(sequence: &str) -> String {
     sequence
         .chars()
         .filter(|base| base.is_ascii_alphabetic())

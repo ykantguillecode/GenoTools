@@ -1102,7 +1102,7 @@ fn app_with_alignment() -> GenoTools {
     app.tabs = vec![Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
         alignment,
         "GFP demo".to_owned(),
-        Some(0),
+        Some(DocId(0)),
         0,
     )))];
     app.active = 0;
@@ -1562,13 +1562,40 @@ fn document_created_during_a_frame_is_autosaved_in_that_frame() {
     harness.run();
     assert!(harness.state().autosave_build.is_none());
 
-    if let Some(Tab::Sequence(document)) = harness.state_mut().tabs.get_mut(0) {
-        document.derived.pending_pcr_document = Some(document.data.clone());
-    }
+    harness
+        .get_by_label(titlebar::menu_title(Menu::Edit))
+        .click();
+    harness.run();
+    harness
+        .get_by_label(Command::DuplicateDocument.label())
+        .click();
     harness.step();
 
     assert_eq!(harness.state().tabs.len(), 2);
     assert!(harness.state().autosave_build.is_some());
+}
+
+#[test]
+fn sequencing_results_close_button_requests_tab_close() {
+    let mut harness = Harness::builder()
+        .with_context_setup(|ctx| {
+            fonts::setup(ctx);
+            theme::setup_text_styles(ctx);
+        })
+        .build_ui_state(
+            |ui, s: &mut (SequencingResultsState, bool)| {
+                s.1 |= crate::ui::sequencing_results_page::show(ui, &mut s.0)
+            },
+            (
+                SequencingResultsState::new(make_test_sequencing_report()),
+                false,
+            ),
+        );
+    harness.run();
+    harness.get_by_label(Command::CloseTab.label()).click();
+    harness.run();
+
+    assert!(harness.state().1);
 }
 
 #[test]
@@ -1995,7 +2022,9 @@ fn shell_spanish_snapshot_light() {
     }
 }
 
-fn first_view<'a>(harness: &'a Harness<'static, GenoTools>) -> &'a crate::seqview::SeqViewState {
+fn first_view<'a>(
+    harness: &'a Harness<'static, GenoTools>,
+) -> &'a crate::ui::seqview::SeqViewState {
     match harness.state().tabs.first() {
         Some(Tab::Sequence(document)) => &document.view,
         _ => panic!("the sequence tab must stay open"),
@@ -2113,6 +2142,58 @@ fn features_compact_snapshot_dark() {
         egui::Theme::Dark,
         "features_compact_dark_600x400",
     );
+}
+
+#[test]
+fn dragging_the_empty_linear_map_selects_a_range() {
+    let mut app = app_with_document(DocTab::Map);
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.data.sequence.topology = Topology::Linear;
+        document.view.zoom = 4.0;
+        document.mark_saved();
+    }
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+
+    let map = harness
+        .get_by_label("Sequence map (drag to pan, scroll to zoom)")
+        .rect();
+    let from = egui::pos2(map.center().x - 100.0, map.top() + 20.0);
+    harness.drag_at(from);
+    harness.run();
+    // The first move starts the drag; the second one extends it.
+    harness.hover_at(from + egui::vec2(100.0, 0.0));
+    harness.run();
+    harness.hover_at(from + egui::vec2(200.0, 0.0));
+    harness.run();
+    harness.drop_at(from + egui::vec2(200.0, 0.0));
+    harness.run();
+
+    let selection = active_document(harness.state()).view.selection();
+    assert!(selection.is_some_and(|(lo, hi)| lo < hi), "{selection:?}");
+}
+
+#[test]
+fn clicking_a_circular_map_band_opens_its_properties() {
+    let mut harness = snapshot_harness(app_with_document(DocTab::Map), egui::Theme::Light);
+    harness.run();
+
+    let map = harness
+        .get_by_label("Sequence map (drag to pan, scroll to zoom)")
+        .rect();
+    // Same radius as `show_circular`; the outer band (GFP) is centred 19 px inside.
+    let radius = (map.width() * 0.5 - 170.0)
+        .min(map.height() * 0.5 - 50.0)
+        .max(60.0)
+        .min((map.size().min_elem() * 0.5 - 30.0).max(20.0));
+    let on_band = map.center() + egui::vec2(0.0, radius - 19.0);
+    harness.hover_at(on_band);
+    harness.drag_at(on_band);
+    harness.drop_at(on_band);
+    harness.run();
+
+    let view = &active_document(harness.state()).view;
+    assert_eq!(view.feature_ui.properties_index(), Some(0));
 }
 
 #[test]

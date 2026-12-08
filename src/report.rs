@@ -387,7 +387,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn report_contains_persistent_content_but_not_runtime_warnings() {
+    fn report_contains_document_content_and_warnings() {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
         sequence.name = "Example".into();
         sequence.residues = "ACGT".into();

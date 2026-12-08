@@ -1,6 +1,7 @@
 //! Ajustes del usuario (`settings.json`): modelo, carga, guardado y tema.
 
 use std::io::ErrorKind;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use eframe::egui;
@@ -12,12 +13,17 @@ use crate::analysis::primer_design::DesignOptions;
 use crate::analysis::tm::TmParams;
 use crate::i18n::{self, Lang};
 use crate::model::Topology;
-use crate::seqview::EnzymeFilter;
 use crate::ui::app::config_path;
 use crate::ui::display_panel::ORF_PRESETS;
+use crate::ui::seqview::EnzymeFilter;
 use crate::ui::theme;
 
 const FILE_NAME: &str = "settings.json";
+pub const PRIMER_LEN: RangeInclusive<usize> = 10..=60;
+pub const PRIMER_TM: RangeInclusive<f64> = 40.0..=80.0;
+pub const TM_DIFFERENCE: RangeInclusive<f64> = 0.5..=10.0;
+pub const GC_PERCENT: RangeInclusive<f64> = 0.0..=100.0;
+pub const PRODUCT_LEN: RangeInclusive<usize> = 20..=20_000;
 pub(crate) const AUTOSAVE_MINUTES: [u32; 4] = [1, 2, 5, 10];
 pub(crate) const RECENT_LIMITS: [usize; 3] = [5, 10, 20];
 
@@ -91,31 +97,34 @@ impl Settings {
         let primer = &mut self.primer_design;
         let base = default.primer_design;
 
-        if !(10 <= primer.min_len
+        if !(*PRIMER_LEN.start() <= primer.min_len
             && primer.min_len <= primer.preferred_len
             && primer.preferred_len <= primer.max_len
-            && primer.max_len <= 60)
+            && primer.max_len <= *PRIMER_LEN.end())
         {
             (primer.min_len, primer.preferred_len, primer.max_len) =
                 (base.min_len, base.preferred_len, base.max_len);
         }
-        if !(40.0 <= primer.min_tm
+        if !(*PRIMER_TM.start() <= primer.min_tm
             && primer.min_tm <= primer.preferred_tm
             && primer.preferred_tm <= primer.max_tm
-            && primer.max_tm <= 80.0)
+            && primer.max_tm <= *PRIMER_TM.end())
         {
             (primer.min_tm, primer.preferred_tm, primer.max_tm) =
                 (base.min_tm, base.preferred_tm, base.max_tm);
         }
-        if !(0.5..=10.0).contains(&primer.max_tm_difference) {
+        if !TM_DIFFERENCE.contains(&primer.max_tm_difference) {
             primer.max_tm_difference = base.max_tm_difference;
         }
-        if !(0.0 <= primer.min_gc && primer.min_gc < primer.max_gc && primer.max_gc <= 100.0) {
+        if !(*GC_PERCENT.start() <= primer.min_gc
+            && primer.min_gc < primer.max_gc
+            && primer.max_gc <= *GC_PERCENT.end())
+        {
             (primer.min_gc, primer.max_gc) = (base.min_gc, base.max_gc);
         }
-        if !(20 <= primer.min_product
+        if !(*PRODUCT_LEN.start() <= primer.min_product
             && primer.min_product < primer.max_product
-            && primer.max_product <= 20_000)
+            && primer.max_product <= *PRODUCT_LEN.end())
         {
             (primer.min_product, primer.max_product) = (base.min_product, base.max_product);
         }

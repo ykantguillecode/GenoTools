@@ -23,7 +23,6 @@ pub struct SequencingAccumulator {
     max_length: usize,
     gc_count: u64,
     n_count: u64,
-    other_count: u64,
     q20_bases: u64,
     q30_bases: u64,
     sum_error_prob: f64,
@@ -72,7 +71,6 @@ impl SequencingAccumulator {
             max_length: 0,
             gc_count: 0,
             n_count: 0,
-            other_count: 0,
             q20_bases: 0,
             q30_bases: 0,
             sum_error_prob: 0.0,
@@ -341,7 +339,7 @@ impl SequencingAccumulator {
                 }
                 b'T' => {}
                 b'N' => self.n_count += 1,
-                _ => self.other_count += 1,
+                _ => {}
             }
 
             // Quality metrics

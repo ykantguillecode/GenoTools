@@ -8,18 +8,18 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Layout, Pos2, RichText};
 
-use crate::blast::{self, BlastJob, BlastKind};
-use crate::genetic_code::CODES;
+use crate::analysis::codons::{protein_kda, translation_of};
+use crate::analysis::genetic_code::CODES;
+use crate::analysis::iupac::complement;
 use crate::model::primer::Primer;
 use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, format_location};
+use crate::services::blast::{self, BlastJob, BlastKind};
 use crate::ui::common_features::{CommonFeaturesUi, ScanScope};
 use crate::ui::doc_tabs::DocTab;
 use crate::ui::feature_editor::{EditorOutcome, FeatureEdit, FeatureEditor};
 use crate::ui::overlay;
-use crate::ui::seqview::{SeqViewState, complement, protein_kda, translation_of};
+use crate::ui::seqview::{DocId, SeqViewState};
 use crate::ui::window_frame::WindowFrame;
-
-const COPY_WITH_ENDS: bool = false;
 
 #[derive(Default)]
 pub struct FeatureUi {
@@ -174,6 +174,11 @@ impl FeatureUi {
     #[cfg(test)]
     pub(crate) fn has_alignments_for_test(&self) -> bool {
         self.alignments.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn alignments_computing_for_test(&self) -> bool {
+        self.alignments_computing
     }
 
     pub(crate) fn begin_alignments(&mut self, feature: &Feature) {
@@ -585,7 +590,7 @@ fn perform(
 ) {
     match action {
         Action::CopyDna => {
-            ctx.copy_text(tagged(top_strand(sequence, feature), "5'", "3'"));
+            ctx.copy_text(top_strand(sequence, feature));
         }
 
         Action::CopyComplement => {
@@ -596,7 +601,7 @@ fn perform(
                 .map(|base| complement(base, rna))
                 .collect();
 
-            ctx.copy_text(tagged(copied, "3'", "5'"));
+            ctx.copy_text(copied);
         }
 
         Action::CopyReverseComplement => {
@@ -608,7 +613,7 @@ fn perform(
                 .map(|base| complement(base, rna))
                 .collect();
 
-            ctx.copy_text(tagged(copied, "5'", "3'"));
+            ctx.copy_text(copied);
         }
 
         Action::CopyAminoAcids => {
@@ -736,7 +741,7 @@ fn add_primer(view: &mut SeqViewState, data: &DocumentData, feature: &Feature, f
     let sequence = if forward {
         selected
     } else {
-        crate::restriction::revcomp(&selected)
+        crate::analysis::iupac::revcomp(&selected)
     };
 
     let suffix = if forward { "F" } else { "R" };
@@ -754,14 +759,6 @@ fn add_primer(view: &mut SeqViewState, data: &DocumentData, feature: &Feature, f
 }
 
 // ---------- Secuencias ----------
-
-fn tagged(sequence: String, left: &str, right: &str) -> String {
-    if COPY_WITH_ENDS {
-        format!("{left}-{sequence}-{right}",)
-    } else {
-        sequence
-    }
-}
 
 fn top_strand(sequence: &Sequence, feature: &Feature) -> String {
     let residues = sequence.residues.as_bytes();
@@ -1206,7 +1203,7 @@ fn show_hit_list(ui: &mut egui::Ui, id: &str, hits: &[FeatureAlignmentHit], empt
 pub(crate) fn compute_feature_alignments(
     sequence: &Sequence,
     feature: &Feature,
-    docs: &[(usize, String, String, SeqKind)],
+    docs: &[(DocId, String, String, SeqKind)],
 ) -> FeatureAlignments {
     compute_feature_alignments_impl(sequence, feature, docs, None)
         .expect("sin cancelación, el trabajo termina")
@@ -1216,7 +1213,7 @@ pub(crate) fn compute_feature_alignments(
 pub(crate) fn compute_feature_alignments_cancellable(
     sequence: &Sequence,
     feature: &Feature,
-    docs: &[(usize, String, String, SeqKind)],
+    docs: &[(DocId, String, String, SeqKind)],
     cancel: &AtomicBool,
 ) -> Option<FeatureAlignments> {
     compute_feature_alignments_impl(sequence, feature, docs, Some(cancel))
@@ -1225,7 +1222,7 @@ pub(crate) fn compute_feature_alignments_cancellable(
 fn compute_feature_alignments_impl(
     sequence: &Sequence,
     feature: &Feature,
-    docs: &[(usize, String, String, SeqKind)],
+    docs: &[(DocId, String, String, SeqKind)],
     cancel: Option<&AtomicBool>,
 ) -> Option<FeatureAlignments> {
     let Some(query) = feature_sequence(sequence, feature) else {
@@ -1579,13 +1576,13 @@ mod tests {
         let feature = selection_feature(0, 7);
         let docs = vec![
             (
-                1,
+                DocId(1),
                 sequence.name.clone(),
                 sequence.residues.clone(),
                 sequence.kind,
             ),
             (
-                2,
+                DocId(2),
                 "other".to_owned(),
                 format!("GGGG{query}CCCC"),
                 SeqKind::Dna,

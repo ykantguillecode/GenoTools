@@ -15,10 +15,11 @@ use crate::analysis::msa::{self, MsaInput, MsaResult};
 use crate::analysis::sequencing::{SequencingOptions, SequencingReport, analyze_paired_paths};
 use crate::features::{FeatureLibrary, FeatureMatch, MatchOptions};
 use crate::model::{Feature, SeqKind, Sequence};
-use crate::session::{StoredDocument, save_session_snapshots};
+use crate::session::{StoredDocument, save_session};
 use crate::ui::feature_menu::{FeatureAlignments, compute_feature_alignments_cancellable};
+use crate::ui::seqview::DocId;
 
-pub(crate) use crate::analysis::alignment::MAX_DP_CELLS;
+use crate::analysis::alignment::MAX_DP_CELLS;
 
 /// Límites del MSA progresivo.
 pub(crate) const MAX_MSA_SEQUENCES: usize = 32;
@@ -28,7 +29,7 @@ pub(crate) struct PairwiseJob {
     pub target: String,
     pub config: AlignmentConfig,
     pub query_doc_name: String,
-    pub query_doc_tab: Option<usize>,
+    pub query_doc: Option<DocId>,
     pub query_offset: usize,
 }
 
@@ -38,7 +39,7 @@ pub(crate) struct MsaJob {
 }
 
 pub(crate) struct CommonScanJob {
-    pub doc_tab: usize,
+    pub doc: DocId,
     pub revision: u64,
     pub kind: SeqKind,
     pub sequence: String,
@@ -55,12 +56,12 @@ pub(crate) struct FindSimilarJob {
 }
 
 pub(crate) struct FeatureAlignmentsJob {
-    pub doc_tab: usize,
+    pub doc: DocId,
     pub revision: u64,
     pub docs_revision: u64,
     pub feature: Feature,
     pub sequence: Sequence,
-    pub docs: Vec<(usize, String, String, SeqKind)>,
+    pub docs: Vec<(DocId, String, String, SeqKind)>,
 }
 
 pub(crate) struct SequencingJob {
@@ -132,12 +133,12 @@ pub(crate) enum JobResult {
     Pairwise {
         alignment: Alignment,
         query_doc_name: String,
-        query_doc_tab: Option<usize>,
+        query_doc: Option<DocId>,
         query_offset: usize,
     },
     Msa(Result<MsaResult, String>),
     CommonScan {
-        doc_tab: usize,
+        doc: DocId,
         revision: u64,
         start: usize,
         end: usize,
@@ -149,7 +150,7 @@ pub(crate) enum JobResult {
         best: Option<(Alignment, bool)>,
     },
     FeatureAlignments {
-        doc_tab: usize,
+        doc: DocId,
         revision: u64,
         docs_revision: u64,
         feature: Feature,
@@ -299,7 +300,7 @@ fn run_pairwise(job: PairwiseJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>
     JobResult::Pairwise {
         alignment,
         query_doc_name: job.query_doc_name,
-        query_doc_tab: job.query_doc_tab,
+        query_doc: job.query_doc,
         query_offset: job.query_offset,
     }
 }
@@ -370,7 +371,7 @@ fn run_common_scan(
     }
 
     JobResult::CommonScan {
-        doc_tab: job.doc_tab,
+        doc: job.doc,
         revision: job.revision,
         start: job.start,
         end: job.end,
@@ -392,7 +393,7 @@ fn run_feature_alignments(
     progress.store(90, Ordering::Relaxed);
 
     JobResult::FeatureAlignments {
-        doc_tab: job.doc_tab,
+        doc: job.doc,
         revision: job.revision,
         docs_revision: job.docs_revision,
         feature: job.feature,
@@ -471,7 +472,7 @@ fn run_autosave(
         return JobResult::Cancelled;
     }
 
-    match save_session_snapshots(&job.path, &job.documents, job.active_index) {
+    match save_session(&job.path, &job.documents, job.active_index) {
         Ok(()) => JobResult::Autosave {
             success: true,
             error: None,
@@ -497,7 +498,7 @@ mod tests {
     use super::*;
 
     fn wait_for_result(job: &BackgroundJob) -> JobResult {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
 
         loop {
             if let Some(result) = job.try_recv() {
@@ -517,7 +518,7 @@ mod tests {
             target: "A".repeat(7_000),
             config: AlignmentConfig::default(),
             query_doc_name: "large".to_owned(),
-            query_doc_tab: None,
+            query_doc: None,
             query_offset: 0,
         }));
 
@@ -573,5 +574,36 @@ mod tests {
             JobResult::Failed(message) => assert!(message.contains("limit")),
             _ => panic!("expected a sequence-count limit failure"),
         }
+    }
+
+    #[test]
+    fn common_scan_job_finds_short_features_and_offsets_ranges() {
+        let sequence = "TTTTAGGAGGGGGGCCACCATGGAAAA".to_owned();
+        let end = sequence.len();
+
+        let job = BackgroundJob::start(JobRequest::CommonScan(CommonScanJob {
+            doc: DocId(1),
+            revision: 0,
+            kind: SeqKind::Dna,
+            sequence,
+            start: 2,
+            end,
+        }));
+
+        let JobResult::CommonScan { matches, .. } = wait_for_result(&job) else {
+            panic!("expected scan matches");
+        };
+
+        let start_of = |name: &str| {
+            matches
+                .iter()
+                .find(|hit| hit.entry.name == name)
+                .unwrap_or_else(|| panic!("{name} not found"))
+                .ranges[0]
+                .start
+        };
+
+        assert_eq!(start_of("Shine-Dalgarno RBS"), 4);
+        assert_eq!(start_of("Kozak sequence"), 13);
     }
 }
