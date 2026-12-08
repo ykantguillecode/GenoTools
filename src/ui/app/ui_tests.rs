@@ -2109,42 +2109,57 @@ fn map_with_pcr_and_gel_panels_compact_snapshot_light() {
 
 #[test]
 fn enter_opens_the_pcr_product_and_escape_closes_the_window() {
-    let mut harness = snapshot_harness_with(
-        app_with_pcr_open(),
-        egui::Theme::Light,
-        egui::vec2(900.0, 600.0),
-        1.0,
-    );
-    harness.run();
-    harness.key_press(egui::Key::Enter);
-    harness.run();
-    assert_eq!(
-        harness.state().tabs.len(),
-        1,
-        "Enter outside the window does nothing"
-    );
+    let pcr = || {
+        let mut harness = snapshot_harness_with(
+            app_with_pcr_open(),
+            egui::Theme::Light,
+            // Wide enough to click the view beside the window.
+            egui::vec2(1600.0, 900.0),
+            1.0,
+        );
+        harness.run();
+        harness
+    };
+    let is_open = |app: &GenoTools| {
+        matches!(
+            app.tabs.first(),
+            Some(Tab::Sequence(document)) if document.view.pcr_page_open
+        )
+    };
 
-    harness.get_by_label("Open product as document").hover();
-    harness.run();
+    // Keyboard only: the pointer never enters the window.
+    let mut harness = pcr();
     harness.key_press(egui::Key::Enter);
     harness.run();
     assert_eq!(harness.state().tabs.len(), 2);
 
-    let mut harness = snapshot_harness_with(
-        app_with_pcr_open(),
-        egui::Theme::Light,
-        egui::vec2(900.0, 600.0),
-        1.0,
-    );
-    harness.run();
-    harness.get_by_label("Open product as document").hover();
+    // The Escape that closes the window leaves the selection behind it alone.
+    let mut harness = pcr();
+    if let Some(Tab::Sequence(document)) = harness.state_mut().tabs.get_mut(0) {
+        document.view.tab = DocTab::Sequence;
+        document.view.anchor = Some(2);
+        document.view.head = 8;
+    }
     harness.run();
     harness.key_press(egui::Key::Escape);
     harness.run();
-    assert!(matches!(
-        harness.state().tabs.first(),
-        Some(Tab::Sequence(document)) if !document.view.pcr_page_open
-    ));
+    assert!(!is_open(harness.state()));
+    assert_eq!(
+        active_document(harness.state()).view.selection(),
+        Some((2, 8))
+    );
+
+    // After a click on the view behind, its keys do not reach the window.
+    let mut harness = pcr();
+    harness.get_by_label("No folder open").click();
+    harness.run();
+    harness.remove_cursor();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().tabs.len(), 1);
+    assert!(is_open(harness.state()));
 }
 
 #[test]

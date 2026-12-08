@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::ui::theme::{palette, spacing};
+use crate::ui::window_frame;
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
 use crate::feature_menu;
@@ -212,6 +213,8 @@ pub(crate) fn show(
             )
         })
     };
+    // Escape that closes a floating window keeps the selection.
+    let escape = escape && !window_frame::window_takes_keys(ui.ctx());
 
     if select_all {
         view.anchor = Some(0);
@@ -233,7 +236,6 @@ pub(crate) fn show(
 
     let font = FontId::monospace(14.0);
     let small = FontId::monospace(11.0);
-    let font_size = 14.0;
 
     // Compute layout parameters needed for rendering (always needed)
     let probe = ui.painter().layout_no_wrap(
@@ -330,61 +332,50 @@ pub(crate) fn show(
         .map(|viewer| viewer.total_height() + 4.0)
         .unwrap_or(0.0);
 
-    // Check if cached metrics are valid
-    let metrics = if let Some(cached) = &view.cached_metrics
-        && view.metrics_content_revision == derived.content_revision
-        && view.metrics_font_size == font_size
-        && view.metrics_zoom == view.zoom
-        && (view.metrics_width - width).abs() < 0.5
-        && (cached.chromatogram_h - chromatogram_h).abs() < 0.01
-    {
-        cached.clone()
-    } else {
-        // Recompute metrics
-        let new_metrics = Metrics {
-            cw,
-            row_h,
-            lane_h,
+    let bpl = groups * 10;
 
-            block_h: ruler_h
-                + enz_h
-                + chromatogram_h
-                + forward_h
-                + n_rows as f32 * row_h
-                + 4.0
-                + reverse_h
-                + 2.0
-                + derived.n_lanes as f32 * lane_h
-                + 14.0,
+    // `top_cuts` is sorted, so the rows come out sorted for the binary searches.
+    let mut enz_blocks: Vec<usize> = top_cuts
+        .iter()
+        .map(|cut| (cut.0 / bpl).min(seq.len().div_ceil(bpl).saturating_sub(1)))
+        .collect();
 
-            gutter,
-            ruler_h,
-            enz_h,
+    enz_blocks.dedup();
 
-            bpl: groups * 10,
+    let metrics = Metrics {
+        cw,
+        row_h,
+        lane_h,
 
-            n_rows,
+        block_h: ruler_h
+            + chromatogram_h
+            + forward_h
+            + n_rows as f32 * row_h
+            + 4.0
+            + reverse_h
+            + 2.0
+            + derived.n_lanes as f32 * lane_h
+            + 14.0,
 
-            n_lanes: derived.n_lanes,
+        gutter,
+        ruler_h,
+        enz_h,
+        enz_blocks,
 
-            len: seq.len(),
+        bpl,
 
-            forward_h,
-            reverse_h,
-            chromatogram_h,
-        };
+        n_rows,
 
-        // Update cache
-        view.cached_metrics = Some(new_metrics.clone());
-        view.metrics_content_revision = derived.content_revision;
-        view.metrics_font_size = font_size;
-        view.metrics_zoom = view.zoom;
-        view.metrics_width = width;
+        n_lanes: derived.n_lanes,
 
-        new_metrics
+        len: seq.len(),
+
+        forward_h,
+        reverse_h,
+        chromatogram_h,
     };
 
-    let total_height = metrics.n_blocks() as f32 * metrics.block_h;
+    let total_height = metrics.block_top(metrics.n_blocks());
 
     let p = palette(ui);
     let tick_color = p.warning; // Restriction sites use warning (semantic: annotation/attention)
@@ -399,8 +390,8 @@ pub(crate) fn show(
                 let block = position.min(metrics.len - 1) / metrics.bpl;
 
                 let target = Rect::from_min_size(
-                    Pos2::new(rect.min.x, rect.min.y + block as f32 * metrics.block_h),
-                    vec2(width, metrics.block_h),
+                    Pos2::new(rect.min.x, rect.min.y + metrics.block_top(block)),
+                    vec2(width, metrics.block_height(block)),
                 );
 
                 if std::mem::take(&mut view.scroll_center) {
@@ -454,7 +445,7 @@ pub(crate) fn show(
 
                 if metrics.chromatogram_h > 0.0 {
                     let chrom_rect = Rect::from_min_size(
-                        Pos2::new(rect.min.x, rect.min.y + metrics.chromatogram_top()),
+                        Pos2::new(rect.min.x, rect.min.y + metrics.chromatogram_top(0)),
                         vec2(width, metrics.chromatogram_h),
                     );
 
@@ -466,7 +457,7 @@ pub(crate) fn show(
                                 start: 0,
                                 end: seq.len(),
                                 left: text_left,
-                                top: rect.min.y + metrics.sequence_top(),
+                                top: rect.min.y + metrics.sequence_top(0),
                                 cell_width: metrics.cw,
                                 row_height: metrics.row_h,
                             },
@@ -520,9 +511,9 @@ pub(crate) fn show(
 
             let hit_bg = p.warning.gamma_multiply(0.25); // Semantic warning color with transparency
 
-            let first = (viewport.min.y / metrics.block_h).floor().max(0.0) as usize;
+            let first = metrics.block_at(viewport.min.y);
 
-            let last = ((viewport.max.y / metrics.block_h).ceil() as usize).min(metrics.n_blocks());
+            let last = metrics.block_at(viewport.max.y) + 1;
 
             let visible = (first * metrics.bpl, (last * metrics.bpl).min(metrics.len));
             if view.visible_bases != visible {
@@ -536,9 +527,9 @@ pub(crate) fn show(
 
                 let block_end = (block_start + metrics.bpl).min(metrics.len);
 
-                let top = rect.min.y + block_index as f32 * metrics.block_h;
+                let top = rect.min.y + metrics.block_top(block_index);
 
-                let sequence_y = top + metrics.sequence_top();
+                let sequence_y = top + metrics.sequence_top(block_index);
 
                 let block = SequenceBlock {
                     start: block_start,
@@ -556,7 +547,7 @@ pub(crate) fn show(
 
                 if metrics.chromatogram_h > 0.0 {
                     let chrom_rect = Rect::from_min_size(
-                        Pos2::new(rect.min.x, top + metrics.chromatogram_top()),
+                        Pos2::new(rect.min.x, top + metrics.chromatogram_top(block_index)),
                         vec2(width, metrics.chromatogram_h),
                     );
 
@@ -729,7 +720,7 @@ pub(crate) fn show(
                     seq,
                     &block,
                     &derived.lanes,
-                    top + metrics.lanes_top(),
+                    top + metrics.lanes_top(block_index),
                     metrics.lane_h,
                     &small,
                 );
@@ -741,8 +732,8 @@ pub(crate) fn show(
                     PrimerLayout {
                         block: &block,
                         template_len: metrics.len,
-                        forward_top: top + metrics.forward_top(),
-                        reverse_top: top + metrics.reverse_top(),
+                        forward_top: top + metrics.forward_top(block_index),
+                        reverse_top: top + metrics.reverse_top(block_index),
                         lane_height: primer_lane_h,
                         base_font: &font,
                         label_font: &small,
@@ -835,7 +826,8 @@ mod tests {
             block_h: 100.0,
             gutter: 0.0,
             ruler_h: 0.0,
-            enz_h: 0.0,
+            enz_h: 30.0,
+            enz_blocks: vec![0],
             bpl: 20,
             n_rows: 2,
             n_lanes: 1,
@@ -845,7 +837,8 @@ mod tests {
             chromatogram_h: 0.0,
         };
         let under = |x: f32, row: f32| {
-            let y = row * metrics.block_h + metrics.lanes_top() + 8.0;
+            let row = row as usize;
+            let y = metrics.block_top(row) + metrics.lanes_top(row) + 8.0;
             feature_under(&metrics, Pos2::ZERO, Pos2::new(x, y), &seq, &derived)
                 .map(|feature| feature.ranges[0].start)
         };

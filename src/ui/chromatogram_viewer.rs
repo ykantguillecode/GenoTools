@@ -734,6 +734,7 @@ mod tests {
             gutter: 0.0,
             ruler_h: 12.0,
             enz_h: 0.0,
+            enz_blocks: Vec::new(),
             bpl: 50,
             n_rows: 1,
             n_lanes: 0,

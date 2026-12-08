@@ -94,12 +94,6 @@ fn show_result(
             .size(11.0)
             .color(p.fg_muted),
         );
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new(tr!("Close", "Cerrar"))).clicked() {
-                on_close();
-            }
-        });
     });
 
     ui.add_space(spacing::SP_XS);
@@ -132,6 +126,12 @@ fn show_result(
 
     let mut export_request = None;
     ui.horizontal_wrapped(|ui| {
+        let close = egui::Button::new(tr!("Close", "Cerrar")).frame_when_inactive(false);
+        if ui.add(close).clicked() {
+            on_close();
+        }
+        ui.add_space(spacing::SP_SM);
+
         for (format, label) in [
             (MsaExport::Fasta, tr!("Export FASTA…", "Exportar FASTA…")),
             (

@@ -349,7 +349,7 @@ fn draw_alignment_block(
         Align2::LEFT_TOP,
         tr!("Query", "Consulta"),
         label_font.clone(),
-        p.fg_muted,
+        p.fg,
     );
 
     painter.text(
@@ -364,7 +364,7 @@ fn draw_alignment_block(
         Align2::LEFT_TOP,
         tr!("Target", "Objetivo"),
         label_font,
-        p.fg_muted,
+        p.fg,
     );
 
     let seq_x = rect.left() + VIEWER_GUTTER;
