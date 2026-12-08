@@ -20,6 +20,25 @@ pub struct WindowFrame {
     maximized: bool,
 }
 
+/// Enter runs a dialog's primary action only when no control or popup would
+/// take it. Call it before drawing the dialog fields.
+pub fn enter_is_free(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused().is_none())
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.input(|input| input.key_pressed(egui::Key::Enter))
+}
+
+/// True when the pointer is over this floating window and no modal covers it.
+/// The views behind stay usable, so their Enter and Escape must not reach it.
+pub fn is_front_window(ui: &egui::Ui) -> bool {
+    let ctx = ui.ctx();
+    ctx.memory(|memory| memory.top_modal_layer().is_none())
+        && ctx
+            .pointer_latest_pos()
+            .and_then(|position| ctx.layer_id_at(position))
+            == Some(ui.layer_id())
+}
+
 impl WindowFrame {
     /// Dibuja el fondo antes que los paneles y el contenido.
     pub fn begin(ui: &mut egui::Ui) -> Self {
@@ -147,7 +166,13 @@ impl WindowFrame {
         window.show(ctx, |ui| {
             ui.set_width(outer_width);
             close_requested = titlebar::dialog_header(ui, title);
+            // Checked before the body: Escape in a field only leaves the field.
+            let escape = is_front_window(ui)
+                && ui.memory(|memory| memory.focused().is_none())
+                && !egui::Popup::is_any_open(ui.ctx());
             inner = Some(Self::dialog_body(ui, width, add_contents));
+            close_requested |=
+                escape && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         });
 
         if close_requested {

@@ -2094,3 +2094,69 @@ fn minimap_click_scrolls_the_sequence_view() {
     let (first, end) = document.view.visible_bases;
     assert!((first..end).contains(&middle), "{first}..{end}");
 }
+
+#[test]
+fn map_with_pcr_and_gel_panels_compact_snapshot_light() {
+    let mut app = app_with_pcr_open();
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document.view.pcr_page_open = false;
+        document.view.pcr_panel_open = true;
+        document.view.gel_panel_open = true;
+    }
+
+    snapshot_compact(app, egui::Theme::Light, "map_panels_compact_light_600x400");
+}
+
+#[test]
+fn enter_opens_the_pcr_product_and_escape_closes_the_window() {
+    let mut harness = snapshot_harness_with(
+        app_with_pcr_open(),
+        egui::Theme::Light,
+        egui::vec2(900.0, 600.0),
+        1.0,
+    );
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness.state().tabs.len(),
+        1,
+        "Enter outside the window does nothing"
+    );
+
+    harness.get_by_label("Open product as document").hover();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().tabs.len(), 2);
+
+    let mut harness = snapshot_harness_with(
+        app_with_pcr_open(),
+        egui::Theme::Light,
+        egui::vec2(900.0, 600.0),
+        1.0,
+    );
+    harness.run();
+    harness.get_by_label("Open product as document").hover();
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(matches!(
+        harness.state().tabs.first(),
+        Some(Tab::Sequence(document)) if !document.view.pcr_page_open
+    ));
+}
+
+#[test]
+fn escape_closes_the_assembly_dialog() {
+    let mut harness = snapshot_harness_with(
+        app_with_assembly_dialog(),
+        egui::Theme::Light,
+        egui::vec2(900.0, 600.0),
+        1.0,
+    );
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().assembly.open);
+}

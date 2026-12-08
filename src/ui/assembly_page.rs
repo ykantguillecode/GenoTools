@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::ui::layout::{self, action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
 use crate::ui::theme::{self, palette, spacing};
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, RichText};
 
 use crate::analysis::assembly_primers::{self, ExternalPrimerSites, InternalPrimer};
@@ -511,6 +511,8 @@ pub(crate) fn show(
     let max_height = overlay::body_max_height(ctx);
     let width = overlay::dialog_width(ctx, 680.0);
 
+    let enter = window_frame::enter_is_free(ctx);
+
     let response = WindowFrame::show_modal(ctx, modal_id(), default_name(), width, |ui| {
         egui::ScrollArea::both()
             .id_salt("assembly_modal_scroll")
@@ -518,15 +520,6 @@ pub(crate) fn show(
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.set_width(width);
-
-                // Wrap modal content in a card frame
-                let p = palette(ui);
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(4.0)
-                    .inner_margin(spacing::SP_MD)
-                    .show(ui, |ui| {
                     ui.add_space(spacing::SP_SM);
 
                     section_header(ui, tr!("Overlap extension PCR", "PCR por extensión de solapamiento"));
@@ -915,7 +908,7 @@ pub(crate) fn show(
 
                 if state.internal_primers.is_empty() {
                     ui.add_space(spacing::SP_SM);
-                    if layout::primary_action(ui, tr!("Design internal primers", "Diseñar primers internos"))
+                    if ui.button(tr!("Design internal primers", "Diseñar primers internos")).clicked()
                         && let Ok(assembly) = &result {
                             let fragments = state.fragments(candidates);
                             let reaction = state.reaction(candidates);
@@ -991,7 +984,7 @@ pub(crate) fn show(
                                     internal.tm, internal.gc
                                 ));
 
-                                if layout::primary_action(ui, tr!("Add to document", "Añadir a documento"))
+                                if ui.button(tr!("Add to document", "Añadir a documento")).clicked()
                                     && let Some(part) = state.parts.get(internal.fragment_index) {
                                         assembly_action = Some(AssemblyAction::AddPrimer(
                                             AssemblyPrimerAddition {
@@ -1034,9 +1027,15 @@ pub(crate) fn show(
                     ui.colored_label(palette(ui).danger, error);
                 }
 
+                if let Some(reason) = &blocker {
+                    ui.label(RichText::new(reason).color(palette(ui).fg_muted));
+                }
+
                 let (create_clicked, secondary_clicked) =
                     action_bar(ui, create_label(), blocker.as_deref(), &[tr!("Cancel", "Cancelar")]);
                 let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
+
+                let create_clicked = create_clicked || (enter && blocker.is_none());
 
                 if create_clicked {
                     state.create_error = None;
@@ -1124,7 +1123,6 @@ pub(crate) fn show(
                 if cancel_clicked {
                     state.open = false;
                 }
-                }); // end Frame.show (card)
             }); // end scroll area
     }); // end modal
 

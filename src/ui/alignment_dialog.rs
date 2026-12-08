@@ -4,7 +4,7 @@ use crate::analysis::alignment::{AlignmentConfig, AlignmentMode, SubstitutionMat
 use crate::analysis::msa::MsaInput;
 use crate::model::SeqKind;
 use crate::ui::theme::{palette, spacing};
-use crate::ui::window_frame::WindowFrame;
+use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, FontId, Ui};
 
 /// Estado del diálogo de alineamiento.
@@ -213,6 +213,8 @@ pub fn show(
     let dialog_width = (available.x - 40.0).clamp(360.0, 540.0);
     let content_height = (available.y - 170.0).clamp(100.0, 420.0);
 
+    let enter = window_frame::enter_is_free(ctx);
+
     let response = WindowFrame::show_modal(
         ctx,
         egui::Id::NULL.with("alignment_dialog"),
@@ -242,22 +244,26 @@ pub fn show(
             ui.separator();
             ui.add_space(spacing::SP_SM);
 
-            // Action bar - primary action first (right_to_left)
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_align = can_run_alignment(state, seq_doc_infos);
-                if ui
-                    .add_enabled(can_align, egui::Button::new(tr!("Align", "Alinear")))
-                    .clicked()
-                    && let Some(res) = collect_alignment_result(state, seq_doc_infos)
-                {
-                    result = Some(res);
-                    state.close();
-                }
-                ui.add_space(spacing::SP_SM);
-                if ui.button(tr!("Cancel", "Cancelar")).clicked() {
-                    state.close();
-                }
-            });
+            let can_align = can_run_alignment(state, seq_doc_infos);
+            let reason = (!can_align).then_some(tr!(
+                "Choose compatible sequences to align.",
+                "Elige secuencias compatibles para alinear."
+            ));
+            let (clicked, secondary) = crate::ui::layout::action_bar(
+                ui,
+                tr!("Align", "Alinear"),
+                reason,
+                &[tr!("Cancel", "Cancelar")],
+            );
+            if (clicked || (enter && can_align))
+                && let Some(res) = collect_alignment_result(state, seq_doc_infos)
+            {
+                result = Some(res);
+                state.close();
+            }
+            if secondary.first().copied().unwrap_or(false) {
+                state.close();
+            }
         },
     );
 

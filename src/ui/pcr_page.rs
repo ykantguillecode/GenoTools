@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::ui::layout;
 use crate::ui::theme::{palette, spacing};
+use crate::ui::window_frame;
 use eframe::egui;
 
 use crate::analysis::anneal::Mismatch;
@@ -287,7 +288,10 @@ pub(crate) fn show(
         return None;
     }
 
-    let body_height = (ui.available_height() - 56.0).max(120.0);
+    // Read before the fields: Enter that commits a value must not open the product.
+    let enter = window_frame::is_front_window(ui) && window_frame::enter_is_free(ui.ctx());
+    // No large floor: the footer must stay visible in short windows.
+    let body_height = (ui.available_height() - 56.0).max(40.0);
 
     egui::ScrollArea::vertical()
         .id_salt("pcr_body")
@@ -702,13 +706,15 @@ pub(crate) fn show(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = spacing::SP_SM;
 
-        if layout::action_button(ui, open_label, layout::ActionKind::Primary, can_open)
-            .on_disabled_hover_text(tr!(
-                "Only accepted products can be opened.",
-                "Solo se pueden abrir productos aceptados."
-            ))
-            .clicked()
-        {
+        let open_clicked =
+            layout::action_button(ui, open_label, layout::ActionKind::Primary, can_open)
+                .on_disabled_hover_text(tr!(
+                    "Only accepted products can be opened.",
+                    "Solo se pueden abrir productos aceptados."
+                ))
+                .clicked();
+
+        if open_clicked || (enter && can_open) {
             match PcrProvenance::from_product(
                 &data.sequence,
                 template_source.clone(),
@@ -775,20 +781,21 @@ fn primer_label(primer: &Primer) -> String {
 }
 
 fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-        ui.label(tr!("Max. mism.", "Dif. máx.")).on_hover_text(tr!(
-            "Maximum mismatches in each binding region.",
-            "Diferencias máximas en cada región de unión."
-        ));
+    layout::form_grid(ui, |ui| {
+        ui.label(tr!("Max. mismatches", "Diferencias máx."))
+            .on_hover_text(tr!(
+                "Maximum mismatches in each binding region.",
+                "Diferencias máximas en cada región de unión."
+            ));
         ui.add(
             egui::DragValue::new(&mut state.options.max_mismatches)
                 .range(0..=3)
                 .speed(0.1),
         );
+        ui.end_row();
 
+        ui.label("");
         let mut protect = state.options.max_three_prime_mismatches == Some(0);
-
         if ui
             .checkbox(&mut protect, tr!("Protect 3′ end", "Proteger zona 3′"))
             .on_hover_text(tr!(
@@ -799,11 +806,14 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
         {
             state.options.max_three_prime_mismatches = protect.then_some(0);
         }
+        ui.end_row();
 
+        ui.label("");
         ui.checkbox(
             &mut state.options.require_exact_three_prime_end,
             tr!("Exact 3′ base", "Base 3′ exacta"),
         );
+        ui.end_row();
 
         ui.label(tr!("3′ window", "Ventana 3′"));
         ui.add(
@@ -811,24 +821,25 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
                 .range(0..=10)
                 .speed(0.1),
         );
-    });
+        ui.end_row();
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing::SP_XS;
-        ui.label(tr!("Product:", "Producto:"));
-        ui.add(
-            egui::DragValue::new(&mut state.options.min_product)
-                .range(1..=100_000)
-                .speed(1.0),
-        );
-        ui.label("–");
-        ui.add(
-            egui::DragValue::new(&mut state.options.max_product)
-                .range(1..=100_000)
-                .speed(1.0),
-        );
-        ui.label(tr!("bp", "pb"));
+        ui.label(tr!("Product size (bp)", "Tamaño del producto (pb)"));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut state.options.min_product)
+                    .range(1..=100_000)
+                    .speed(1.0),
+            );
+            ui.label("–");
+            ui.add(
+                egui::DragValue::new(&mut state.options.max_product)
+                    .range(1..=100_000)
+                    .speed(1.0),
+            );
+        });
+        ui.end_row();
 
+        ui.label("");
         ui.checkbox(
             &mut state.options.circular_products,
             tr!("Cross origin", "Cruzar origen"),
@@ -837,12 +848,18 @@ fn options_ui(ui: &mut egui::Ui, state: &mut PcrState) {
             "Allows products that cross the origin of a circular template.",
             "Permite productos que cruzan el origen de la plantilla circular."
         ));
+        ui.end_row();
 
-        ui.checkbox(&mut state.show_rejected, tr!("Rejected", "Rechazadas"))
-            .on_hover_text(tr!(
-                "Also shows rejected pairs and the reason.",
-                "Muestra también las parejas rechazadas y su motivo."
-            ));
+        ui.label("");
+        ui.checkbox(
+            &mut state.show_rejected,
+            tr!("Show rejected", "Mostrar rechazadas"),
+        )
+        .on_hover_text(tr!(
+            "Also shows rejected pairs and the reason.",
+            "Muestra también las parejas rechazadas y su motivo."
+        ));
+        ui.end_row();
     });
 }
 
