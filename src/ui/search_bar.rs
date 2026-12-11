@@ -19,8 +19,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
         let from = document
             .view
             .selection(document.data.sequence.len())
-            .and_then(|span| span.linear(document.data.sequence.len()))
-            .map(|range| range.start)
+            .map(|span| span.start)
             .or(document.view.caret)
             .unwrap_or(0);
 

@@ -153,6 +153,16 @@ impl Feature {
         }
     }
 
+    /// Span a click on this feature selects: its bounding span, or the wrap across the origin.
+    pub fn selection_span(&self, len: usize) -> Option<Span> {
+        self.selectable_span(len)
+            .map(|(lo, hi)| Span {
+                start: lo,
+                len: hi - lo + 1,
+            })
+            .or_else(|| self.wrapping_span(len))
+    }
+
     pub fn qualifier(&self, key: &str) -> Option<&str> {
         self.qualifiers
             .iter()
@@ -340,6 +350,25 @@ mod tests {
         };
         assert_eq!(feature(vec![8..10, 0..2]).selectable_span(10), None);
         assert_eq!(feature(vec![2..5]).selectable_span(10), Some((2, 4)));
+    }
+
+    #[test]
+    fn selection_span_covers_wrapping_features() {
+        let feature = |ranges| Feature {
+            name: "f".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges,
+            qualifiers: Vec::new(),
+        };
+        assert_eq!(
+            feature(vec![8..10, 0..2]).selection_span(10),
+            Some(Span { start: 8, len: 4 })
+        );
+        assert_eq!(
+            feature(vec![2..5]).selection_span(10),
+            Some(Span { start: 2, len: 3 })
+        );
     }
 
     #[test]

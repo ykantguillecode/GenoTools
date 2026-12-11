@@ -638,8 +638,35 @@ impl Document {
     pub(crate) fn apply_edit(&mut self, command: EditCmd) {
         match command {
             EditCmd::Replace { start, end, text } => self.replace(start, end, &text),
+            EditCmd::ReplaceSpan { span, text } => self.replace_span(span, &text),
             EditCmd::Undo => self.undo(),
             EditCmd::Redo => self.redo(),
+        }
+    }
+
+    /// Sustituye una selección circular que cruza el origen (una sola entrada de deshacer).
+    fn replace_span(&mut self, span: Span, text: &str) {
+        let seq = &self.data.sequence;
+        if seq.topology != Topology::Circular || !span.wraps(seq.len()) || span.len > seq.len() {
+            return;
+        }
+
+        let clean = edit::sanitize(seq.kind, text).to_ascii_lowercase();
+
+        if clean.is_empty() && !text.is_empty() {
+            return;
+        }
+
+        let (residues, features) = edit::replaced_across_origin(seq, span, &clean);
+
+        if self
+            .history
+            .replace_all(&mut self.data.sequence, residues, features)
+        {
+            self.view.clear_selection();
+            self.view.caret = Some(clean.len());
+            self.view.scroll_to = Some(clean.len());
+            self.schedule_analysis();
         }
     }
 
@@ -1055,6 +1082,17 @@ impl SeqViewState {
         self.anchor = Some(anchor);
         self.head = head;
         self.wraps = false;
+    }
+
+    /// Moves the drag head to `base`; on a circular map crossing base 0 toggles the wrap.
+    pub(crate) fn drag_head_to(&mut self, base: usize, n: usize, circular: bool) {
+        if circular && self.head.abs_diff(base) > n / 2 {
+            self.wraps = !self.wraps;
+        }
+        self.head = base;
+        if self.wraps && Some(base) == self.anchor {
+            self.wraps = false;
+        }
     }
 
     pub(crate) fn clear_selection(&mut self) {
@@ -1507,6 +1545,10 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         match command {
             EditCmd::Replace { start, end, text } => {
                 document.replace(start, end, &text);
+            }
+
+            EditCmd::ReplaceSpan { span, text } => {
+                document.replace_span(span, &text);
             }
 
             EditCmd::Undo => {
@@ -1971,6 +2013,34 @@ mod tests {
     }
 
     #[test]
+    fn typing_over_wrapping_selection_is_one_undo_step() {
+        let mut document = Document::new(circular_ten());
+        document.view.select_span(Span { start: 8, len: 4 }, 10);
+        document.apply_edit(EditCmd::ReplaceSpan {
+            span: Span { start: 8, len: 4 },
+            text: "T".to_owned(),
+        });
+        assert_eq!(document.data.sequence.residues, "tGTACGT");
+        assert_eq!(document.view.caret, Some(1));
+        document.undo();
+        assert_eq!(document.data.sequence.residues, "ACGTACGTAC");
+        assert!(!document.history.can_undo());
+    }
+
+    #[test]
+    fn wrapping_replace_ignored_on_linear_document() {
+        let mut sequence = circular_ten();
+        sequence.topology = Topology::Linear;
+        let mut document = Document::new(sequence);
+        document.apply_edit(EditCmd::ReplaceSpan {
+            span: Span { start: 8, len: 4 },
+            text: "T".to_owned(),
+        });
+        assert_eq!(document.data.sequence.residues, "ACGTACGTAC");
+        assert!(!document.history.can_undo());
+    }
+
+    #[test]
     fn copy_selection_across_origin_yields_four_bases() {
         let sequence = circular_ten();
         let mut view = SeqViewState::new(&sequence);
@@ -2053,6 +2123,59 @@ mod tests {
         };
         view.select_feature(&feature, 10);
         assert_eq!(view.selection(10), Some(Span { start: 8, len: 4 }));
+    }
+
+    fn dragging(anchor: usize, steps: &[usize], circular: bool) -> SeqViewState {
+        let mut view = SeqViewState::new(&Sequence::new_empty(SeqKind::Dna));
+        view.select(anchor, anchor);
+        for &base in steps {
+            view.drag_head_to(base, 10, circular);
+        }
+        view
+    }
+
+    #[test]
+    fn drag_across_origin_on_circular_map_wraps() {
+        let view = dragging(2, &[1, 0, 9, 8], true);
+        assert!(view.wraps);
+        assert_eq!(view.selection(10), Some(Span { start: 8, len: 5 }));
+    }
+
+    #[test]
+    fn circular_drag_can_select_more_than_half() {
+        let view = dragging(1, &[3, 5, 7, 9], true);
+        assert!(!view.wraps);
+        assert_eq!(view.selection(10), Some(Span { start: 1, len: 9 }));
+    }
+
+    #[test]
+    fn linear_map_drag_never_wraps() {
+        let view = dragging(2, &[0, 9], false);
+        assert!(!view.wraps);
+        assert_eq!(view.selection(10), Some(Span { start: 2, len: 8 }));
+    }
+
+    #[test]
+    fn drag_back_through_origin_unwraps() {
+        let view = dragging(2, &[1, 0, 9, 0], true);
+        assert!(!view.wraps);
+        assert_eq!(view.selection(10), Some(Span { start: 0, len: 3 }));
+    }
+
+    #[test]
+    fn clicking_wrapping_site_selects_whole_site() {
+        let site = crate::analysis::restriction::Site {
+            enzyme: 0,
+            start: 8,
+            len: 6,
+            forward: true,
+            top_cut: 8,
+            bottom_cut: 8,
+        };
+        let mut view = SeqViewState::new(&Sequence::new_empty(SeqKind::Dna));
+        view.select_span(site.span(), 10);
+        assert_eq!(view.selection(10), Some(Span { start: 8, len: 6 }));
+        assert_eq!(view.selection(10), Some(site.span()));
     }
 
     #[test]

@@ -42,10 +42,7 @@ pub(crate) fn show(ui: &mut egui::Ui, data: &DocumentData, view: &mut SeqViewSta
     } else {
         tr!("bp", "pb")
     };
-    let selection = view
-        .selection(sequence.len())
-        .and_then(|span| span.linear(sequence.len()))
-        .map(|range| (range.start, range.end - 1));
+    let selection = view.selection(sequence.len());
 
     TableBuilder::new(ui)
         .sense(Sense::click())
@@ -71,7 +68,7 @@ pub(crate) fn show(ui: &mut egui::Ui, data: &DocumentData, view: &mut SeqViewSta
         .body(|body| {
             body.rows(ROW_H, rows.len(), |mut row| {
                 let feature = &sequence.features[rows[row.index()]];
-                let span = feature.selectable_span(sequence.len());
+                let span = feature.selection_span(sequence.len());
                 row.set_selected(span.is_some() && selection == span);
 
                 let mut clicked = false;
@@ -109,7 +106,7 @@ pub(crate) fn show(ui: &mut egui::Ui, data: &DocumentData, view: &mut SeqViewSta
                 if clicked || response.clicked() {
                     view.select_feature(feature, sequence.len());
                     // La vista de secuencia salta aquí cuando se abra.
-                    view.scroll_to = span.map(|(start, _)| start);
+                    view.scroll_to = span.map(|span| span.start);
                 }
                 if response.secondary_clicked()
                     && let Some(position) = response.interact_pointer_pos()

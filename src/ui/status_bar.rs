@@ -33,13 +33,10 @@ pub fn show_contents(
         (None, None) => None,
     };
     let feature = selection.as_ref().and_then(|(span, _)| {
-        let n = sequence.len();
-        let range = span.linear(n)?;
-        let (lo, hi) = (range.start, range.end - 1);
         sequence
             .features
             .iter()
-            .find(|f| f.kind != "source" && f.selectable_span(sequence.len()) == Some((lo, hi)))
+            .find(|f| f.kind != "source" && f.selection_span(sequence.len()) == Some(*span))
     });
 
     ui.style_mut().override_font_id = Some(FontId::proportional(12.0));

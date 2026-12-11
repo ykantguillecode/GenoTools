@@ -16,8 +16,12 @@ limitation 4 *create-from-selection*. Phase 0 items below are narrowed according
 
 **Status update (later, 2026-12-11)**: Phase 0 now also ships create-feature-from-selection, set
 origin, reverse-complement document, and undo of primer add/remove/edit and topology flips (history is
-not serialised, so there was no `.grsx` impact). Remaining Phase 0: dragging a selection across the
-origin on the circular map, and cut/type/delete on wrapping selections.
+not serialised, so there was no `.grsx` impact). Phase 1 (restriction-ligation cloning, see
+`docs/phase1-cloning-spec.md`) is shipped.
+
+**Phase 0 is complete** (2026-12-11): drag-select across the origin on the circular map, cut/type/paste/
+delete over a wrapping selection (one whole-document undo step), wrap-aware status bar, features page and
+search, and restriction-site clicks that select the whole wrapping site. Not exercised in a running GUI.
 
 Sizes: S = days, M = 1-2 weeks, L = 3-6 weeks, XL = more, or needs a phase of its own.
 
