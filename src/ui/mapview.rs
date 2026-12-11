@@ -19,7 +19,7 @@ use crate::ui::colors::display_color;
 use crate::ui::common_features;
 use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
 use crate::ui::feature_draw::{INSERTION_REACH, draw_insertion, feature_hit};
-use crate::ui::feature_menu::selection_feature;
+use crate::ui::feature_menu::selection_feature_ranges;
 use crate::ui::map_panels::{show_gc_panel, show_gel_panel, show_pcr_panel};
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
 
@@ -229,11 +229,11 @@ fn map_pointer(
                 view.feature_ui.open_menu(feature, position);
             }
         } else if response.secondary_clicked()
-            && let Some(range) = view.selection(n).and_then(|span| span.linear(n))
-            && range.contains(&base)
+            && let Some(ranges) = view.selection(n).map(|span| span.ranges(n))
+            && ranges.iter().any(|range| range.contains(&base))
         {
             view.feature_ui
-                .open_menu(&selection_feature(range.start, range.end - 1), position);
+                .open_menu(&selection_feature_ranges(ranges), position);
         }
     }
 }

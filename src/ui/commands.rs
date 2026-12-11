@@ -56,6 +56,9 @@ pub enum Command {
     // Análisis
     OpenAssembly,
     OpenMutagenesis,
+    SetOrigin,
+    ReverseComplementDocument,
+    CreateFeature,
     OpenAlignmentDialog,
     ScanCommonFeatures,
     OpenFeatureLibrary,
@@ -123,9 +126,15 @@ pub const FEATURES_MENU: &[MenuEntry] = &[
     Cmd(ScanCommonFeatures),
     Cmd(OpenFeatureLibrary),
     Cmd(ToggleCommonFeatures),
+    Cmd(CreateFeature),
 ];
 
-pub const ACTIONS_MENU: &[MenuEntry] = &[Cmd(OpenAssembly), Cmd(OpenMutagenesis)];
+pub const ACTIONS_MENU: &[MenuEntry] = &[
+    Cmd(OpenAssembly),
+    Cmd(OpenMutagenesis),
+    Cmd(SetOrigin),
+    Cmd(ReverseComplementDocument),
+];
 
 pub const TOOLS_MENU: &[MenuEntry] = &[Cmd(OpenAlignmentDialog), Cmd(OpenSequencingDialog)];
 
@@ -187,6 +196,12 @@ impl Command {
             ResetZoom => tr!("Reset zoom", "Restablecer zoom"),
             OpenAssembly => tr!("Overlap PCR assembly…", "PCR por solapamiento…"),
             OpenMutagenesis => tr!("Site-directed mutagenesis…", "Mutagénesis dirigida…"),
+            CreateFeature => tr!("Create feature here…", "Crear feature aquí…"),
+            SetOrigin => tr!("Set origin here", "Fijar origen aquí"),
+            ReverseComplementDocument => tr!(
+                "Reverse complement document",
+                "Complemento inverso del documento"
+            ),
             OpenAlignmentDialog => tr!("Align sequences…", "Alinear secuencias…"),
             ScanCommonFeatures => tr!("Detect common features", "Buscar features comunes"),
             OpenFeatureLibrary => tr!("Feature library…", "Biblioteca de features…"),
@@ -260,7 +275,9 @@ impl Command {
             | ShowFeatures | ShowEnzymes | ShowPrimers | TogglePcrPanel | ToggleGelPanel => {
                 st.has_doc
             }
-            OpenSelection | OpenMutagenesis => st.has_selection,
+            OpenSelection | OpenMutagenesis | CreateFeature => st.has_selection,
+            SetOrigin => st.circular && st.nucleotide && st.has_origin_target,
+            ReverseComplementDocument => st.has_doc && st.nucleotide,
             SaveVersionedCopy => st.has_session_path,
             ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.has_doc,
             ToggleProjectPanel => true,
@@ -321,6 +338,9 @@ impl Command {
             ResetZoom => HomeAction::ResetZoom,
             OpenAssembly => HomeAction::OpenAssembly,
             OpenMutagenesis => HomeAction::OpenMutagenesis,
+            CreateFeature => HomeAction::CreateFeature,
+            SetOrigin => HomeAction::SetOrigin,
+            ReverseComplementDocument => HomeAction::ReverseComplementDocument,
             OpenAlignmentDialog => HomeAction::OpenAlignmentDialog,
             ScanCommonFeatures => HomeAction::ScanCommonFeatures,
             OpenFeatureLibrary => HomeAction::OpenFeatureLibrary,
@@ -455,11 +475,45 @@ mod tests {
             gel_panel_open: false,
             common_features_open: false,
             project_panel_open: false,
+            circular: false,
+            nucleotide: false,
+            has_origin_target: false,
         };
 
         for command in [ToggleCommonFeatures, ScanCommonFeatures, OpenFeatureLibrary] {
             assert!(!command.enabled(&st), "{command:?}");
         }
         assert!(OpenAlignmentDialog.enabled(&st));
+    }
+
+    #[test]
+    fn document_commands_need_a_suitable_document() {
+        let mut st = MenuState {
+            has_doc: true,
+            can_undo: false,
+            can_redo: false,
+            has_selection: false,
+            tab: None,
+            tabs: &[],
+            active: 0,
+            has_session_path: false,
+            sequence_docs: 1,
+            pcr_panel_open: false,
+            gel_panel_open: false,
+            common_features_open: false,
+            project_panel_open: false,
+            circular: true,
+            nucleotide: true,
+            has_origin_target: true,
+        };
+        assert!(SetOrigin.enabled(&st) && ReverseComplementDocument.enabled(&st));
+        st.has_origin_target = false;
+        assert!(!SetOrigin.enabled(&st));
+        st.has_origin_target = true;
+        st.circular = false;
+        assert!(!SetOrigin.enabled(&st) && ReverseComplementDocument.enabled(&st));
+        st.circular = true;
+        st.nucleotide = false;
+        assert!(!SetOrigin.enabled(&st) && !ReverseComplementDocument.enabled(&st));
     }
 }

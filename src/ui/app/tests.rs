@@ -1147,7 +1147,7 @@ fn alignment_feature_can_be_undone() {
         panic!("query document");
     };
     assert_eq!(document.data.sequence.features.len(), 1);
-    document.history.undo(&mut document.data.sequence);
+    document.history.undo(&mut document.data);
     assert!(document.data.sequence.features.is_empty());
 }
 
@@ -1342,4 +1342,98 @@ fn common_scan_result_follows_its_document_after_a_tab_closes() {
         _ => panic!("document"),
     };
     assert_eq!((matches(1), matches(2)), (1, 0));
+}
+
+fn test_primer(name: &str) -> crate::model::primer::Primer {
+    crate::model::primer::Primer {
+        name: name.to_owned(),
+        sequence: "ATGCGT".to_owned(),
+        tail_len: 0,
+        color: None,
+    }
+}
+
+/// Imita lo que hace `seqview::show` alrededor de un cambio de primers/topología.
+fn meta_change(document: &mut Document, change: impl FnOnce(&mut crate::model::DocumentData)) {
+    let primers = document.data.primers.clone();
+    let topology = document.data.sequence.topology;
+    change(&mut document.data);
+    document
+        .history
+        .record_meta_change(&document.data, primers, topology);
+}
+
+#[test]
+fn undo_after_add_primer_removes_it_and_clears_dirty() {
+    let mut document = test_document("A");
+    document.mark_saved();
+    meta_change(&mut document, |d| d.primers.push(test_primer("P1")));
+    assert!(document.is_dirty());
+
+    document.undo();
+
+    assert!(document.data.primers.is_empty());
+    assert!(!document.is_dirty());
+}
+
+#[test]
+fn topology_flip_is_undoable() {
+    let mut document = test_document("A");
+    assert_eq!(
+        document.data.sequence.topology,
+        crate::model::Topology::Linear
+    );
+    meta_change(&mut document, |d| {
+        d.sequence.topology = crate::model::Topology::Circular
+    });
+
+    document.undo();
+    assert_eq!(
+        document.data.sequence.topology,
+        crate::model::Topology::Linear
+    );
+    document.redo();
+    assert_eq!(
+        document.data.sequence.topology,
+        crate::model::Topology::Circular
+    );
+}
+
+#[test]
+fn undo_does_not_record_itself_as_a_primer_change() {
+    let mut document = test_document("A");
+    meta_change(&mut document, |d| d.primers.push(test_primer("P1")));
+
+    // Como en `show`: snapshot, undo, registro; no debe borrar el rehacer.
+    let primers = document.data.primers.clone();
+    let topology = document.data.sequence.topology;
+    document.undo();
+    assert!(!document.history.record_meta_change(
+        &document.data,
+        document.data.primers.clone(),
+        topology
+    ));
+    drop(primers);
+
+    document.redo();
+    assert_eq!(document.data.primers.len(), 1);
+}
+
+#[test]
+fn assembly_primer_addition_is_undoable() {
+    let mut app = GenoTools::for_tests();
+    app.tabs.push(Tab::sequence(test_document("A")));
+    let doc = document_id(&app, 1);
+
+    app.add_assembly_primer(crate::ui::assembly_page::AssemblyPrimerAddition {
+        doc,
+        primer: test_primer("P1"),
+    });
+
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
+        panic!("document");
+    };
+    assert_eq!(document.data.primers.len(), 1);
+    document.undo();
+    assert!(document.data.primers.is_empty());
 }
