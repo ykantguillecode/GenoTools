@@ -1,9 +1,9 @@
 use std::ops::Range;
 
-#[cfg(test)]
 use crate::analysis::iupac;
 
-use super::{Feature, SeqKind, Sequence, keeps_feature};
+use super::primer::Primer;
+use super::{DocumentData, Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
 
 const MAX_UNDO: usize = 200;
 
@@ -28,7 +28,6 @@ pub fn sanitize(kind: SeqKind, text: &str) -> String {
 }
 
 /// Complemento inverso respetando RNA.
-#[cfg(test)]
 pub fn reverse_complement(kind: SeqKind, sequence: &str) -> String {
     iupac::reverse_complement(sequence, kind == SeqKind::Rna)
 }
@@ -101,6 +100,12 @@ struct Edit {
     features_before: Vec<Feature>,
     /// Features after a feature-only edit; residue edits are replayed on redo.
     features_after: Option<Vec<Feature>>,
+    /// Sustitución de toda la secuencia (rotar, complemento inverso).
+    whole: bool,
+    /// Primers [antes, después] cuando la edición los cambia.
+    primers: Option<[Vec<Primer>; 2]>,
+    /// Topología [antes, después] cuando la edición la cambia.
+    topology: Option<[Topology; 2]>,
 
     state_before: u64,
     state_after: u64,
@@ -211,6 +216,9 @@ impl History {
             inserted: text.to_owned(),
             features_before,
             features_after: None,
+            whole: false,
+            primers: None,
+            topology: None,
             state_before,
             state_after,
         });
@@ -247,6 +255,9 @@ impl History {
             inserted: String::new(),
             features_before,
             features_after: Some(features_after),
+            whole: false,
+            primers: None,
+            topology: None,
             state_before,
             state_after,
         });
@@ -262,10 +273,94 @@ impl History {
         true
     }
 
-    /// Deshace la última edición y devuelve
-    /// el rango que conviene seleccionar.
-    pub fn undo(&mut self, seq: &mut Sequence) -> Option<Range<usize>> {
+    fn push_edit(&mut self, mut edit: Edit) {
+        edit.state_before = self.current_state;
+        edit.state_after = self.allocate_state();
+        self.current_state = edit.state_after;
+
+        self.undo.push(edit);
+
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+
+        self.redo.clear();
+        self.bump_version();
+    }
+
+    /// Sustituye residuos y anotaciones como una sola edición.
+    ///
+    /// No pasa por `apply`: un complemento inverso palindrómico o una rotación
+    /// periódica dejan el texto igual y solo mueven las anotaciones.
+    pub fn replace_all(
+        &mut self,
+        seq: &mut Sequence,
+        residues: String,
+        features: Vec<Feature>,
+    ) -> bool {
+        if seq.residues == residues && seq.features == features {
+            return false;
+        }
+
+        let features_before = seq.features.clone();
+        let removed = replace_raw(seq, 0, seq.residues.len(), &residues);
+        seq.features = features.clone();
+
+        self.push_edit(Edit {
+            start: 0,
+            removed,
+            inserted: residues,
+            features_before,
+            features_after: Some(features),
+            whole: true,
+            primers: None,
+            topology: None,
+            state_before: 0,
+            state_after: 0,
+        });
+
+        true
+    }
+
+    /// Registra un cambio de primers o topología ya aplicado a `data`.
+    pub fn record_meta_change(
+        &mut self,
+        data: &DocumentData,
+        primers_before: Vec<Primer>,
+        topology_before: Topology,
+    ) -> bool {
+        let primers =
+            (primers_before != data.primers).then(|| [primers_before, data.primers.clone()]);
+        let topology = (topology_before != data.sequence.topology)
+            .then_some([topology_before, data.sequence.topology]);
+
+        if primers.is_none() && topology.is_none() {
+            return false;
+        }
+
+        self.push_edit(Edit {
+            start: 0,
+            removed: String::new(),
+            inserted: String::new(),
+            features_before: data.sequence.features.clone(),
+            features_after: None,
+            whole: false,
+            primers,
+            topology,
+            state_before: 0,
+            state_after: 0,
+        });
+
+        true
+    }
+
+    /// Deshace la última edición.
+    ///
+    /// `None` externo: nada que deshacer. `None` interno: conservar la
+    /// selección y solo reanalizar.
+    pub fn undo(&mut self, data: &mut DocumentData) -> Option<Option<Range<usize>>> {
         let edit = self.undo.pop()?;
+        let seq = &mut data.sequence;
         let feature_only = edit.removed.is_empty() && edit.inserted.is_empty();
 
         let end = edit.start + edit.inserted.len();
@@ -276,10 +371,20 @@ impl History {
 
         seq.features = edit.features_before.clone();
 
-        let selection = if feature_only {
-            first_feature_range(&seq.features)
+        if let Some([before, _]) = &edit.primers {
+            data.primers = before.clone();
+        }
+
+        if let Some([before, _]) = edit.topology {
+            data.sequence.topology = before;
+        }
+
+        let selection = if edit.whole || edit.primers.is_some() || edit.topology.is_some() {
+            None
+        } else if feature_only {
+            Some(first_feature_range(&data.sequence.features))
         } else {
-            edit.start..edit.start + edit.removed.len()
+            Some(edit.start..edit.start + edit.removed.len())
         };
 
         self.current_state = edit.state_before;
@@ -291,9 +396,10 @@ impl History {
         Some(selection)
     }
 
-    /// Rehace la última edición deshecha.
-    pub fn redo(&mut self, seq: &mut Sequence) -> Option<Range<usize>> {
+    /// Rehace la última edición deshecha; mismo contrato que `undo`.
+    pub fn redo(&mut self, data: &mut DocumentData) -> Option<Option<Range<usize>>> {
         let edit = self.redo.pop()?;
+        let seq = &mut data.sequence;
         let feature_only = edit.removed.is_empty() && edit.inserted.is_empty();
 
         let end = edit.start + edit.removed.len();
@@ -306,11 +412,21 @@ impl History {
             seq.features = features.clone();
         }
 
-        let selection = if feature_only {
-            first_feature_range(&seq.features)
+        if let Some([_, after]) = &edit.primers {
+            data.primers = after.clone();
+        }
+
+        if let Some([_, after]) = edit.topology {
+            data.sequence.topology = after;
+        }
+
+        let selection = if edit.whole || edit.primers.is_some() || edit.topology.is_some() {
+            None
+        } else if feature_only {
+            Some(first_feature_range(&data.sequence.features))
         } else {
             let caret = edit.start + edit.inserted.len();
-            caret..caret
+            Some(caret..caret)
         };
 
         self.current_state = edit.state_after;
@@ -321,6 +437,88 @@ impl History {
 
         Some(selection)
     }
+}
+
+/// Gira el origen: la base `k` pasa a ser la primera.
+pub fn rotated(seq: &Sequence, k: usize) -> (String, Vec<Feature>) {
+    let n = seq.residues.len();
+
+    if n == 0 || k % n == 0 {
+        return (seq.residues.clone(), seq.features.clone());
+    }
+
+    let k = k % n;
+    let residues = format!("{}{}", &seq.residues[k..], &seq.residues[..k]);
+    let shift = |p: usize| (p + n - k) % n;
+
+    let features = seq
+        .features
+        .iter()
+        .map(|feature| {
+            let mut out: Vec<Range<usize>> = Vec::new();
+
+            for (i, range) in feature.ranges.iter().enumerate() {
+                let (a, b) = (range.start, range.end);
+                let mut pieces = Vec::new();
+
+                if a == b {
+                    pieces.push(shift(a)..shift(a));
+                } else if a < k && b > k {
+                    pieces.push(shift(a)..n);
+                    pieces.push(0..b - k);
+                } else {
+                    // Entera a un lado de k; b == k acaba en n, no en 0.
+                    let new_a = shift(a);
+                    pieces.push(new_a..new_a + (b - a));
+                }
+
+                // Los trozos que tocaban el origen viejo y vuelven a tocarse se funden.
+                let crossed_old_origin = i > 0 && feature.ranges[i - 1].end == n && a == 0 && b > a;
+
+                if crossed_old_origin && out.last().is_some_and(|last| last.end == pieces[0].start)
+                {
+                    let first = pieces.remove(0);
+                    out.last_mut().unwrap().end = first.end;
+                }
+
+                out.extend(pieces);
+            }
+
+            Feature {
+                ranges: out,
+                ..feature.clone()
+            }
+        })
+        .collect();
+
+    (residues, features)
+}
+
+/// Complemento inverso de la secuencia y de sus anotaciones.
+pub fn reverse_complemented(seq: &Sequence) -> (String, Vec<Feature>) {
+    let n = seq.residues.len();
+    let residues = reverse_complement(seq.kind, &seq.residues);
+
+    let features = seq
+        .features
+        .iter()
+        .map(|feature| Feature {
+            // Invertir el orden mantiene [a..n, 0..b] cruzando el origen.
+            ranges: feature
+                .ranges
+                .iter()
+                .rev()
+                .map(|range| n - range.end..n - range.start)
+                .collect(),
+            strand: match feature.strand {
+                Strand::Forward => Strand::Reverse,
+                Strand::Reverse => Strand::Forward,
+            },
+            ..feature.clone()
+        })
+        .collect();
+
+    (residues, features)
 }
 
 fn first_feature_range(features: &[Feature]) -> Range<usize> {
@@ -357,6 +555,26 @@ mod tests {
         });
 
         sequence
+    }
+
+    fn undo(history: &mut History, sequence: &mut Sequence) -> Option<Range<usize>> {
+        let mut data = DocumentData::new(std::mem::replace(
+            sequence,
+            Sequence::new_empty(SeqKind::Dna),
+        ));
+        let result = history.undo(&mut data);
+        *sequence = data.sequence;
+        result.flatten()
+    }
+
+    fn redo(history: &mut History, sequence: &mut Sequence) -> Option<Range<usize>> {
+        let mut data = DocumentData::new(std::mem::replace(
+            sequence,
+            Sequence::new_empty(SeqKind::Dna),
+        ));
+        let result = history.redo(&mut data);
+        *sequence = data.sequence;
+        result.flatten()
     }
 
     fn feature_range(sequence: &Sequence) -> Option<Range<usize>> {
@@ -421,17 +639,17 @@ mod tests {
 
         assert!(history.is_dirty());
 
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
 
         assert_eq!(sequence, original,);
 
         assert!(!history.is_dirty());
 
-        history.redo(&mut sequence);
+        redo(&mut history, &mut sequence);
 
         assert!(sequence.features.is_empty());
 
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
 
         assert_eq!(sequence, original,);
     }
@@ -458,7 +676,7 @@ mod tests {
 
         assert!(history.is_dirty());
 
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
 
         assert!(!history.is_dirty());
     }
@@ -472,11 +690,11 @@ mod tests {
 
         history.mark_saved();
 
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
 
         assert!(history.is_dirty());
 
-        history.redo(&mut sequence);
+        redo(&mut history, &mut sequence);
 
         assert!(!history.is_dirty());
     }
@@ -490,7 +708,7 @@ mod tests {
 
         history.mark_saved();
 
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
 
         history.apply(&mut sequence, 0, 0, "GG");
 
@@ -522,11 +740,11 @@ mod tests {
 
         assert_eq!(history.version, 1,);
 
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
 
         assert_eq!(history.version, 2,);
 
-        history.redo(&mut sequence);
+        redo(&mut history, &mut sequence);
 
         assert_eq!(history.version, 3,);
     }
@@ -540,10 +758,10 @@ mod tests {
         let mut history = History::default();
 
         assert!(history.record_feature_change(before, after));
-        assert_eq!(history.undo(&mut sequence), Some(4..8));
+        assert_eq!(undo(&mut history, &mut sequence), Some(4..8));
         assert_eq!(feature_range(&sequence), Some(4..8));
 
-        assert_eq!(history.redo(&mut sequence), Some(8..12));
+        assert_eq!(redo(&mut history, &mut sequence), Some(8..12));
         assert_eq!(feature_range(&sequence), Some(8..12));
     }
 
@@ -574,10 +792,10 @@ mod tests {
                 "{start}..{end} {text:?}"
             );
 
-            history.undo(&mut sequence);
+            undo(&mut history, &mut sequence);
             assert_eq!(sequence, original);
 
-            history.redo(&mut sequence);
+            redo(&mut history, &mut sequence);
             assert_eq!(feature_range(&sequence), expected);
         }
     }
@@ -592,7 +810,7 @@ mod tests {
         history.apply(&mut sequence, 3, 7, "");
 
         assert!(sequence.features.is_empty());
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
         assert_eq!(sequence, original);
     }
 
@@ -609,9 +827,9 @@ mod tests {
             let edited = sequence.clone();
             assert!(history.undo.last().unwrap().features_after.is_none());
 
-            history.undo(&mut sequence);
+            undo(&mut history, &mut sequence);
             assert_eq!(sequence, original);
-            history.redo(&mut sequence);
+            redo(&mut history, &mut sequence);
             assert_eq!(sequence, edited);
         }
 
@@ -621,9 +839,212 @@ mod tests {
 
         history.apply(&mut sequence, 3, 9, "");
         assert!(sequence.features.is_empty());
-        history.undo(&mut sequence);
+        undo(&mut history, &mut sequence);
         assert_eq!(sequence, original);
-        history.redo(&mut sequence);
+        redo(&mut history, &mut sequence);
         assert!(sequence.features.is_empty());
+    }
+
+    fn feat(ranges: Vec<Range<usize>>, strand: Strand) -> Feature {
+        Feature {
+            name: "f".into(),
+            kind: "misc".into(),
+            strand,
+            ranges,
+            qualifiers: Vec::new(),
+        }
+    }
+
+    fn circ(residues: &str, features: Vec<Feature>) -> Sequence {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = residues.to_owned();
+        sequence.features = features;
+        sequence
+    }
+
+    #[test]
+    fn whole_replace_undo_redo_round_trips() {
+        let mut data = DocumentData::new(seq());
+        let original = data.sequence.clone();
+        let (residues, features) = reverse_complemented(&original);
+        let mut history = History::default();
+
+        assert!(history.replace_all(&mut data.sequence, residues, features));
+        let edited = data.sequence.clone();
+        assert_ne!(edited, original);
+        assert!(history.is_dirty());
+
+        assert_eq!(history.undo(&mut data), Some(None));
+        assert_eq!(data.sequence, original);
+        assert!(!history.is_dirty());
+
+        assert_eq!(history.redo(&mut data), Some(None));
+        assert_eq!(data.sequence, edited);
+    }
+
+    #[test]
+    fn whole_replace_with_identical_residues_but_new_features_is_recorded() {
+        let mut data = DocumentData::new(circ("ACGT", vec![feat(vec![0..2], Strand::Forward)]));
+        let original = data.sequence.clone();
+        let mut history = History::default();
+
+        let moved = vec![feat(vec![2..4], Strand::Forward)];
+        assert!(history.replace_all(&mut data.sequence, "ACGT".into(), moved.clone()));
+        assert_eq!(data.sequence.features, moved);
+
+        assert!(!history.replace_all(&mut data.sequence, "ACGT".into(), moved));
+
+        history.undo(&mut data);
+        assert_eq!(data.sequence, original);
+    }
+
+    #[test]
+    fn primer_change_is_undoable_and_redoable() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+        let primer = Primer {
+            name: "p".into(),
+            sequence: "ACGT".into(),
+            tail_len: 0,
+            color: None,
+        };
+
+        data.primers.push(primer.clone());
+        assert!(history.record_meta_change(&data, Vec::new(), data.sequence.topology));
+        assert!(history.is_dirty());
+
+        assert_eq!(history.undo(&mut data), Some(None));
+        assert!(data.primers.is_empty());
+
+        assert_eq!(history.redo(&mut data), Some(None));
+        assert_eq!(data.primers, vec![primer]);
+    }
+
+    #[test]
+    fn topology_change_is_undoable() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+
+        data.sequence.topology = Topology::Circular;
+        assert!(history.record_meta_change(&data, Vec::new(), Topology::Linear));
+
+        history.undo(&mut data);
+        assert_eq!(data.sequence.topology, Topology::Linear);
+        history.redo(&mut data);
+        assert_eq!(data.sequence.topology, Topology::Circular);
+    }
+
+    #[test]
+    fn unchanged_meta_is_not_recorded() {
+        let data = DocumentData::new(seq());
+        let mut history = History::default();
+
+        assert!(!history.record_meta_change(&data, Vec::new(), data.sequence.topology));
+        assert!(!history.can_undo());
+        assert_eq!(history.version, 0);
+    }
+
+    #[test]
+    fn meta_undo_returns_no_selection() {
+        // The sequence has a feature: a feature-only branch would select it.
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+
+        data.sequence.topology = Topology::Circular;
+        history.record_meta_change(&data, Vec::new(), Topology::Linear);
+
+        assert_eq!(history.undo(&mut data), Some(None));
+        assert_eq!(history.redo(&mut data), Some(None));
+        assert_eq!(history.undo(&mut data), Some(None));
+        assert_eq!(history.undo(&mut data), None);
+    }
+
+    #[test]
+    fn rotate_splits_straddling_feature() {
+        let sequence = circ("ACGTACGTAC", vec![feat(vec![3..7], Strand::Forward)]);
+        let (residues, features) = rotated(&sequence, 5);
+
+        assert_eq!(residues, "CGTACACGTA");
+        assert_eq!(features[0].ranges, vec![8..10, 0..2]);
+        assert!(features[0].crosses_origin(10));
+    }
+
+    #[test]
+    fn rotate_back_restores_original() {
+        let sequence = circ(
+            "ACGTACGTAC",
+            vec![
+                feat(vec![3..7], Strand::Forward),
+                feat(vec![8..10, 0..2], Strand::Reverse),
+                feat(vec![1..1], Strand::Forward),
+            ],
+        );
+
+        for k in 1..10 {
+            let (residues, features) = rotated(&sequence, k);
+            let mut mid = circ(&residues, features);
+            mid.kind = sequence.kind;
+            let (residues, features) = rotated(&mid, 10 - k);
+            assert_eq!(residues, sequence.residues, "k={k}");
+            assert_eq!(features, sequence.features, "k={k}");
+        }
+    }
+
+    #[test]
+    fn rotate_merges_feature_that_crossed_old_origin() {
+        let sequence = circ("ACGTACGTAC", vec![feat(vec![8..10, 0..2], Strand::Forward)]);
+
+        // Origin moves to 8: the feature becomes contiguous 0..4.
+        let (_, features) = rotated(&sequence, 8);
+        assert_eq!(features[0].ranges, vec![0..4]);
+
+        // Origin moves to 1: the first piece joins, base 0 straddles and stays split.
+        let (_, features) = rotated(&sequence, 1);
+        assert_eq!(features[0].ranges, vec![7..10, 0..1]);
+    }
+
+    #[test]
+    fn rotate_maps_insertion_sites() {
+        let sequence = circ("ACGTACGTAC", vec![feat(vec![2..2], Strand::Forward)]);
+
+        assert_eq!(rotated(&sequence, 5).1[0].ranges, vec![7..7]);
+        assert_eq!(rotated(&sequence, 2).1[0].ranges, vec![0..0]);
+        assert_eq!(rotated(&sequence, 3).1[0].ranges, vec![9..9]);
+    }
+
+    #[test]
+    fn reverse_complement_flips_ranges_and_strand() {
+        let sequence = circ("AACCGGTTAC", vec![feat(vec![1..4], Strand::Forward)]);
+        let (residues, features) = reverse_complemented(&sequence);
+
+        assert_eq!(residues, "GTAACCGGTT");
+        assert_eq!(features[0].ranges, vec![6..9]);
+        assert_eq!(features[0].strand, Strand::Reverse);
+    }
+
+    #[test]
+    fn reverse_complement_keeps_origin_crossing_feature_crossing() {
+        let sequence = circ("ACGTACGTAC", vec![feat(vec![8..10, 0..2], Strand::Forward)]);
+        let (_, features) = reverse_complemented(&sequence);
+
+        assert_eq!(features[0].ranges, vec![8..10, 0..2]);
+        assert!(features[0].crosses_origin(10));
+    }
+
+    #[test]
+    fn reverse_complement_twice_is_identity() {
+        let sequence = circ(
+            "AACCGGTTAC",
+            vec![
+                feat(vec![1..4], Strand::Forward),
+                feat(vec![8..10, 0..3], Strand::Reverse),
+                feat(vec![5..5], Strand::Forward),
+            ],
+        );
+        let (residues, features) = reverse_complemented(&sequence);
+        let (residues, features) = reverse_complemented(&circ(&residues, features));
+
+        assert_eq!(residues, sequence.residues);
+        assert_eq!(features, sequence.features);
     }
 }

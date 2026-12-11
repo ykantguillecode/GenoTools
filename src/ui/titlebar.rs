@@ -100,6 +100,10 @@ pub struct MenuState<'a> {
     pub gel_panel_open: bool,
     pub common_features_open: bool,
     pub project_panel_open: bool,
+    pub circular: bool,
+    pub nucleotide: bool,
+    /// Hay cursor o selección desde donde fijar el origen.
+    pub has_origin_target: bool,
 }
 
 /// El botón rojo y File → Quit piden cerrar con `HomeAction::Quit`.

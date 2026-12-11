@@ -487,15 +487,12 @@ pub(crate) fn show(
 
                 if let Some(feature) = under(position) {
                     view.feature_ui.open_menu(feature, position);
-                } else if let Some(range) = view
-                    .selection(seq.len())
-                    .and_then(|span| span.linear(seq.len()))
-                    && range.contains(&base)
+                } else if let Some(ranges) =
+                    view.selection(seq.len()).map(|span| span.ranges(seq.len()))
+                    && ranges.iter().any(|range| range.contains(&base))
                 {
-                    view.feature_ui.open_menu(
-                        &feature_menu::selection_feature(range.start, range.end - 1),
-                        position,
-                    );
+                    view.feature_ui
+                        .open_menu(&feature_menu::selection_feature_ranges(ranges), position);
                 }
             }
 
@@ -763,7 +760,10 @@ pub(crate) fn show(
                         if wraps {
                             let site = &mark.site;
                             view.select_span(
-                                crate::model::Span { start: site.start, len: site.len },
+                                crate::model::Span {
+                                    start: site.start,
+                                    len: site.len,
+                                },
                                 metrics.len,
                             );
 

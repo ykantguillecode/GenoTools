@@ -471,6 +471,14 @@ impl Document {
         }
     }
 
+    fn apply_feature_edit_or_create(&mut self, edit: crate::ui::feature_editor::FeatureEdit) {
+        if edit.create {
+            self.add_annotation(edit.updated);
+        } else {
+            self.apply_feature_edit(edit);
+        }
+    }
+
     fn apply_feature_edit(&mut self, edit: crate::ui::feature_editor::FeatureEdit) {
         let index = edit
             .index
@@ -761,15 +769,69 @@ impl Document {
         self.schedule_analysis();
     }
 
+    /// Reemplaza todo el documento como una edición deshacer-able.
+    fn replace_document(&mut self, (residues, features): (String, Vec<Feature>)) -> bool {
+        if !self
+            .history
+            .replace_all(&mut self.data.sequence, residues, features)
+        {
+            return false;
+        }
+        self.view.clear_selection();
+        self.view.caret = None;
+        self.view.feature_ui.close_properties();
+        self.schedule_analysis();
+        true
+    }
+
+    /// Posición para "fijar origen": el cursor o el inicio de la selección.
+    pub fn origin_target(&self) -> Option<usize> {
+        let n = self.data.sequence.len();
+        self.view
+            .caret
+            .or_else(|| self.view.selection(n).map(|span| span.start))
+    }
+
+    /// Hace que la base `k` pase a ser la primera (solo secuencias circulares).
+    pub fn set_origin(&mut self, k: usize) -> bool {
+        let seq = &self.data.sequence;
+        if seq.topology != Topology::Circular || seq.is_empty() || k % seq.len() == 0 {
+            return false;
+        }
+        let rotated = edit::rotated(seq, k % seq.len());
+        self.replace_document(rotated)
+    }
+
+    /// Sustituye el documento por su complemento inverso (solo ácidos nucleicos).
+    pub fn reverse_complement_document(&mut self) -> bool {
+        if self.data.sequence.kind == SeqKind::Protein {
+            return false;
+        }
+        let rc = edit::reverse_complemented(&self.data.sequence);
+        self.replace_document(rc)
+    }
+
     pub fn undo(&mut self) {
-        if let Some(range) = self.history.undo(&mut self.data.sequence) {
-            self.select_after(range);
+        let result = self.history.undo(&mut self.data);
+        if result.is_some() {
+            self.view.primers.reset_edit_state();
+        }
+        match result {
+            Some(Some(range)) => self.select_after(range),
+            Some(None) => self.schedule_analysis(),
+            None => {}
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(range) = self.history.redo(&mut self.data.sequence) {
-            self.select_after(range);
+        let result = self.history.redo(&mut self.data);
+        if result.is_some() {
+            self.view.primers.reset_edit_state();
+        }
+        match result {
+            Some(Some(range)) => self.select_after(range),
+            Some(None) => self.schedule_analysis(),
+            None => {}
         }
     }
 
@@ -1190,6 +1252,10 @@ pub(crate) fn refresh_orfs(
 // ---------- Punto de entrada ----------
 
 pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
+    // shortcut: per-frame primer clone, fine below ~1k primers; route through Document methods if it ever profiles
+    let primers_before = document.data.primers.clone();
+    let topology_before = document.data.sequence.topology;
+
     document.flush_analysis(ui.ctx());
 
     // Los nombres de los ORFs predichos llevan texto traducido.
@@ -1402,7 +1468,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     }
 
     if let Some(edit) = document.view.feature_ui.take_feature_edit() {
-        document.apply_feature_edit(edit);
+        document.apply_feature_edit_or_create(edit);
         ui.ctx().request_repaint();
     }
 
@@ -1431,6 +1497,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     }
 
     search_bar::show(ui, document, view_rect);
+
+    // Antes del undo/redo: si no, el deshacer se registraría como edición nueva.
+    document
+        .history
+        .record_meta_change(&document.data, primers_before, topology_before);
 
     if let Some(command) = command {
         match command {
@@ -1730,6 +1801,7 @@ mod tests {
             index: Some(0),
             original,
             updated: updated.clone(),
+            create: false,
         });
 
         assert_eq!(document.data.sequence.features[0], updated);
@@ -1907,6 +1979,49 @@ mod tests {
         assert_eq!(sequence.span_residues(span).as_deref(), Some("ACAC"));
     }
 
+    fn create_edit(document: &mut Document) -> crate::ui::feature_editor::FeatureEdit {
+        let n = document.data.sequence.len();
+        let ranges = document.view.selection(n).unwrap().ranges(n);
+        let feature = Feature {
+            name: "New feature".to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: Strand::Forward,
+            ranges,
+            qualifiers: Vec::new(),
+        };
+        crate::ui::feature_editor::FeatureEdit {
+            index: None,
+            original: feature.clone(),
+            updated: feature,
+            create: true,
+        }
+    }
+
+    #[test]
+    fn create_feature_from_wrapping_selection_adds_two_range_feature() {
+        let mut document = Document::new(circular_ten());
+        document.view.select_span(Span { start: 8, len: 4 }, 10);
+        let edit = create_edit(&mut document);
+        document.apply_feature_edit_or_create(edit);
+        let features = &document.data.sequence.features;
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0].ranges, vec![8..10, 0..2]);
+        assert_eq!(features[0].kind, "misc_feature");
+    }
+
+    #[test]
+    fn create_feature_is_undoable() {
+        let mut document = Document::new(circular_ten());
+        document.mark_saved();
+        document.view.select_span(Span { start: 8, len: 4 }, 10);
+        let edit = create_edit(&mut document);
+        document.apply_feature_edit_or_create(edit);
+        assert!(document.is_dirty());
+        document.undo();
+        assert!(document.data.sequence.features.is_empty());
+        assert!(!document.is_dirty());
+    }
+
     #[test]
     fn selection_copy_across_origin_is_four_bp_linear() {
         let mut sequence = circular_ten();
@@ -2003,6 +2118,46 @@ mod tests {
     }
 
     #[test]
+    fn set_origin_is_undoable_and_restores_clean_state() {
+        let mut seq = sequence();
+        seq.topology = Topology::Circular;
+        let mut document = Document::new(seq);
+        document.mark_saved();
+        document.view.caret = Some(3);
+
+        assert!(!document.set_origin(12), "k == n is the current origin");
+        assert!(document.set_origin(3));
+        assert_eq!(document.data.sequence.residues, "AAACCCTAAATG");
+        assert!(document.is_dirty());
+        assert_eq!(document.view.caret, None);
+
+        document.undo();
+        assert_eq!(document.data.sequence.residues, "ATGAAACCCTAA");
+        assert!(!document.is_dirty());
+    }
+
+    #[test]
+    fn set_origin_needs_circular() {
+        let mut document = Document::new(sequence());
+        assert!(!document.set_origin(3));
+        assert_eq!(document.data.sequence.residues, "ATGAAACCCTAA");
+    }
+
+    #[test]
+    fn reverse_complement_document_is_undoable() {
+        let mut document = Document::new(sequence());
+        document.mark_saved();
+        assert!(document.reverse_complement_document());
+        assert_eq!(document.data.sequence.residues, "TTAGGGTTTCAT");
+        assert!(document.is_dirty());
+        document.undo();
+        assert_eq!(document.data.sequence.residues, "ATGAAACCCTAA");
+        assert!(!document.is_dirty());
+        document.redo();
+        assert_eq!(document.data.sequence.residues, "TTAGGGTTTCAT");
+    }
+
+    #[test]
     fn reverting_primer_change_restores_clean_content() {
         let mut document = Document::new(sequence());
 
@@ -2041,6 +2196,7 @@ mod tests {
             index: Some(0),
             original,
             updated: insertion.clone(),
+            create: false,
         });
         assert_eq!(document.data.sequence.features[0], insertion);
 

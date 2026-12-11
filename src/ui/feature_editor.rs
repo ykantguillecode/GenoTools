@@ -85,10 +85,12 @@ pub(crate) struct FeatureEdit {
     pub index: Option<usize>,
     pub original: Feature,
     pub updated: Feature,
+    pub create: bool,
 }
 
 pub(crate) struct FeatureEditor {
     index: Option<usize>,
+    creating: bool,
     original: Feature,
     name: String,
     kind: String,
@@ -107,12 +109,20 @@ impl FeatureEditor {
     pub(crate) fn new(index: Option<usize>, feature: &Feature) -> Self {
         Self {
             index,
+            creating: false,
             original: feature.clone(),
             name: feature.name.clone(),
             kind: feature.kind.clone(),
             strand: feature.strand,
             location: location_string(&feature.ranges, feature.strand, None),
             qualifiers: feature.qualifiers.clone(),
+        }
+    }
+
+    pub(crate) fn create(feature: &Feature) -> Self {
+        Self {
+            creating: true,
+            ..Self::new(None, feature)
         }
     }
 
@@ -129,7 +139,11 @@ impl FeatureEditor {
         WindowFrame::show_window(
             ctx,
             egui::Id::unique("feature_editor"),
-            tr!("Edit feature", "Editar feature"),
+            if self.creating {
+                tr!("New feature", "Nueva feature")
+            } else {
+                tr!("Edit feature", "Editar feature")
+            },
             width,
             Some(overlay::dialog_height(ctx, 560.0)),
             true,
@@ -350,6 +364,7 @@ impl FeatureEditor {
                     index: self.index,
                     original: self.original.clone(),
                     updated,
+                    create: self.creating,
                 })),
                 Err(_) => EditorOutcome::None,
             };
@@ -511,6 +526,22 @@ mod tests {
             vec![("gene".to_owned(), "lacZ".to_owned())]
         );
         assert!(warning.is_none());
+    }
+
+    #[test]
+    fn create_editor_round_trips_wrapping_join() {
+        let mut wrapping = feature();
+        wrapping.strand = Strand::Forward;
+        wrapping.ranges = vec![9..10, 1..2];
+        let editor = FeatureEditor::create(&wrapping);
+        assert!(editor.creating);
+        assert_eq!(editor.location, "join(10..10,2..2)");
+        let (updated, _) = editor.build(10).unwrap();
+        assert_eq!(updated.ranges, vec![9..10, 1..2]);
+        assert_eq!(
+            parse_location(&editor.location).unwrap().0,
+            vec![9..10, 1..2]
+        );
     }
 
     #[test]

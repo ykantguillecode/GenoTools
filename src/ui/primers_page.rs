@@ -163,6 +163,13 @@ impl PrimersState {
         self.editor = Some(PrimerEditor::new(primer, Some(index), code_idx));
     }
 
+    /// Tras deshacer/rehacer los índices del editor pueden apuntar a otro primer.
+    pub(crate) fn reset_edit_state(&mut self) {
+        self.editor = None;
+        self.designer = None;
+        self.confirm_remove = None;
+    }
+
     pub(crate) fn begin_design(&mut self, target: std::ops::Range<usize>, items: &[Primer]) {
         self.editor = None;
 
@@ -872,7 +879,13 @@ fn primer_list(
 
         if site.wraps_origin(data.sequence.len()) {
             let n = data.sequence.len();
-            view.select_span(crate::model::Span { start: site.start, len: site.len }, n);
+            view.select_span(
+                crate::model::Span {
+                    start: site.start,
+                    len: site.len,
+                },
+                n,
+            );
         } else {
             view.select(site.start, site.last_base(data.sequence.len()));
         }

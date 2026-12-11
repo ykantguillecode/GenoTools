@@ -148,6 +148,13 @@ impl FeatureUi {
         self.editor = Some(FeatureEditor::new(Some(index), feature));
     }
 
+    pub(crate) fn start_create(&mut self, ranges: Vec<Range<usize>>) {
+        let mut feature = selection_feature_ranges(ranges);
+        feature.kind = "misc_feature".to_owned();
+        feature.name = tr!("New feature", "Nueva feature").to_owned();
+        self.editor = Some(FeatureEditor::create(&feature));
+    }
+
     pub(crate) fn take_feature_edit(&mut self) -> Option<FeatureEdit> {
         self.pending_edit.take()
     }
@@ -323,6 +330,7 @@ enum Action {
     CopyAminoAcids,
     CopyAnnotation,
 
+    CreateHere,
     Select,
     Properties,
     Delete,
@@ -475,6 +483,15 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     );
 
                     ui.separator();
+
+                    if feature.kind == "selection" {
+                        item(
+                            ui,
+                            true,
+                            tr!("Create feature here…", "Crear feature aquí…"),
+                            Action::CreateHere,
+                        );
+                    }
 
                     // Navigation - always available
                     item(
@@ -680,6 +697,8 @@ fn perform(
                 .position(|candidate| candidate == feature);
             view.feature_ui.open_properties_at(index, feature);
         }
+
+        Action::CreateHere => view.feature_ui.start_create(feature.ranges.clone()),
 
         Action::Delete => view.feature_ui.pending_delete = Some(feature.clone()),
 
@@ -1574,6 +1593,7 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
 // ---------- Selección temporal ----------
 
 /// lo y hi son inclusivos.
+#[cfg(test)]
 pub fn selection_feature(lo: usize, hi: usize) -> Feature {
     Feature {
         name: trf!("Selection {}..{}", "Selección {}..{}", lo + 1, hi + 1),
@@ -1584,6 +1604,19 @@ pub fn selection_feature(lo: usize, hi: usize) -> Feature {
 
         ranges: crate::model::single_range(lo..hi + 1),
 
+        qualifiers: Vec::new(),
+    }
+}
+
+/// Selección posible con origen circular: varios rangos.
+pub fn selection_feature_ranges(ranges: Vec<Range<usize>>) -> Feature {
+    let lo = ranges.first().map_or(0, |range| range.start);
+    let hi = ranges.last().map_or(0, |range| range.end);
+    Feature {
+        name: trf!("Selection {}..{}", "Selección {}..{}", lo + 1, hi),
+        kind: "selection".to_owned(),
+        strand: Strand::Forward,
+        ranges,
         qualifiers: Vec::new(),
     }
 }

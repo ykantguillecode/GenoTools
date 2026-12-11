@@ -44,6 +44,11 @@ impl GenoTools {
             gel_panel_open: document.is_some_and(|doc| doc.view.gel_panel_open),
             common_features_open: document.is_some_and(|doc| doc.view.feature_ui.common.panel_open),
             project_panel_open: self.project_panel_open,
+            circular: document
+                .is_some_and(|doc| doc.data.sequence.topology == crate::model::Topology::Circular),
+            nucleotide: document
+                .is_some_and(|doc| doc.data.sequence.kind != crate::model::SeqKind::Protein),
+            has_origin_target: document.is_some_and(|doc| doc.origin_target().is_some()),
         }
     }
 
@@ -804,6 +809,29 @@ impl eframe::App for GenoTools {
 
             HomeAction::OpenSelection => {
                 self.create_selection_document();
+            }
+
+            HomeAction::CreateFeature => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    let n = document.data.sequence.len();
+                    if let Some(span) = document.view.selection(n) {
+                        document.view.feature_ui.start_create(span.ranges(n));
+                    }
+                }
+            }
+
+            HomeAction::SetOrigin => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active)
+                    && let Some(k) = document.origin_target()
+                {
+                    document.set_origin(k);
+                }
+            }
+
+            HomeAction::ReverseComplementDocument => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.reverse_complement_document();
+                }
             }
 
             HomeAction::OpenMutagenesis => {

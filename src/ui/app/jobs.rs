@@ -1054,7 +1054,14 @@ impl GenoTools {
 
         primer.name = name.clone();
 
+        let primers_before = document.data.primers.clone();
+        let topology_before = document.data.sequence.topology;
+
         document.data.primers.push(primer);
+
+        document
+            .history
+            .record_meta_change(&document.data, primers_before, topology_before);
 
         let document_name = document.data.sequence.name.clone();
 

@@ -14,6 +14,11 @@ common-feature scan and the map are now shipped. What is still open from limitat
 across the origin by hand (`Feature::selectable_span` returns `None` for wrapping features), and from
 limitation 4 *create-from-selection*. Phase 0 items below are narrowed accordingly.
 
+**Status update (later, 2026-12-11)**: Phase 0 now also ships create-feature-from-selection, set
+origin, reverse-complement document, and undo of primer add/remove/edit and topology flips (history is
+not serialised, so there was no `.grsx` impact). Remaining Phase 0: dragging a selection across the
+origin on the circular map, and cut/type/delete on wrapping selections.
+
 Sizes: S = days, M = 1-2 weeks, L = 3-6 weeks, XL = more, or needs a phase of its own.
 
 ## References checked
