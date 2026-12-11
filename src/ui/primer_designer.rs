@@ -336,8 +336,9 @@ impl PrimerDesigner {
 
                         for (index, pair) in report.pairs.iter().enumerate() {
                             ui.selectable_value(&mut self.selected, index, (index + 1).to_string())
-                                .on_hover_text(format!(
+                                .on_hover_text(trf!(
                                     "Forward: {}\nReverse: {}",
+                                    "Directo: {}\nInverso: {}",
                                     coordinates(&pair.forward.range),
                                     coordinates(&pair.reverse.range),
                                 ));

@@ -227,7 +227,12 @@ fn parse_features(
                 qualifiers: Vec::new(),
             });
         } else if let Some(cur) = raws.last_mut() {
-            if let Some(q) = trimmed.strip_prefix('/') {
+            // una línea con '/' dentro de un valor entre comillas aún abierto es continuación
+            let open_quote = cur
+                .qualifiers
+                .last()
+                .is_some_and(|(_, v)| v.starts_with('"') && v.matches('"').count() % 2 == 1);
+            if let Some(q) = trimmed.strip_prefix('/').filter(|_| !open_quote) {
                 let (k, v) = q.split_once('=').unwrap_or((q, ""));
                 cur.qualifiers.push((k.to_owned(), v.to_owned()));
             } else if let Some((k, v)) = cur.qualifiers.last_mut() {
@@ -265,7 +270,14 @@ fn parse_features(
                 let qualifiers: Vec<(String, String)> = raw
                     .qualifiers
                     .into_iter()
-                    .map(|(k, v)| (k, v.trim_matches('"').to_owned()))
+                    .map(|(k, v)| {
+                        let v = v
+                            .strip_prefix('"')
+                            .and_then(|v| v.strip_suffix('"'))
+                            .unwrap_or(&v)
+                            .replace("\"\"", "\"");
+                        (k, v)
+                    })
                     .collect();
                 out.push(Feature {
                     name: feature_name(&raw.key, &qualifiers),
@@ -286,7 +298,7 @@ fn parse_features(
     out
 }
 
-fn feature_name(key: &str, quals: &[(String, String)]) -> String {
+pub(crate) fn feature_name(key: &str, quals: &[(String, String)]) -> String {
     for wanted in ["label", "gene", "product", "standard_name", "name"] {
         if let Some((_, v)) = quals.iter().find(|(k, _)| k == wanted)
             && !v.is_empty()
@@ -303,7 +315,7 @@ pub(crate) fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), S
     let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
     let mut ranges = Vec::new();
     let mut reverse = false;
-    parse_expr(&s, &mut ranges, &mut reverse)?;
+    parse_expr(&s, &mut ranges, &mut reverse, 0)?;
     if ranges.is_empty() {
         return Err(tr!("empty location", "localización vacía").into());
     }
@@ -349,14 +361,22 @@ pub(crate) fn location_string(
     }
 }
 
-fn parse_expr(s: &str, out: &mut Vec<Range<usize>>, reverse: &mut bool) -> Result<(), String> {
+fn parse_expr(
+    s: &str,
+    out: &mut Vec<Range<usize>>,
+    reverse: &mut bool,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 32 {
+        return Err("localización demasiado anidada".into());
+    }
     if let Some(inner) = call(s, "complement") {
         *reverse = true;
-        return parse_expr(inner, out, reverse);
+        return parse_expr(inner, out, reverse, depth + 1);
     }
     if let Some(inner) = call(s, "join").or_else(|| call(s, "order")) {
         for part in split_top(inner) {
-            parse_expr(part, out, reverse)?;
+            parse_expr(part, out, reverse, depth + 1)?;
         }
         return Ok(());
     }
@@ -439,6 +459,21 @@ ORIGIN
         1 atgcgtacgt tagctagcta gctaggatcc
 //
 ";
+
+    #[test]
+    fn qualifier_quotes_and_slash_continuation() {
+        let gb = "LOCUS       t   10 bp    DNA     linear SYN 07-MAR-2017\nFEATURES             Location/Qualifiers\n     gene            1..5\n                     /note=\"say \"\"hi\"\"\"\n                     /label=\"see\n                     /usr/x\"\nORIGIN\n        1 atgcgtacgt\n//\n";
+        let f = &parse(gb).unwrap()[0].features[0];
+        assert_eq!(f.qualifiers[0], ("note".into(), "say \"hi\"".into()));
+        assert_eq!(f.qualifiers[1], ("label".into(), "see /usr/x".into()));
+        assert_eq!(f.qualifiers.len(), 2);
+    }
+
+    #[test]
+    fn deeply_nested_location_errs() {
+        let s = "complement(".repeat(10_000) + "1..2" + &")".repeat(10_000);
+        assert!(parse_location(&s).is_err());
+    }
 
     #[test]
     fn parses_sample() {

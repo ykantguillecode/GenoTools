@@ -109,7 +109,7 @@ impl PrimerEditor {
 
         let (save, cancel) = response.inner;
 
-        if cancel || (response.close_requested && !response.backdrop_clicked) {
+        if cancel || response.close_requested {
             ctx.request_repaint();
             return Some(EditorResult::Cancel);
         }

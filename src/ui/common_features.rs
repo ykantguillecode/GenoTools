@@ -37,7 +37,7 @@ pub(crate) struct AddPlacement {
 /// recorte la feature en silencio.
 pub(crate) fn placement_for_add(
     sequence_len: usize,
-    selection: Option<(usize, usize)>,
+    selection: Option<Range<usize>>,
     caret: usize,
     entry_len: usize,
 ) -> Result<AddPlacement, String> {
@@ -65,8 +65,8 @@ pub(crate) fn placement_for_add(
     }
 
     let (start, warning) = match selection {
-        Some((lo, hi)) if hi > lo => {
-            let selected_len = hi.saturating_sub(lo);
+        Some(r) if !r.is_empty() => {
+            let (lo, selected_len) = (r.start, r.len());
             let start = lo.min(sequence_len - entry_len);
 
             if selected_len == entry_len {
@@ -282,7 +282,9 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
     }
 
     let library = FeatureLibrary::shared();
-    let selection = view.selection();
+    let selection = view
+        .selection(sequence.len())
+        .and_then(|span| span.linear(sequence.len()));
     let caret = view.caret.unwrap_or(0);
     let common = &mut view.feature_ui.common;
     let mut open = common.browser_open;
@@ -420,7 +422,7 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                     {
                         match placement_for_add(
                             sequence.len(),
-                            selection,
+                            selection.clone(),
                             caret,
                             entry.sequence.len(),
                         ) {
@@ -546,7 +548,7 @@ mod tests {
 
     #[test]
     fn placement_uses_exact_selection() {
-        let placement = placement_for_add(100, Some((10, 30)), 0, 20).unwrap();
+        let placement = placement_for_add(100, Some(10..30), 0, 20).unwrap();
 
         assert_eq!(placement.range, 10..30);
         assert!(placement.warning.is_none());
@@ -554,7 +556,7 @@ mod tests {
 
     #[test]
     fn placement_adjusts_selection_with_warning() {
-        let placement = placement_for_add(100, Some((10, 40)), 0, 20).unwrap();
+        let placement = placement_for_add(100, Some(10..40), 0, 20).unwrap();
 
         assert_eq!(placement.range, 10..30);
         assert!(placement.warning.is_some());
@@ -562,10 +564,18 @@ mod tests {
 
     #[test]
     fn placement_expands_short_selection_with_warning() {
-        let placement = placement_for_add(100, Some((10, 15)), 0, 20).unwrap();
+        let placement = placement_for_add(100, Some(10..15), 0, 20).unwrap();
 
         assert_eq!(placement.range, 10..30);
         assert!(placement.warning.is_some());
+    }
+
+    #[test]
+    fn placement_single_base_selection_is_used() {
+        let placement = placement_for_add(100, Some(10..11), 0, 1).unwrap();
+
+        assert_eq!(placement.range, 10..11);
+        assert!(placement.warning.is_none());
     }
 
     #[test]

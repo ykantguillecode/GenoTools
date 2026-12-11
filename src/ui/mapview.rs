@@ -175,8 +175,7 @@ fn map_pointer(
                 view.feature_ui
                     .begin_feature_drag(index, feature.ranges.clone(), base);
             } else {
-                view.anchor = Some(base);
-                view.head = base;
+                view.select(base, base);
                 view.caret = None;
             }
         } else if response.dragged_by(egui::PointerButton::Primary) {
@@ -196,18 +195,16 @@ fn map_pointer(
             let from_sequence = sequence_at(position, base);
 
             if let Some((start, end)) = from_label {
-                view.anchor = Some(start);
-                view.head = end;
+                view.select(start, end);
                 view.caret = None;
             } else if let Some((index, feature)) = from_feature {
-                view.select_feature(feature);
+                view.select_feature(feature, seq.len());
                 view.feature_ui.open_properties_at(Some(index), feature);
             } else if let Some((start, end)) = from_sequence {
-                view.anchor = Some(start);
-                view.head = end;
+                view.select(start, end);
                 view.caret = None;
             } else {
-                view.anchor = None;
+                view.clear_selection();
             }
         }
     }
@@ -232,11 +229,11 @@ fn map_pointer(
                 view.feature_ui.open_menu(feature, position);
             }
         } else if response.secondary_clicked()
-            && let Some((lo, hi)) = view.selection()
-            && (lo..=hi).contains(&base)
+            && let Some(range) = view.selection(n).and_then(|span| span.linear(n))
+            && range.contains(&base)
         {
             view.feature_ui
-                .open_menu(&selection_feature(lo, hi), position);
+                .open_menu(&selection_feature(range.start, range.end - 1), position);
         }
     }
 }
@@ -363,7 +360,8 @@ fn show_linear(
 
     let font = FontId::proportional(13.0);
 
-    let selection = view.selection();
+    let selection = view.selection(n);
+    let selection_pair = selection.map(|s| (s.start, s.start + s.len - 1));
 
     let hit_bg = Color32::from_rgba_premultiplied(255, 200, 0, 90);
 
@@ -395,11 +393,11 @@ fn show_linear(
 
     draw_marks(bar_y - 8.0, bar_y + 8.0);
 
-    if let Some((lo, hi)) = selection {
+    for range in selection.into_iter().flat_map(|span| span.ranges(n)) {
         for &shift in shifts {
-            let x0 = x_of(lo as f32 + shift);
+            let x0 = x_of(range.start as f32 + shift);
 
-            let x1 = x_of((hi + 1) as f32 + shift).max(x0 + 2.0);
+            let x1 = x_of(range.end as f32 + shift).max(x0 + 2.0);
 
             painter.rect_filled(
                 Rect::from_min_max(Pos2::new(x0, bar_y - 7.0), Pos2::new(x1, bar_y + 7.0)),
@@ -475,12 +473,12 @@ fn show_linear(
 
         let rna = seq.kind == SeqKind::Rna;
 
-        if let Some((lo, hi)) = selection {
+        for range in selection.into_iter().flat_map(|span| span.ranges(n)) {
             for &shift in shifts {
                 painter.rect_filled(
                     Rect::from_min_max(
-                        Pos2::new(x_of(lo as f32 + shift), sequence_top),
-                        Pos2::new(x_of((hi + 1) as f32 + shift), end_y),
+                        Pos2::new(x_of(range.start as f32 + shift), sequence_top),
+                        Pos2::new(x_of(range.end as f32 + shift), end_y),
                     ),
                     egui::CornerRadius::ZERO,
                     selection_bg,
@@ -931,7 +929,7 @@ fn show_linear(
 
         let site = &derived.digest.sites[label.site];
 
-        let selected = selection == Some(site.selection(n));
+        let selected = selection_pair == Some(site.selection(n));
 
         let color = if selected {
             painter.rect_filled(
@@ -1195,11 +1193,12 @@ fn show_circular(
     let lane_radius =
         |lane: usize| radius - 12.0 - lane as f32 * (BAND_W + BAND_GAP) - BAND_W / 2.0;
 
-    let selection = view.selection();
+    let selection = view.selection(n);
+    let selection_pair = selection.map(|s| (s.start, s.start + s.len - 1));
 
-    if let Some((lo, hi)) = selection {
+    for range in selection.into_iter().flat_map(|span| span.ranges(n)) {
         painter.add(Shape::line(
-            arc(center, radius, ang(lo, n), ang(hi + 1, n)),
+            arc(center, radius, ang(range.start, n), ang(range.end, n)),
             Stroke::new(10.0, selection_bg),
         ));
     }
@@ -1469,7 +1468,7 @@ fn show_circular(
 
             let site = &derived.digest.sites[label.site];
 
-            let selected = selection == Some(site.selection(n));
+            let selected = selection_pair == Some(site.selection(n));
 
             let size = painter
                 .layout_no_wrap(label.text.clone(), font.clone(), text_color)

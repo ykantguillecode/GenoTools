@@ -370,8 +370,7 @@ impl GenoTools {
             let last = document.data.sequence.len().saturating_sub(1);
             let at = position.min(last);
             let view = &mut document.view;
-            view.anchor = Some(at);
-            view.head = at;
+            view.select(at, at);
             view.caret = None;
             view.scroll_to = Some(at);
             view.tab = crate::ui::doc_tabs::DocTab::Sequence;
@@ -526,6 +525,7 @@ impl GenoTools {
             revision: document.history.version,
             kind: document.data.sequence.kind,
             sequence: document.data.sequence.residues.clone(),
+            circular: document.data.sequence.topology == crate::model::Topology::Circular,
             start,
             end,
         };
@@ -1016,7 +1016,7 @@ impl GenoTools {
                         Tab::Sequence(document) => Some(document.data.sequence.name.clone()),
                         _ => None,
                     })
-                    .unwrap_or_else(|| "document".to_owned());
+                    .unwrap_or_else(|| tr!("document", "documento").to_owned());
                 let name =
                     self.available_document_name(&trf!("{name} extract", "{name} (extracto)"));
                 let sequence = Sequence {

@@ -9,9 +9,8 @@ const DIALOG_BODY_PADDING: f32 = 12.0;
 /// Respuesta de un diálogo modal con el marco personalizado.
 pub struct DialogResponse<T> {
     pub inner: T,
+    /// Cabecera o Escape; un clic fuera no descarta lo escrito.
     pub close_requested: bool,
-    /// Para los diálogos que no deben descartarse con un clic fuera.
-    pub backdrop_clicked: bool,
 }
 
 pub struct WindowFrame {
@@ -187,8 +186,8 @@ impl WindowFrame {
 
         DialogResponse {
             inner: inner.expect("el diálogo modal siempre ejecuta su contenido"),
-            close_requested: close_requested || modal.should_close(),
-            backdrop_clicked: modal.backdrop_response.clicked(),
+            close_requested: close_requested
+                || (modal.should_close() && !modal.backdrop_response.clicked()),
         }
     }
 
@@ -379,5 +378,41 @@ mod tests {
         harness.key_press(egui::Key::Escape);
         harness.run();
         assert!(!harness.state().0);
+    }
+
+    #[test]
+    fn modal_backdrop_click_does_not_request_close() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, closed: &mut bool| {
+                    let response = WindowFrame::show_modal(
+                        ui.ctx(),
+                        egui::Id::new("test_modal"),
+                        "Prueba",
+                        320.0,
+                        |ui| {
+                            ui.label("Contenido de prueba");
+                        },
+                    );
+                    *closed |= response.close_requested;
+                },
+                false,
+            );
+        harness.run();
+
+        let backdrop = egui::pos2(3.0, 200.0);
+        harness.hover_at(backdrop);
+        harness.run();
+        harness.drag_at(backdrop);
+        harness.run();
+        harness.drop_at(backdrop);
+        harness.run();
+        assert!(!*harness.state());
+
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(*harness.state());
     }
 }

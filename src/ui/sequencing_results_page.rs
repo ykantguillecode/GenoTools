@@ -198,7 +198,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
     ui.add_space(spacing::SP_XS);
     ui.weak(trf!(
         "Dataset: {}",
-        "Dataset: {}",
+        "Conjunto de datos: {}",
         state.report.dataset_name
     ));
     let files = state.report.files.len();
@@ -529,7 +529,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                         ui.label(RichText::new(&paired_name).strong());
                         ui.weak(trf!("{} bp", "{} pb", paired_sequence.len()));
                         ui.separator();
-                        if ui.button(tr!("Open paired consensus in sequence viewer", "Abrir pareado en el visor normal")).clicked() {
+                        if ui.button(tr!("Open paired consensus in sequence viewer", "Abrir consenso pareado en el visor de secuencias")).clicked() {
                             paired_request = Some(OpenSequenceRequest {
                                 name: paired_name.clone(),
                                 sequence: paired_sequence.clone(),
@@ -625,7 +625,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                     if ui
                         .button(tr!(
                             "Open read in sequence viewer",
-                            "Abrir lectura en el visor normal"
+                            "Abrir lectura en el visor de secuencias"
                         ))
                         .clicked()
                     {
@@ -640,7 +640,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                         && ui
                             .button(trf!(
                                 "Open selection {}–{} in sequence viewer",
-                                "Abrir selección {}–{} en el visor normal",
+                                "Abrir selección {}–{} en el visor de secuencias",
                                 lo + 1,
                                 hi + 1
                             ))
@@ -957,7 +957,7 @@ fn rolling_base_percentage(
 fn open_consensus_label() -> &'static str {
     tr!(
         "Open consensus in sequence viewer",
-        "Abrir consenso en el visor normal"
+        "Abrir consenso en el visor de secuencias"
     )
 }
 
@@ -1102,7 +1102,7 @@ fn selectable_sequence_text(
             && ui
                 .button(trf!(
                     "Open selection {}–{} in sequence viewer",
-                    "Abrir selección {}–{} en el visor normal",
+                    "Abrir selección {}–{} en el visor de secuencias",
                     lo + 1,
                     hi + 1
                 ))
@@ -1740,7 +1740,10 @@ mod tests {
     #[test]
     fn sequencing_switches_to_spanish() {
         crate::i18n::set_lang(crate::i18n::Lang::Es);
-        assert_eq!(open_consensus_label(), "Abrir consenso en el visor normal");
+        assert_eq!(
+            open_consensus_label(),
+            "Abrir consenso en el visor de secuencias"
+        );
         let markdown = to_markdown(&make_test_report());
         assert!(markdown.starts_with("# Informe de secuenciación: test"));
     }

@@ -69,7 +69,12 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
         return Some(EditCmd::Redo);
     }
 
-    let sel = view.selection();
+    let span = view.selection(len);
+    // Una selección que cruza el origen no se edita desde el teclado.
+    if span.is_some_and(|span| span.wraps(len)) {
+        return None;
+    }
+    let sel = span.map(|span| (span.start, span.start + span.len - 1));
     // Zona sobre la que actuar: la selección o, si no hay, el cursor.
     let target: Option<(usize, usize)> = match sel {
         Some((lo, hi)) => Some((lo, (hi + 1).min(len))),
@@ -144,7 +149,7 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
                 None => (view.caret.unwrap_or(0) + 1).min(len),
             }
         };
-        view.anchor = None;
+        view.clear_selection();
         view.caret = Some(new);
         view.scroll_to = Some(new);
     }

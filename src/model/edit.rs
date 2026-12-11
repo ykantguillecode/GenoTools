@@ -18,7 +18,10 @@ pub fn sanitize(kind: SeqKind, text: &str) -> String {
         SeqKind::Protein => base.is_ascii_uppercase() || base == '*',
     };
 
-    text.chars()
+    // Cabeceras FASTA (`>`) y comentarios (`;`) no son residuos.
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with(['>', ';']))
+        .flat_map(str::chars)
         .map(|base| base.to_ascii_uppercase())
         .filter(|&base| valid(base))
         .collect()
@@ -332,6 +335,11 @@ fn first_feature_range(features: &[Feature]) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_skips_fasta_headers() {
+        assert_eq!(sanitize(SeqKind::Dna, ">sc1 desc\nACGT\n"), "ACGT");
+    }
 
     use crate::model::Strand;
 

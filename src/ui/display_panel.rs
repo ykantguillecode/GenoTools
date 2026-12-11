@@ -58,12 +58,14 @@ pub(crate) fn header(
                 &mut sequence.topology,
                 Topology::Circular,
                 tr!("Circular", "Circular"),
-            );
+            )
+            .on_hover_text(topology_hint());
             ui.selectable_value(
                 &mut sequence.topology,
                 Topology::Linear,
                 tr!("Linear", "Lineal"),
-            );
+            )
+            .on_hover_text(topology_hint());
             ui.add_space(spacing::SP_SM);
         }
 
@@ -489,4 +491,11 @@ fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState, nucleotide: bool) {
                 "Mostrar u ocultar el gráfico de contenido en GC en la parte inferior"
             ));
     }
+}
+
+fn topology_hint() -> &'static str {
+    tr!(
+        "Topology: changes digests, PCR and the map",
+        "Topología: cambia digestiones, PCR y mapa"
+    )
 }

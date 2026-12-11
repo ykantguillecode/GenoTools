@@ -15,6 +15,21 @@ use zip::{CompressionMethod, ZipWriter, read::ZipArchive, write::SimpleFileOptio
 use super::MANIFEST_ENTRY;
 use super::SESSION_EXTENSION;
 
+/// Tamaño máximo de una entrada descomprimida (protege de zip bombs).
+const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+fn read_capped(reader: &mut impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "entry too large",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Contenedor asociado a una ruta de sesión.
 pub struct SessionContainer {
     path: PathBuf,
@@ -73,15 +88,10 @@ impl<R: Read + Seek> SessionReader<R> {
                     source,
                 })?;
 
-        let mut bytes = Vec::new();
-
-        file.read_to_end(&mut bytes)
-            .map_err(|source| SessionReadError::Io {
-                entry: entry.to_owned(),
-                source,
-            })?;
-
-        Ok(bytes)
+        read_capped(&mut file, MAX_ENTRY_BYTES).map_err(|source| SessionReadError::Io {
+            entry: entry.to_owned(),
+            source,
+        })
     }
 
     pub fn read_text(&mut self, entry: &str) -> Result<String, SessionReadError> {
@@ -254,5 +264,11 @@ mod tests {
         assert!(validate_entry_name(TEST_ENTRY).is_ok(),);
 
         assert!(validate_entry_name(MANIFEST_ENTRY).is_ok(),);
+    }
+
+    #[test]
+    fn read_capped_rejects_oversized_entry() {
+        assert!(read_capped(&mut &[0u8; 11][..], 10).is_err());
+        assert_eq!(read_capped(&mut &[0u8; 10][..], 10).unwrap().len(), 10);
     }
 }

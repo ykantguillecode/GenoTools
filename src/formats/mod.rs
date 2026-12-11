@@ -121,7 +121,15 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
         }
         "dna" => {
             let bytes = std::fs::read(path).map_err(ParseError::Io)?;
-            dna::parse(&bytes).map(|imported| vec![imported])
+            dna::parse(&bytes).map(|mut imported| {
+                // SnapGene no guarda nombre: se usa el del archivo.
+                imported.sequence.name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("dna_sequence")
+                    .to_string();
+                vec![imported]
+            })
         }
         "ab1" | "abi" => {
             // For general import, read ABI and extract sequence only (no quality)
@@ -156,4 +164,21 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
         path: path.to_owned(),
         source: Box::new(source),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dna_import_uses_file_stem_as_name() {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/construct 273 HA-NLS-control DARPin-SPOP.dna"
+        ));
+        let imported = read_imported_path(path).unwrap();
+        let seq = &imported[0].sequence;
+        assert_eq!(seq.name, "construct 273 HA-NLS-control DARPin-SPOP");
+        assert!(!seq.warnings.iter().any(|w| w.contains("Untitled")));
+    }
 }

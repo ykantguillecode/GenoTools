@@ -129,12 +129,16 @@ pub fn feature_tip(f: &Feature, sequence: &Sequence) -> String {
             s.push_str(&format!("\n{label}: {v}"));
         }
     }
-    if f.selectable_span().is_some() {
+    if f.selectable_span(sequence.len()).is_some() {
         s.push_str(tr!(
             "\nClick to select the whole feature",
             "\nHaz clic para seleccionar toda la feature"
         ));
     }
+    s.push_str(tr!(
+        "\nRight-click for more options",
+        "\nClic derecho para más opciones"
+    ));
     s
 }
 

@@ -12,6 +12,37 @@ pub(crate) fn single_range(range: Range<usize>) -> Vec<Range<usize>> {
     std::iter::once(range).collect()
 }
 
+/// Intervalo semiabierto circular: `len >= 1` bases desde `start`; da la
+/// vuelta por el origen si `start + len > n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub len: usize,
+}
+
+impl Span {
+    pub fn wraps(self, n: usize) -> bool {
+        self.start + self.len > n
+    }
+
+    pub fn ranges(self, n: usize) -> Vec<Range<usize>> {
+        if n == 0 {
+            return Vec::new();
+        }
+        let start = self.start.min(n);
+        let end = (self.start + self.len).min(n);
+        let mut out = single_range(start..end);
+        if self.wraps(n) {
+            out.push(0..(self.start + self.len - n).min(n));
+        }
+        out
+    }
+
+    pub fn linear(self, n: usize) -> Option<Range<usize>> {
+        (!self.wraps(n)).then(|| self.start..self.start + self.len)
+    }
+}
+
 /// Human-readable 1-based location. An empty range is an insertion site (`5^6`).
 pub(crate) fn format_location(ranges: &[Range<usize>], len: usize, topology: Topology) -> String {
     ranges
@@ -90,13 +121,36 @@ impl Feature {
         self.ranges.iter().map(|range| range.end).max().unwrap_or(0)
     }
 
+    /// True when two consecutive pieces join across the origin of a circular molecule.
+    pub fn crosses_origin(&self, len: usize) -> bool {
+        self.ranges
+            .windows(2)
+            .any(|w| w[0].end == len && w[1].start == 0 && !w[1].is_empty())
+    }
+
     /// Inclusive span of the bases the feature covers. `None` for a pure
-    /// insertion site: selecting "around" it would pick a neighbor base.
-    pub fn selectable_span(&self) -> Option<(usize, usize)> {
+    /// insertion site (selecting "around" it would pick a neighbor base) or a
+    /// feature crossing the origin (a linear selection cannot hold it).
+    pub fn selectable_span(&self, len: usize) -> Option<(usize, usize)> {
+        if self.crosses_origin(len) {
+            return None;
+        }
         let bases = || self.ranges.iter().filter(|range| !range.is_empty());
         let start = bases().map(|range| range.start).min()?;
         let end = bases().map(|range| range.end).max()?;
         Some((start, end - 1))
+    }
+
+    /// Selection span of a feature made of exactly two pieces `[a..len, 0..b]`
+    /// across the origin; `None` for anything else.
+    pub fn wrapping_span(&self, len: usize) -> Option<Span> {
+        match self.ranges.as_slice() {
+            [first, second] if self.crosses_origin(len) && first.start < len => Some(Span {
+                start: first.start,
+                len: (len - first.start) + second.end,
+            }),
+            _ => None,
+        }
     }
 
     pub fn qualifier(&self, key: &str) -> Option<&str> {
@@ -132,6 +186,14 @@ pub struct Sequence {
 }
 
 impl Sequence {
+    pub fn span_residues(&self, s: Span) -> Option<String> {
+        let mut out = String::new();
+        for r in s.ranges(self.len()) {
+            out.push_str(self.residues.get(r)?);
+        }
+        Some(out)
+    }
+
     pub fn new_empty(kind: SeqKind) -> Self {
         Self {
             name: trf!("New {} file", "Nuevo archivo de {}", kind.label()),
@@ -197,6 +259,37 @@ mod tests {
     }
 
     #[test]
+    fn span_ranges_linear() {
+        let s = Span { start: 2, len: 3 };
+        assert!(!s.wraps(10));
+        assert_eq!(s.ranges(10), [2..5]);
+        assert_eq!(s.linear(10), Some(2..5));
+    }
+
+    #[test]
+    fn span_ranges_wrap_origin() {
+        let s = Span { start: 8, len: 4 };
+        assert!(s.wraps(10));
+        assert_eq!(s.ranges(10), [8..10, 0..2]);
+        assert!(Span { start: 0, len: 1 }.ranges(0).is_empty());
+    }
+
+    #[test]
+    fn span_linear_none_when_wrapping() {
+        assert_eq!(Span { start: 8, len: 4 }.linear(10), None);
+    }
+
+    #[test]
+    fn span_residues_copies_across_origin() {
+        let mut seq = sequence();
+        seq.residues = "ACGTACGTAC".to_owned();
+        assert_eq!(
+            seq.span_residues(Span { start: 8, len: 4 }).as_deref(),
+            Some("ACAC")
+        );
+    }
+
+    #[test]
     fn same_content_ignores_runtime_warnings() {
         let first = sequence();
         let mut second = first.clone();
@@ -234,6 +327,19 @@ mod tests {
         });
 
         assert!(!first.same_content(&second));
+    }
+
+    #[test]
+    fn selectable_span_is_none_across_the_origin() {
+        let feature = |ranges| Feature {
+            name: "f".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges,
+            qualifiers: Vec::new(),
+        };
+        assert_eq!(feature(vec![8..10, 0..2]).selectable_span(10), None);
+        assert_eq!(feature(vec![2..5]).selectable_span(10), Some((2, 4)));
     }
 
     #[test]

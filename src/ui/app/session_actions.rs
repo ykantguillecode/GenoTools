@@ -12,6 +12,13 @@ pub(super) fn autosave_interval() -> Duration {
 
 impl GenoTools {
     pub(super) fn open_sequence(&mut self, path: PathBuf) {
+        if let Some(index) = self.tabs.iter().position(
+            |tab| matches!(tab, Tab::Sequence(d) if d.storage.source.as_deref() == Some(&*path)),
+        ) {
+            self.active = index;
+            return;
+        }
+
         match formats::read_imported_path(&path) {
             Ok(imported) => {
                 if imported.is_empty() {
