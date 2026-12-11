@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use crate::model::Sequence;
+use crate::model::{Sequence, Span, Topology};
 use crate::ui::seqview::SeqViewState;
 use crate::ui::shortcuts;
 
@@ -10,6 +10,11 @@ pub enum EditCmd {
     Replace {
         start: usize,
         end: usize,
+        text: String,
+    },
+    /// Sustituye una selección circular que cruza el origen.
+    ReplaceSpan {
+        span: Span,
         text: String,
     },
     Undo,
@@ -70,8 +75,37 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
     }
 
     let span = view.selection(len);
-    // Una selección que cruza el origen no se edita desde el teclado.
-    if span.is_some_and(|span| span.wraps(len)) {
+    if let Some(span) = span.filter(|span| span.wraps(len)) {
+        // Solo los circulares editan una selección que cruza el origen.
+        if seq.topology != Topology::Circular || span.len > len {
+            return None;
+        }
+        let replace = |text: String| Some(EditCmd::ReplaceSpan { span, text });
+        if k.cut {
+            ui.ctx()
+                .copy_text(seq.span_residues(span).unwrap_or_default());
+            return replace(String::new());
+        }
+        if !k.text.is_empty() {
+            return replace(k.text);
+        }
+        if k.back || k.del {
+            return replace(String::new());
+        }
+        if k.left || k.right || k.home || k.end {
+            let new = if k.home {
+                0
+            } else if k.end {
+                len
+            } else if k.left {
+                span.start
+            } else {
+                (span.start + span.len) % len
+            };
+            view.clear_selection();
+            view.caret = Some(new);
+            view.scroll_to = Some(new);
+        }
         return None;
     }
     let sel = span.map(|span| (span.start, span.start + span.len - 1));
@@ -184,5 +218,28 @@ mod tests {
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run();
         assert!(matches!(harness.state(), Some(EditCmd::Undo)));
+    }
+
+    #[test]
+    fn delete_on_wrapping_selection_emits_span_edit() {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "ACGTACGTAC".to_owned();
+        sequence.topology = Topology::Circular;
+        let mut view = SeqViewState::new(&sequence);
+        view.select_span(Span { start: 8, len: 4 }, 10);
+        let mut harness = Harness::new_ui_state(
+            |ui, (view, last): &mut (SeqViewState, Option<EditCmd>)| {
+                if let Some(command) = read(ui, &sequence, view) {
+                    *last = Some(command);
+                }
+            },
+            (view, None),
+        );
+        harness.key_press(egui::Key::Delete);
+        harness.run();
+        assert!(matches!(
+            &harness.state().1,
+            Some(EditCmd::ReplaceSpan { span, text }) if *span == (Span { start: 8, len: 4 }) && text.is_empty()
+        ));
     }
 }

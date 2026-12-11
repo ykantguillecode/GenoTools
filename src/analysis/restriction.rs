@@ -1,4 +1,4 @@
-use crate::model::{SeqKind, Sequence, Topology};
+use crate::model::{SeqKind, Sequence, Span, Topology};
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
@@ -191,9 +191,12 @@ pub struct Site {
 }
 
 impl Site {
-    /// Selección que cubre el sitio en una secuencia de `n` bases.
-    pub fn selection(&self, n: usize) -> (usize, usize) {
-        (self.start, (self.start + self.len - 1).min(n - 1))
+    /// Bases del sitio de reconocimiento; da la vuelta por el origen si hace falta.
+    pub fn span(&self) -> Span {
+        Span {
+            start: self.start,
+            len: self.len,
+        }
     }
 }
 

@@ -234,7 +234,7 @@ pub(crate) fn enzymes_page(
                         if ui.link(enzyme.name).clicked()
                             && let Some(site) = sites.first()
                         {
-                            pick = Some(site.selection(n));
+                            pick = Some(site.span());
                         }
 
                         ui.monospace(&enzyme.site);
@@ -274,8 +274,8 @@ pub(crate) fn enzymes_page(
         }
     }
 
-    if let Some((start, end)) = pick {
-        view.select(start, end);
+    if let Some(span) = pick {
+        view.select_span(span, n);
         view.caret = None;
     }
 }

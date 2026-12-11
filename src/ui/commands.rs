@@ -521,4 +521,29 @@ mod tests {
         st.nucleotide = false;
         assert!(!SetOrigin.enabled(&st) && !ReverseComplementDocument.enabled(&st));
     }
+
+    #[test]
+    fn create_feature_needs_a_selection() {
+        let mut st = MenuState {
+            has_doc: true,
+            can_undo: false,
+            can_redo: false,
+            has_selection: false,
+            tab: None,
+            tabs: &[],
+            active: 0,
+            has_session_path: false,
+            sequence_docs: 1,
+            pcr_panel_open: false,
+            gel_panel_open: false,
+            common_features_open: false,
+            project_panel_open: false,
+            circular: false,
+            nucleotide: true,
+            has_origin_target: false,
+        };
+        assert!(!CreateFeature.enabled(&st));
+        st.has_selection = true;
+        assert!(CreateFeature.enabled(&st));
+    }
 }

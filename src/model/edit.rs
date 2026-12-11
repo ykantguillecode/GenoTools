@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::analysis::iupac;
 
 use super::primer::Primer;
-use super::{DocumentData, Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
+use super::{DocumentData, Feature, SeqKind, Sequence, Span, Strand, Topology, keeps_feature};
 
 const MAX_UNDO: usize = 200;
 
@@ -91,6 +91,19 @@ fn replace_raw(seq: &mut Sequence, start: usize, end: usize, text: &str) -> Stri
     adjust_features(&mut seq.features, start, end, text.len());
 
     removed
+}
+
+/// Residuos y features tras sustituir por `text` una selección circular que cruza el origen.
+///
+/// El texto queda en el índice 0 del resultado.
+// shortcut: whole-document undo entry (~2n), upgrade to grouped edits if genomes make undo memory hurt
+pub fn replaced_across_origin(seq: &Sequence, span: Span, text: &str) -> (String, Vec<Feature>) {
+    let n = seq.len();
+    let end = span.start + span.len - n;
+    let mut copy = seq.clone();
+    replace_raw(&mut copy, span.start, n, "");
+    replace_raw(&mut copy, 0, end, text);
+    (copy.residues, copy.features)
 }
 
 struct Edit {
@@ -582,6 +595,31 @@ mod tests {
             .features
             .first()
             .map(|feature| feature.ranges[0].clone())
+    }
+
+    fn wrap_features(ranges: Vec<Range<usize>>) -> Sequence {
+        let mut sequence = seq();
+        sequence.features[0].ranges = ranges;
+        sequence
+    }
+
+    #[test]
+    fn delete_across_origin_keeps_middle() {
+        let (residues, _) = replaced_across_origin(&seq(), Span { start: 10, len: 4 }, "");
+        assert_eq!(residues, "AACCCCGG");
+    }
+
+    #[test]
+    fn replace_across_origin_inserts_at_origin() {
+        let (residues, _) = replaced_across_origin(&seq(), Span { start: 10, len: 4 }, "tt");
+        assert_eq!(residues, "ttAACCCCGG");
+    }
+
+    #[test]
+    fn feature_containing_wrap_selection_wraps_new_origin() {
+        let sequence = wrap_features(vec![9..12, 0..3]);
+        let (_, features) = replaced_across_origin(&sequence, Span { start: 10, len: 4 }, "");
+        assert_eq!(features[0].ranges, vec![7..8, 0..1]);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::analysis::iupac;
 use crate::analysis::layout::HIDDEN;
 use crate::analysis::restriction::ENZYMES;
 use crate::analysis::search::Marks;
-use crate::model::{SeqKind, Sequence, Strand, Topology};
+use crate::model::{SeqKind, Sequence, Span, Strand, Topology};
 use crate::ui::colors::display_color;
 use crate::ui::common_features;
 use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
@@ -142,10 +142,11 @@ fn map_pointer(
     seq: &Sequence,
     derived: &DocumentDerived,
     n: usize,
+    circular: bool,
     base_at: impl Fn(Pos2) -> usize,
     in_lane: impl Fn(Pos2, usize) -> bool,
     near_insertion: impl Fn(Pos2, usize) -> bool,
-    label_at: impl Fn(Pos2) -> Option<(usize, usize)>,
+    label_at: impl Fn(Pos2) -> Option<Span>,
     sequence_at: impl Fn(Pos2, usize) -> Option<(usize, usize)>,
 ) {
     let hit = |position: Pos2, base: usize| {
@@ -182,7 +183,7 @@ fn map_pointer(
             if view.feature_ui.is_dragging_feature() {
                 view.feature_ui.drag_feature_to(base, n);
             } else {
-                view.head = base;
+                view.drag_head_to(base, n, circular);
             }
         } else if response.drag_stopped_by(egui::PointerButton::Primary) {
             view.feature_ui.drag_feature_to(base, n);
@@ -194,8 +195,8 @@ fn map_pointer(
 
             let from_sequence = sequence_at(position, base);
 
-            if let Some((start, end)) = from_label {
-                view.select(start, end);
+            if let Some(span) = from_label {
+                view.select_span(span, n);
                 view.caret = None;
             } else if let Some((index, feature)) = from_feature {
                 view.select_feature(feature, seq.len());
@@ -361,7 +362,6 @@ fn show_linear(
     let font = FontId::proportional(13.0);
 
     let selection = view.selection(n);
-    let selection_pair = selection.map(|s| (s.start, s.start + s.len - 1));
 
     let hit_bg = Color32::from_rgba_premultiplied(255, 200, 0, 90);
 
@@ -929,7 +929,7 @@ fn show_linear(
 
         let site = &derived.digest.sites[label.site];
 
-        let selected = selection_pair == Some(site.selection(n));
+        let selected = selection == Some(site.span());
 
         let color = if selected {
             painter.rect_filled(
@@ -1012,6 +1012,7 @@ fn show_linear(
         seq,
         derived,
         n,
+        false,
         |position| base_at(position.x).min(n - 1),
         |position, index| {
             let lane = feature_lane(derived, index);
@@ -1026,7 +1027,7 @@ fn show_linear(
             label_rects
                 .iter()
                 .find(|(rect, _)| rect.contains(position))
-                .map(|(_, index)| derived.digest.sites[*index].selection(n))
+                .map(|(_, index)| derived.digest.sites[*index].span())
         },
         |position, base| {
             (show_bases && position.y >= sequence_top && position.y <= sequence_top + 2.0 * SEQ_ROW)
@@ -1194,7 +1195,6 @@ fn show_circular(
         |lane: usize| radius - 12.0 - lane as f32 * (BAND_W + BAND_GAP) - BAND_W / 2.0;
 
     let selection = view.selection(n);
-    let selection_pair = selection.map(|s| (s.start, s.start + s.len - 1));
 
     for range in selection.into_iter().flat_map(|span| span.ranges(n)) {
         painter.add(Shape::line(
@@ -1468,7 +1468,7 @@ fn show_circular(
 
             let site = &derived.digest.sites[label.site];
 
-            let selected = selection_pair == Some(site.selection(n));
+            let selected = selection == Some(site.span());
 
             let size = painter
                 .layout_no_wrap(label.text.clone(), font.clone(), text_color)
@@ -1530,6 +1530,7 @@ fn show_circular(
         seq,
         derived,
         n,
+        true,
         |position| pos_of(center, position, n),
         |position, index| {
             let lane = feature_lane(derived, index);
@@ -1541,7 +1542,7 @@ fn show_circular(
             labels
                 .iter()
                 .find(|label| label.rect.contains(position))
-                .map(|label| derived.digest.sites[label.site].selection(n))
+                .map(|label| derived.digest.sites[label.site].span())
         },
         |_, _| None,
     );
