@@ -55,6 +55,7 @@ pub enum Command {
 
     // Análisis
     OpenAssembly,
+    OpenRestrictionCloning,
     OpenMutagenesis,
     SetOrigin,
     ReverseComplementDocument,
@@ -131,6 +132,7 @@ pub const FEATURES_MENU: &[MenuEntry] = &[
 
 pub const ACTIONS_MENU: &[MenuEntry] = &[
     Cmd(OpenAssembly),
+    Cmd(OpenRestrictionCloning),
     Cmd(OpenMutagenesis),
     Cmd(SetOrigin),
     Cmd(ReverseComplementDocument),
@@ -195,6 +197,7 @@ impl Command {
             ToggleProjectPanel => tr!("Project panel", "Panel de proyecto"),
             ResetZoom => tr!("Reset zoom", "Restablecer zoom"),
             OpenAssembly => tr!("Overlap PCR assembly…", "PCR por solapamiento…"),
+            OpenRestrictionCloning => tr!("Restriction cloning…", "Clonación por restricción…"),
             OpenMutagenesis => tr!("Site-directed mutagenesis…", "Mutagénesis dirigida…"),
             CreateFeature => tr!("Create feature here…", "Crear feature aquí…"),
             SetOrigin => tr!("Set origin here", "Fijar origen aquí"),
@@ -226,6 +229,7 @@ impl Command {
             ShowPrimers => icons::primer(),
             OpenAlignmentDialog => icons::align(),
             OpenAssembly => icons::assembly(),
+            OpenRestrictionCloning => icons::enzymes(),
             OpenSequencingDialog => icons::sequencing(),
             OpenSettings => icons::settings(),
             _ => return None,
@@ -281,7 +285,7 @@ impl Command {
             SaveVersionedCopy => st.has_session_path,
             ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.has_doc,
             ToggleProjectPanel => true,
-            OpenAssembly => st.sequence_docs >= 2,
+            OpenAssembly | OpenRestrictionCloning => st.sequence_docs >= 2,
             OpenAlignmentDialog => st.sequence_docs >= 1,
             OpenSequencingDialog => true,
         }
@@ -337,6 +341,7 @@ impl Command {
             ToggleProjectPanel => HomeAction::ToggleProjectPanel,
             ResetZoom => HomeAction::ResetZoom,
             OpenAssembly => HomeAction::OpenAssembly,
+            OpenRestrictionCloning => HomeAction::OpenRestrictionCloning,
             OpenMutagenesis => HomeAction::OpenMutagenesis,
             CreateFeature => HomeAction::CreateFeature,
             SetOrigin => HomeAction::SetOrigin,

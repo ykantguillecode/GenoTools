@@ -13,6 +13,7 @@ use crate::ui::alignment_dialog::{
 use crate::ui::alignment_results_page;
 use crate::ui::alignment_results_page::AlignmentResultsState;
 use crate::ui::assembly_page::{self, AssemblyAction, AssemblyPrimerAddition, AssemblyState};
+use crate::ui::cloning_page::{self, CloningAction, CloningState};
 use crate::ui::doc_tabs::DocTab;
 use crate::ui::feature_menu::{FeatureAlignments, FeatureRequest};
 use crate::ui::home::{self, HomeAction};
@@ -228,6 +229,9 @@ pub struct GenoTools {
     /// Estado efímero del diálogo de overlap extension PCR.
     assembly: AssemblyState,
 
+    /// Estado efímero del diálogo de clonación por restricción.
+    cloning: CloningState,
+
     /// Estado efímero del diálogo de alineamiento.
     alignment_dialog: AlignmentDialogState,
 
@@ -351,6 +355,8 @@ impl GenoTools {
             settings_window: None,
 
             assembly: AssemblyState::default(),
+
+            cloning: CloningState::default(),
 
             alignment_dialog: AlignmentDialogState::new(),
 

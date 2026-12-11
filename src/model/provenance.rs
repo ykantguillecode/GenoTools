@@ -29,6 +29,8 @@ pub enum Provenance {
 
     Overlap(OverlapProvenance),
 
+    Cloning(CloningProvenance),
+
     #[serde(other)]
     Unknown,
 }
@@ -223,6 +225,67 @@ impl From<&PcrOptions> for PcrParameters {
             circular_products: options.circular_products,
         }
     }
+}
+
+/// Clonación por restricción y ligación que produjo el documento.
+///
+/// No lleva campo `method`: la etiqueta de [`Provenance`] ya se llama así y
+/// chocaría al serializar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloningProvenance {
+    pub created_at: String,
+
+    pub application: String,
+
+    pub vector: CloningPartRef,
+
+    pub inserts: Vec<CloningPartRef>,
+
+    pub junctions: Vec<JunctionRef>,
+
+    pub product_len: usize,
+
+    pub topology: Topology,
+
+    /// Rasgos que no caben en el producto (cortados por un sitio).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped_features: Vec<String>,
+}
+
+/// Parte (vector o inserto) usada en una clonación.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloningPartRef {
+    pub name: String,
+
+    pub topology: Topology,
+
+    pub length: usize,
+
+    #[serde(default)]
+    pub source: Option<PathBuf>,
+
+    pub fingerprint: String,
+
+    /// Nombres de las enzimas usadas para cortar la parte.
+    pub enzymes: Vec<String>,
+
+    pub fragment_start: usize,
+
+    pub fragment_len: usize,
+
+    pub orientation: Orientation,
+}
+
+/// Unión entre dos fragmentos en el producto.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JunctionRef {
+    pub position: usize,
+
+    /// Extremo ligado, p. ej. «5' AATT» o «blunt».
+    pub end: String,
+
+    /// Enzimas de ambos lados, p. ej. «EcoRI/EcoRI».
+    pub enzymes: String,
 }
 
 /// Datos de un ensamblaje por solapamiento que produjo el documento.
@@ -594,6 +657,57 @@ mod tests {
         let json = serde_json::to_string(&Provenance::Unknown).unwrap();
 
         assert_eq!(json, r#"{"method":"unknown"}"#);
+    }
+
+    fn cloning_sample() -> CloningProvenance {
+        let part = |name: &str, enzymes: &[&str]| CloningPartRef {
+            name: name.into(),
+            topology: Topology::Linear,
+            length: 40,
+            source: Some(PathBuf::from("/tmp/p.gb")),
+            fingerprint: fingerprint(name),
+            enzymes: enzymes.iter().map(|e| e.to_string()).collect(),
+            fragment_start: 6,
+            fragment_len: 30,
+            orientation: Orientation::Reverse,
+        };
+
+        CloningProvenance {
+            created_at: "2026-01-01T00:00:00Z".into(),
+            application: "0.1.0".into(),
+            vector: part("vec", &["EcoRI", "BamHI"]),
+            inserts: vec![part("ins", &["EcoRI", "BamHI"])],
+            junctions: vec![JunctionRef {
+                position: 10,
+                end: "5' AATT".into(),
+                enzymes: "EcoRI/EcoRI".into(),
+            }],
+            product_len: 70,
+            topology: Topology::Circular,
+            dropped_features: vec!["across-cut".into()],
+        }
+    }
+
+    #[test]
+    fn cloning_provenance_round_trips_through_json() {
+        let provenance = Provenance::Cloning(cloning_sample());
+
+        let json = serde_json::to_string(&provenance).unwrap();
+
+        assert!(json.contains("\"method\":\"cloning\""));
+
+        let restored: Provenance = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(restored, provenance);
+    }
+
+    #[test]
+    fn unknown_cloning_method_loads_as_unknown() {
+        // No hay campo `method` libre: la etiqueta es el método.
+        let restored: Provenance =
+            serde_json::from_str(r#"{"method":"golden_gate","vector":{}}"#).unwrap();
+
+        assert_eq!(restored, Provenance::Unknown);
     }
 
     #[test]

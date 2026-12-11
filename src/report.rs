@@ -299,6 +299,85 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             output.push('\n');
         }
 
+        Provenance::Cloning(cloning) => {
+            output.push_str(tr!(
+                "- Method: Restriction-ligation cloning\n",
+                "- Método: clonación por restricción y ligación\n"
+            ));
+
+            output.push_str(&trf!(
+                "- Created: {} (GenoTools {})\n",
+                "- Creado: {} (GenoTools {})\n",
+                cloning.created_at,
+                cloning.application,
+            ));
+
+            output.push_str(&trf!(
+                "- Product length: {} bp\n",
+                "- Longitud del producto: {} pb\n",
+                cloning.product_len
+            ));
+
+            output.push_str(&trf!(
+                "- Product topology: {}\n",
+                "- Topología del producto: {}\n",
+                cloning.topology.label()
+            ));
+
+            output.push_str(tr!("- Parts:\n\n", "- Partes:\n\n"));
+            output.push_str(tr!(
+                "| Role | Name | Topology | Length | Enzymes | Fragment | Orientation | Fingerprint |\n",
+                "| Rol | Nombre | Topología | Longitud | Enzimas | Fragmento | Orientación | Huella |\n"
+            ));
+            output.push_str("|---|---|---|---|---|---|---|---|\n");
+
+            let parts = std::iter::once((tr!("Vector", "Vector"), &cloning.vector)).chain(
+                cloning
+                    .inserts
+                    .iter()
+                    .map(|p| (tr!("Insert", "Inserto"), p)),
+            );
+
+            for (role, part) in parts {
+                output.push_str(&format!(
+                    "| {} | {} | {} | {} bp | {} | {}+{} | {} | `{}` |\n",
+                    role,
+                    part.name,
+                    part.topology.label(),
+                    part.length,
+                    part.enzymes.join(", "),
+                    part.fragment_start + 1,
+                    part.fragment_len,
+                    part.orientation.label(),
+                    part.fingerprint,
+                ));
+            }
+
+            output.push('\n');
+
+            output.push_str(tr!("- Junctions:\n", "- Uniones:\n"));
+
+            for junction in &cloning.junctions {
+                output.push_str(&trf!(
+                    "  - position {}: {} ({})\n",
+                    "  - posición {}: {} ({})\n",
+                    junction.position + 1,
+                    junction.end,
+                    junction.enzymes,
+                ));
+            }
+
+            if !cloning.dropped_features.is_empty() {
+                output.push_str(&trf!(
+                    "- Dropped features: {}\n",
+                    "- Rasgos descartados: {}\n",
+                    cloning.dropped_features.join(", ")
+                ));
+            }
+
+            output.push('\n');
+        }
+
         Provenance::Unknown => {
             output.push_str(tr!("- Method: unknown\n\n", "- Método: desconocido\n\n"))
         }
@@ -379,8 +458,9 @@ mod tests {
     use super::*;
     use crate::model::primer::Primer;
     use crate::model::provenance::{
-        OverlapDesignedJunction, OverlapFragmentRef, OverlapParameters, OverlapProvenance,
-        PcrParameters, PcrProvenance, TemplateRef,
+        CloningPartRef, CloningProvenance, JunctionRef, OverlapDesignedJunction,
+        OverlapFragmentRef, OverlapParameters, OverlapProvenance, PcrParameters, PcrProvenance,
+        TemplateRef,
     };
     use crate::model::{Feature, Sequence, Strand, Topology};
     use std::path::PathBuf;
@@ -581,6 +661,54 @@ mod tests {
         assert!(report.contains("- Designed junctions:"));
         assert!(report.contains("**Left → Right**: `GGGG` (4 bp)"));
         assert!(report.contains("added by the right forward primer"));
+    }
+
+    #[test]
+    fn report_lists_the_cloning_junctions() {
+        let part = |name: &str| CloningPartRef {
+            name: name.into(),
+            topology: Topology::Linear,
+            length: 40,
+            source: None,
+            fingerprint: "0123456789abcdef".into(),
+            enzymes: vec!["EcoRI".into(), "BamHI".into()],
+            fragment_start: 6,
+            fragment_len: 30,
+            orientation: crate::analysis::overlap::Orientation::Forward,
+        };
+        let mut data = DocumentData::new(Sequence::new_empty(SeqKind::Dna));
+
+        data.provenance = Some(Provenance::Cloning(CloningProvenance {
+            created_at: "2026-01-01T00:00:00Z".into(),
+            application: "0.1.0".into(),
+            vector: part("pVec"),
+            inserts: vec![part("gene")],
+            junctions: vec![
+                JunctionRef {
+                    position: 9,
+                    end: "5' AATT".into(),
+                    enzymes: "EcoRI/EcoRI".into(),
+                },
+                JunctionRef {
+                    position: 39,
+                    end: "5' GATC".into(),
+                    enzymes: "BamHI/BamHI".into(),
+                },
+            ],
+            product_len: 70,
+            topology: Topology::Circular,
+            dropped_features: vec!["across-cut".into()],
+        }));
+
+        let report = markdown(&data);
+
+        assert!(report.contains("## Provenance"));
+        assert!(report.contains("- Method: Restriction-ligation cloning"));
+        assert!(report.contains("| Vector | pVec |"));
+        assert!(report.contains("| Insert | gene |"));
+        assert!(report.contains("position 10: 5' AATT (EcoRI/EcoRI)"));
+        assert!(report.contains("position 40: 5' GATC (BamHI/BamHI)"));
+        assert!(report.contains("- Dropped features: across-cut"));
     }
 
     #[test]
