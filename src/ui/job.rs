@@ -55,6 +55,7 @@ pub(crate) struct CommonScanJob {
     pub revision: u64,
     pub kind: SeqKind,
     pub sequence: String,
+    pub circular: bool,
     pub start: usize,
     pub end: usize,
 }
@@ -426,10 +427,28 @@ fn run_common_scan(
     }
 
     progress.store(10, Ordering::Relaxed);
-    let target = &job.sequence[job.start..job.end];
+    let len = job.sequence.len();
+    // On a circular molecule scanned whole, append the head so a feature
+    // crossing the origin appears contiguous.
+    let wrap = (job.circular && job.start == 0 && job.end == len)
+        .then(|| {
+            let longest = FeatureLibrary::shared()
+                .entries()
+                .iter()
+                .map(|entry| entry.normalized_sequence().len())
+                .max()
+                .unwrap_or(0);
+            longest.saturating_sub(1).min(len)
+        })
+        .unwrap_or(0);
+    let target = format!(
+        "{}{}",
+        &job.sequence[job.start..job.end],
+        &job.sequence[..wrap]
+    );
     let Some(mut matches) = crate::features::matcher::scan_cancellable(
         FeatureLibrary::shared().entries(),
-        target,
+        &target,
         &MatchOptions::default(),
         cancel,
     ) else {
@@ -437,10 +456,17 @@ fn run_common_scan(
     };
     progress.store(90, Ordering::Relaxed);
 
+    // Hits fully inside the appended head duplicate those at the start.
+    matches.retain(|hit| hit.ranges[0].start < job.end - job.start);
     for hit in &mut matches {
         for range in &mut hit.ranges {
             range.start += job.start;
             range.end += job.start;
+        }
+        if wrap > 0 && hit.ranges[0].end > len {
+            let end = hit.ranges[0].end - len;
+            hit.ranges[0].end = len;
+            hit.ranges.push(0..end);
         }
     }
 
@@ -578,6 +604,7 @@ fn alignment_rank(alignment: &Alignment) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Strand;
 
     fn wait_for_result(job: &BackgroundJob) -> JobResult {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -669,6 +696,7 @@ mod tests {
             revision: 0,
             kind: SeqKind::Dna,
             sequence,
+            circular: false,
             start: 2,
             end,
         }));
@@ -688,5 +716,34 @@ mod tests {
 
         assert_eq!(start_of("Shine-Dalgarno RBS"), 4);
         assert_eq!(start_of("Kozak sequence"), 13);
+    }
+
+    #[test]
+    fn common_scan_finds_a_feature_crossing_the_origin_of_a_circular_sequence() {
+        let t7 = "TAATACGACTCACTATAGGG";
+        let sequence = format!("{}ACACACACACACACAC{}", &t7[10..], &t7[..10]);
+        let scan = |circular| {
+            let job = BackgroundJob::start(JobRequest::CommonScan(CommonScanJob {
+                doc: DocId(1),
+                revision: 0,
+                kind: SeqKind::Dna,
+                end: sequence.len(),
+                sequence: sequence.clone(),
+                circular,
+                start: 0,
+            }));
+            let JobResult::CommonScan { matches, .. } = wait_for_result(&job) else {
+                panic!("expected scan matches");
+            };
+            matches
+                .into_iter()
+                .filter(|hit| hit.entry.name == "T7 promoter" && hit.strand == Strand::Forward)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(scan(false).is_empty());
+        let found = scan(true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].ranges, vec![26..36, 0..10]);
     }
 }

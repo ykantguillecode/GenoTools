@@ -13,7 +13,9 @@ use crate::analysis::orf_score::{self, Organism};
 use crate::analysis::restriction::{Digest, ENZYMES};
 use crate::analysis::search::{Marks, SearchState};
 use crate::model::edit::{self, History};
-use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, Topology, keeps_feature};
+use crate::model::{
+    DocumentData, Feature, SeqKind, Sequence, Span, Strand, Topology, keeps_feature,
+};
 use crate::session::grsx::StoredStorage;
 use crate::session::{StoredDocument, WorkspaceState};
 use crate::ui::common_features;
@@ -352,9 +354,10 @@ impl Document {
     }
 
     pub fn selection_copy(&self, name: String) -> Option<Self> {
-        let (lo, hi) = self.view.selection()?;
-        let end = hi.checked_add(1)?;
-        let residues = self.data.sequence.residues.get(lo..end)?.to_owned();
+        let n = self.data.sequence.len();
+        let span = self.view.selection(n)?;
+        let residues = self.data.sequence.span_residues(span)?;
+        let pieces = span.ranges(n);
 
         let features = self
             .data
@@ -362,16 +365,31 @@ impl Document {
             .features
             .iter()
             .filter_map(|feature| {
-                let ranges = feature
-                    .ranges
-                    .iter()
-                    .filter_map(|range| {
+                let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+                let mut join = None;
+                let mut offset = 0;
+                for piece in &pieces {
+                    let (lo, end) = (piece.start, piece.end);
+                    if offset > 0 {
+                        join = Some(ranges.len());
+                    }
+                    ranges.extend(feature.ranges.iter().filter_map(|range| {
                         let start = range.start.max(lo);
                         let end = range.end.min(end);
                         (start < end || (range.is_empty() && start == end))
-                            .then(|| (start - lo)..(end - lo))
-                    })
-                    .collect::<Vec<_>>();
+                            .then(|| (start - lo + offset)..(end - lo + offset))
+                    }));
+                    offset += piece.len();
+                }
+                // Pieces of one feature that touch at the join become one range.
+                if let Some(j) = join.filter(|j| *j > 0 && *j < ranges.len())
+                    && ranges[j - 1].end == ranges[j].start
+                    && !ranges[j - 1].is_empty()
+                    && !ranges[j].is_empty()
+                {
+                    ranges[j - 1].end = ranges[j].end;
+                    ranges.remove(j);
+                }
 
                 keeps_feature(&feature.ranges, &ranges).then(|| Feature {
                     ranges,
@@ -426,6 +444,30 @@ impl Document {
             self.view
                 .feature_ui
                 .set_properties(Some(edit.index), feature);
+        }
+    }
+
+    fn apply_feature_delete(&mut self, feature: &Feature) {
+        let Some(index) = self
+            .data
+            .sequence
+            .features
+            .iter()
+            .position(|candidate| candidate == feature)
+        else {
+            return;
+        };
+
+        let before = self.data.sequence.features.clone();
+        self.data.sequence.features.remove(index);
+        let after = self.data.sequence.features.clone();
+        self.history.record_feature_change(before, after);
+
+        self.derived.rebuild_display(&self.data.sequence);
+        relayout(&self.view, &mut self.derived);
+        self.search.dirty = true;
+        if self.view.feature_ui.properties_index() == Some(index) {
+            self.view.feature_ui.close_properties();
         }
     }
 
@@ -606,7 +648,7 @@ impl Document {
             .history
             .apply(&mut self.data.sequence, start, end, &clean)
         {
-            self.view.anchor = None;
+            self.view.clear_selection();
 
             self.view.caret = Some(lo + clean.len());
 
@@ -708,12 +750,10 @@ impl Document {
         self.view.scroll_to = Some(range.start);
 
         if range.is_empty() {
-            self.view.anchor = None;
+            self.view.clear_selection();
             self.view.caret = Some(range.start);
         } else {
-            self.view.anchor = Some(range.start);
-
-            self.view.head = range.end - 1;
+            self.view.select(range.start, range.end - 1);
 
             self.view.caret = None;
         }
@@ -734,22 +774,20 @@ impl Document {
     }
 
     pub fn copy_selection(&self, ctx: &egui::Context) {
-        let Some((lo, hi)) = self.view.selection() else {
+        let Some(span) = self.view.selection(self.data.sequence.len()) else {
             return;
         };
 
-        let Some(selected) = self.data.sequence.residues.get(lo..=hi) else {
+        let Some(selected) = self.data.sequence.span_residues(span) else {
             return;
         };
 
-        ctx.copy_text(selected.to_owned());
+        ctx.copy_text(selected);
     }
 
     pub fn select_all(&mut self) {
         if !self.data.sequence.is_empty() {
-            self.view.anchor = Some(0);
-
-            self.view.head = self.data.sequence.len() - 1;
+            self.view.select(0, self.data.sequence.len() - 1);
 
             self.view.caret = None;
         }
@@ -777,9 +815,7 @@ impl Document {
 
         let end = start.saturating_add(len).min(n);
 
-        self.view.anchor = Some(start);
-
-        self.view.head = end.saturating_sub(1).max(start);
+        self.view.select(start, end.saturating_sub(1).max(start));
 
         self.view.caret = None;
 
@@ -806,6 +842,8 @@ pub struct SeqViewState {
 
     pub(crate) anchor: Option<usize>,
     pub(crate) head: usize,
+    /// La selección cruza el origen (solo circular): va de `head` a `anchor` por el origen.
+    pub(crate) wraps: bool,
 
     pub(crate) filter: EnzymeFilter,
 
@@ -881,6 +919,7 @@ impl SeqViewState {
 
             anchor: None,
             head: 0,
+            wraps: false,
 
             filter: settings.enzyme_filter,
 
@@ -934,11 +973,11 @@ impl SeqViewState {
 
     /// Selects the bases a feature covers. An insertion site leaves neither a
     /// selection nor a caret, so Delete cannot touch the bases around it.
-    pub fn select_feature(&mut self, feature: &Feature) {
-        let span = feature.selectable_span();
-        self.anchor = span.map(|(start, _)| start);
-        if let Some((_, end)) = span {
-            self.head = end;
+    pub fn select_feature(&mut self, feature: &Feature, len: usize) {
+        match (feature.selectable_span(len), feature.wrapping_span(len)) {
+            (Some((start, end)), _) => self.select(start, end),
+            (None, Some(span)) => self.select_span(span, len),
+            _ => self.clear_selection(),
         }
         self.caret = None;
     }
@@ -950,9 +989,39 @@ impl SeqViewState {
         self.view_start = (centre - len as f32 / self.zoom / 2.0).max(0.0);
     }
 
-    pub(crate) fn selection(&self) -> Option<(usize, usize)> {
-        self.anchor
-            .map(|anchor| (anchor.min(self.head), anchor.max(self.head)))
+    pub(crate) fn select(&mut self, anchor: usize, head: usize) {
+        self.anchor = Some(anchor);
+        self.head = head;
+        self.wraps = false;
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.anchor = None;
+        self.wraps = false;
+    }
+
+    /// Selects a span of a sequence of `n` bases, possibly across the origin.
+    pub(crate) fn select_span(&mut self, span: Span, n: usize) {
+        self.anchor = Some(span.start);
+        self.head = (span.start + span.len.saturating_sub(1)) % n.max(1);
+        self.wraps = span.wraps(n);
+    }
+
+    /// Selected bases of a sequence of `n` bases (inclusive interval of the drag).
+    pub(crate) fn selection(&self, n: usize) -> Option<Span> {
+        let anchor = self.anchor?;
+        let (lo, hi) = (anchor.min(self.head), anchor.max(self.head));
+        Some(if self.wraps {
+            Span {
+                start: hi,
+                len: (n + lo + 1).saturating_sub(hi),
+            }
+        } else {
+            Span {
+                start: lo,
+                len: hi - lo + 1,
+            }
+        })
     }
 
     pub(crate) fn site_visible(
@@ -1337,6 +1406,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         ui.ctx().request_repaint();
     }
 
+    if let Some(feature) = document.view.feature_ui.take_feature_delete() {
+        document.apply_feature_delete(&feature);
+        ui.ctx().request_repaint();
+    }
+
     common_features::browser(ui.ctx(), &document.data.sequence, &mut document.view);
 
     if let Some(add) = document.view.feature_ui.common.take_add() {
@@ -1562,6 +1636,75 @@ mod tests {
     }
 
     #[test]
+    fn feature_delete_is_undoable() {
+        let mut sequence = sequence();
+        let feature = Feature {
+            name: "gene".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..3),
+            qualifiers: Vec::new(),
+        };
+        sequence.features.push(feature.clone());
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+
+        document.apply_feature_delete(&feature);
+        assert!(document.data.sequence.features.is_empty());
+        assert!(document.is_dirty());
+
+        document.undo();
+        assert_eq!(document.data.sequence.features, vec![feature]);
+    }
+
+    #[test]
+    fn delete_menu_item_removes_the_feature_and_undo_restores_it() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut sequence = sequence();
+        let feature = Feature {
+            name: "gene".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..3),
+            qualifiers: Vec::new(),
+        };
+        sequence.features.push(feature.clone());
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+        document
+            .view
+            .feature_ui
+            .open_menu(&feature, egui::pos2(20.0, 20.0));
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, document: &mut Document| {
+                    crate::ui::feature_menu::show(
+                        ui.ctx(),
+                        &document.data,
+                        &document.data.sequence,
+                        &mut document.view,
+                    );
+                },
+                document,
+            );
+        harness.run();
+        harness.get_by_label("Delete feature").click();
+        harness.run();
+
+        let document = harness.state_mut();
+        let requested = document.view.feature_ui.take_feature_delete().unwrap();
+        document.apply_feature_delete(&requested);
+        assert!(document.data.sequence.features.is_empty());
+        assert!(document.is_dirty());
+
+        document.undo();
+        assert_eq!(document.data.sequence.features, vec![feature]);
+    }
+
+    #[test]
     fn feature_edit_updates_annotation_and_is_undoable() {
         let mut sequence = sequence();
         let original = Feature {
@@ -1746,6 +1889,75 @@ mod tests {
 
         selected.data.sequence.residues.replace_range(0..1, "C");
         assert_eq!(source.data.sequence.residues, "ATGAAACCCTAA");
+    }
+
+    fn circular_ten() -> Sequence {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "ACGTACGTAC".to_owned();
+        sequence.topology = Topology::Circular;
+        sequence
+    }
+
+    #[test]
+    fn copy_selection_across_origin_yields_four_bases() {
+        let sequence = circular_ten();
+        let mut view = SeqViewState::new(&sequence);
+        view.select_span(Span { start: 8, len: 4 }, 10);
+        let span = view.selection(10).unwrap();
+        assert_eq!(sequence.span_residues(span).as_deref(), Some("ACAC"));
+    }
+
+    #[test]
+    fn selection_copy_across_origin_is_four_bp_linear() {
+        let mut sequence = circular_ten();
+        sequence.features = vec![Feature {
+            name: "wrap".to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![9..10, 0..1],
+            qualifiers: Vec::new(),
+        }];
+        let mut document = Document::new(sequence);
+        document.view.select_span(Span { start: 8, len: 4 }, 10);
+        let copy = document.selection_copy("copy".to_owned()).unwrap();
+        assert_eq!(copy.data.sequence.residues, "ACAC");
+        assert_eq!(copy.data.sequence.topology, Topology::Linear);
+        assert_eq!(copy.data.sequence.features[0].ranges, vec![1..3]);
+    }
+
+    #[test]
+    fn select_feature_crossing_origin_selects_wrapping_span() {
+        let sequence = circular_ten();
+        let mut view = SeqViewState::new(&sequence);
+        let feature = Feature {
+            name: "wrap".to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![8..10, 0..2],
+            qualifiers: Vec::new(),
+        };
+        view.select_feature(&feature, 10);
+        assert_eq!(view.selection(10), Some(Span { start: 8, len: 4 }));
+    }
+
+    #[test]
+    fn select_resets_wrap() {
+        let mut view = SeqViewState::new(&Sequence::new_empty(SeqKind::Dna));
+        view.select_span(Span { start: 8, len: 4 }, 10);
+        assert!(view.wraps);
+        assert_eq!(view.selection(10), Some(Span { start: 8, len: 4 }));
+        view.select(1, 3);
+        assert!(!view.wraps);
+        view.select_span(Span { start: 8, len: 4 }, 10);
+        view.clear_selection();
+        assert!(!view.wraps && view.selection(10).is_none());
+    }
+
+    #[test]
+    fn selection_reversed_drag_is_same_span() {
+        let mut view = SeqViewState::new(&Sequence::new_empty(SeqKind::Dna));
+        view.select(5, 2);
+        assert_eq!(view.selection(10), Some(Span { start: 2, len: 4 }));
     }
 
     #[test]

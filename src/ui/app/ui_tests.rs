@@ -10,6 +10,7 @@ use crate::analysis::msa::{MsaInput, progressive};
 use crate::analysis::sequencing::{
     CycleMetrics, FileSummary, Histogram, SequencingReport, SequencingTotals,
 };
+use crate::model::Span;
 use crate::model::primer::Primer;
 use crate::model::{DocumentData, SeqKind, Strand, Topology, single_range};
 use crate::ui::commands;
@@ -791,8 +792,11 @@ fn keyboard_selects_all_and_opens_then_closes_search() {
             panic!("la pestaña de secuencia debe seguir abierta");
         };
         assert_eq!(
-            document.view.selection(),
-            Some((0, document.data.sequence.len() - 1))
+            document.view.selection(document.data.sequence.len()),
+            Some(Span {
+                start: 0,
+                len: document.data.sequence.len()
+            })
         );
     }
 
@@ -2281,9 +2285,15 @@ fn features_table_lists_features_and_row_click_selects_range() {
     harness.get_by_label("41..140").click();
     harness.run();
 
-    let view = &active_document(harness.state()).view;
-    assert_eq!(view.selection(), Some((40, 139)));
-    assert_eq!(view.scroll_to, Some(40));
+    let document = active_document(harness.state());
+    assert_eq!(
+        document.view.selection(document.data.sequence.len()),
+        Some(Span {
+            start: 40,
+            len: 100
+        })
+    );
+    assert_eq!(document.view.scroll_to, Some(40));
 }
 
 #[test]
@@ -2327,8 +2337,9 @@ fn dragging_the_empty_linear_map_selects_a_range() {
     harness.drop_at(from + egui::vec2(200.0, 0.0));
     harness.run();
 
-    let selection = active_document(harness.state()).view.selection();
-    assert!(selection.is_some_and(|(lo, hi)| lo < hi), "{selection:?}");
+    let document = active_document(harness.state());
+    let selection = document.view.selection(document.data.sequence.len());
+    assert!(selection.is_some_and(|span| span.len > 1), "{selection:?}");
 }
 
 #[test]
@@ -2488,8 +2499,8 @@ fn enter_opens_the_pcr_product_and_escape_closes_the_window() {
     harness.run();
     assert!(!is_open(harness.state()));
     assert_eq!(
-        active_document(harness.state()).view.selection(),
-        Some((2, 8))
+        active_document(harness.state()).view.selection(1000),
+        Some(Span { start: 2, len: 7 })
     );
 
     // After a click on the view behind, its keys do not reach the window.
@@ -2799,7 +2810,10 @@ fn read_comparison_select_in_reference_activates_the_reference_base() {
     let Some(Tab::Sequence(document)) = app.tabs.first() else {
         panic!("falta la referencia");
     };
-    assert_eq!(document.view.selection(), Some((18, 18)));
+    assert_eq!(
+        document.view.selection(document.data.sequence.len()),
+        Some(Span { start: 18, len: 1 })
+    );
 }
 
 #[test]

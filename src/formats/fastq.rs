@@ -3,7 +3,7 @@
 //! The parser reads records one at a time, reuses buffers, and supports both
 //! Phred+33 and Phred+64 quality encodings.
 
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
@@ -172,6 +172,21 @@ pub struct FastqReader<R: BufRead> {
     quality_buf: String,
 }
 
+/// Longest line accepted, so a newline-free file cannot exhaust memory.
+const MAX_LINE: u64 = 256 << 20;
+
+fn read_line_capped<R: BufRead + ?Sized>(
+    reader: &mut R,
+    buf: &mut String,
+    limit: u64,
+) -> io::Result<usize> {
+    let n = reader.take(limit).read_line(buf)?;
+    if n as u64 >= limit && !buf.ends_with('\n') {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
+    }
+    Ok(n)
+}
+
 impl<R: BufRead> FastqReader<R> {
     /// Create a new FASTQ reader.
     pub fn new(reader: R, encoding: QualityEncoding) -> Self {
@@ -202,7 +217,7 @@ impl<R: BufRead> FastqReader<R> {
         self.header_buf.clear();
         let first_record = self.record_count == 0;
         loop {
-            let bytes_read = self.reader.read_line(&mut self.header_buf)?;
+            let bytes_read = read_line_capped(&mut self.reader, &mut self.header_buf, MAX_LINE)?;
             self.line_number += 1;
             if bytes_read == 0 {
                 // EOF
@@ -250,7 +265,7 @@ impl<R: BufRead> FastqReader<R> {
         self.sequence_buf.clear();
         loop {
             self.quality_buf.clear();
-            let bytes_read = self.reader.read_line(&mut self.quality_buf)?;
+            let bytes_read = read_line_capped(&mut self.reader, &mut self.quality_buf, MAX_LINE)?;
             self.line_number += 1;
             if bytes_read == 0 {
                 return Err(FastqError::MissingPlus {
@@ -295,7 +310,7 @@ impl<R: BufRead> FastqReader<R> {
         self.quality_buf.clear();
         let mut quality_len = 0;
         while quality_len < sequence_len {
-            let bytes_read = self.reader.read_line(&mut self.quality_buf)?;
+            let bytes_read = read_line_capped(&mut self.reader, &mut self.quality_buf, MAX_LINE)?;
             self.line_number += 1;
             if bytes_read == 0 {
                 break;
@@ -378,6 +393,18 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "archivo a.fq: registro 2: secuencia vacía"
+        );
+    }
+
+    #[test]
+    fn overlong_line_is_rejected() {
+        let mut buf = String::new();
+        let err = read_line_capped(&mut Cursor::new("A".repeat(1024)), &mut buf, 100).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        buf.clear();
+        assert_eq!(
+            read_line_capped(&mut Cursor::new("ACGT\n"), &mut buf, 100).unwrap(),
+            5
         );
     }
 

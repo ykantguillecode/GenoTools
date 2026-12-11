@@ -228,10 +228,22 @@ pub fn find_features(seq: &Sequence, query: &str) -> Vec<Hit> {
                     .iter()
                     .any(|(k, v)| KEYS.contains(&k.as_str()) && v.to_lowercase().contains(&q))
         })
-        .map(|f| Hit {
-            start: f.start(),
-            len: (f.end() - f.start()).max(1),
-            forward: f.strand == Strand::Forward,
+        .map(|f| {
+            // A feature crossing the origin is a wrapped hit, not the whole molecule.
+            let (start, len) = if f.crosses_origin(seq.len()) {
+                let start = f.ranges[0].start;
+                (
+                    start,
+                    seq.len() - start + f.ranges.last().map_or(0, |r| r.end),
+                )
+            } else {
+                (f.start(), (f.end() - f.start()).max(1))
+            };
+            Hit {
+                start,
+                len,
+                forward: f.strand == Strand::Forward,
+            }
         })
         .collect();
     hits.sort_by_key(|h| h.start);
@@ -274,6 +286,20 @@ mod tests {
     fn degenerate_query() {
         let h = find_sequence(&dna("AAGTTAACAA", false), "GTYRAC");
         assert_eq!(pos(&h), vec![(2, true)]);
+    }
+
+    #[test]
+    fn feature_hit_crossing_the_origin_wraps() {
+        let mut s = dna("AACCGGTTAC", true);
+        s.features.push(crate::model::Feature {
+            name: "wrap".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![8..10, 0..2],
+            qualifiers: Vec::new(),
+        });
+        let h = find_features(&s, "wrap");
+        assert_eq!((h[0].start, h[0].len), (8, 4));
     }
 
     #[test]

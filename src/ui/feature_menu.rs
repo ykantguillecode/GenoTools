@@ -42,6 +42,7 @@ pub struct FeatureUi {
     props_index: Option<usize>,
     editor: Option<FeatureEditor>,
     pending_edit: Option<FeatureEdit>,
+    pending_delete: Option<Feature>,
     pub(crate) common: CommonFeaturesUi,
 }
 
@@ -149,6 +150,15 @@ impl FeatureUi {
 
     pub(crate) fn take_feature_edit(&mut self) -> Option<FeatureEdit> {
         self.pending_edit.take()
+    }
+
+    pub(crate) fn take_feature_delete(&mut self) -> Option<Feature> {
+        self.pending_delete.take()
+    }
+
+    pub(crate) fn close_properties(&mut self) {
+        self.props = None;
+        self.props_index = None;
     }
 
     pub(crate) fn properties_index(&self) -> Option<usize> {
@@ -315,6 +325,7 @@ enum Action {
 
     Select,
     Properties,
+    Delete,
 
     AlignFeature,
     FindSimilar,
@@ -380,6 +391,7 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
     let can_use_feature = feature_sequence(sequence, &feature).is_some();
 
     let mut chosen = None;
+    let mut delete_clicked = false; // `item` borrows `chosen` for the whole menu
     let mut open = true;
     let width = overlay::constrained_width(ctx, 380.0);
     let body_height = overlay::popup_body_height(ctx, pos);
@@ -467,13 +479,13 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     // Navigation - always available
                     item(
                         ui,
-                        feature.selectable_span().is_some(),
+                        feature.selectable_span(sequence.len()).is_some(),
                         tr!("Select region", "Seleccionar región"),
                         Action::Select,
                     )
                     .on_disabled_hover_text(tr!(
-                        "An insertion site has no bases to select.",
-                        "Un sitio de inserción no tiene bases que seleccionar."
+                        "An insertion site or a feature crossing the origin cannot be selected.",
+                        "Un sitio de inserción o una feature que cruza el origen no se puede seleccionar."
                     ));
                     item(
                         ui,
@@ -481,6 +493,19 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                         tr!("Properties…", "Propiedades…"),
                         Action::Properties,
                     );
+                    let palette = crate::ui::theme::palette(ui);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(tr!("Delete feature", "Eliminar feature"))
+                                    .color(palette.danger),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        delete_clicked = true;
+                    }
 
                     ui.separator();
 
@@ -580,6 +605,9 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                 });
         });
 
+    if delete_clicked {
+        chosen = Some(Action::Delete);
+    }
     if let Some(action) = chosen {
         view.feature_ui.menu = None;
 
@@ -638,9 +666,9 @@ fn perform(
         }
 
         Action::Select => {
-            view.select_feature(feature);
+            view.select_feature(feature, sequence.len());
 
-            if let Some((start, _)) = feature.selectable_span() {
+            if let Some((start, _)) = feature.selectable_span(sequence.len()) {
                 view.scroll_to = Some(start);
             }
         }
@@ -652,6 +680,8 @@ fn perform(
                 .position(|candidate| candidate == feature);
             view.feature_ui.open_properties_at(index, feature);
         }
+
+        Action::Delete => view.feature_ui.pending_delete = Some(feature.clone()),
 
         Action::AlignFeature | Action::FindSimilar | Action::ExtractFeature => {
             let Some(feature_seq) = feature_sequence(sequence, feature) else {
@@ -686,9 +716,12 @@ fn perform(
         }
 
         Action::ScanCommonFeature => {
-            view.feature_ui
-                .common
-                .request_scan(ScanScope::Range(feature.start()..feature.end()));
+            let scope = if feature.crosses_origin(sequence.len()) {
+                ScanScope::Document
+            } else {
+                ScanScope::Range(feature.start()..feature.end())
+            };
+            view.feature_ui.common.request_scan(scope);
             view.tab = DocTab::Map;
         }
 
@@ -1767,7 +1800,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         perform(Action::Select, &feature, &data, &sequence, &mut view, &ctx);
-        assert_eq!(view.selection(), None);
+        assert_eq!(view.selection(sequence.len()), None);
 
         let mut harness = egui_kittest::Harness::new_ui_state(
             |ui, (view, edited): &mut (SeqViewState, bool)| {

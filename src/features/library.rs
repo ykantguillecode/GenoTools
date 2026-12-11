@@ -346,4 +346,38 @@ mod tests {
         assert_eq!(feature.qualifier("label"), Some("T7 promoter"));
         assert_eq!(entry.normalized_sequence(), "TAATACGACTCACTATAGGG");
     }
+
+    #[test]
+    fn bundled_entries_are_sane() {
+        let library = FeatureLibrary::load();
+        let entries = library.entries();
+        let mut seen = HashSet::new();
+        for e in entries {
+            let seq = e.normalized_sequence();
+            assert!(seen.insert(seq.clone()), "{}: duplicate sequence", e.name);
+            match e.feature_type {
+                FeatureType::Promoter
+                | FeatureType::Terminator
+                | FeatureType::OriginOfReplication => {
+                    assert!(seq.len() <= 700, "{}: too long", e.name)
+                }
+                _ => {}
+            }
+            let orf = matches!(
+                e.feature_type,
+                FeatureType::AntibioticResistance | FeatureType::SelectableMarker
+            ) || e.name == "lacI";
+            if orf {
+                assert!(seq.starts_with("ATG"), "{}: no ATG", e.name);
+                assert_eq!(seq.len() % 3, 0, "{}: not multiple of 3", e.name);
+                let stop = |c: &[u8]| matches!(c, b"TAA" | b"TAG" | b"TGA");
+                let codons: Vec<&[u8]> = seq.as_bytes().chunks(3).collect();
+                assert!(
+                    !codons[..codons.len() - 1].iter().any(|c| stop(c)),
+                    "{}: in-frame stop",
+                    e.name
+                );
+            }
+        }
+    }
 }

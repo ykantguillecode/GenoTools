@@ -1472,4 +1472,23 @@ mod tests {
         assert!(!local_search_fits(7000, 50_000));
         assert!(local_search_fits(7000, 500));
     }
+
+    #[test]
+    fn diverged_query_returns_and_identical_is_found() {
+        let query = "ACGTTGCAAGCTTCGGATCCATGCAGTCAGGTACCTGAAGCTTGCATGCCTGCAGGTCGACTCTAGAGGATCCCCGGGTACCGAGCTCGAATTC";
+        let mut diverged: Vec<u8> = query.bytes().collect();
+        for i in (5..diverged.len()).step_by(10) {
+            diverged[i] = if diverged[i] == b'A' { b'C' } else { b'A' };
+        }
+        let diverged = String::from_utf8(diverged).unwrap();
+        let config = AlignmentConfig {
+            matrix: SubstitutionMatrix::DNA_SIMPLE,
+            gap_open: 5,
+            gap_extend: 1,
+            mode: AlignmentMode::Local,
+        };
+        let _ = find_local_matches(&diverged, query, &config);
+        let hits = find_local_matches(query, &format!("TTTT{query}TTTT"), &config);
+        assert!(hits.iter().any(|h| h.identity == 100.0));
+    }
 }

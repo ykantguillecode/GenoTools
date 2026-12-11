@@ -4,7 +4,7 @@ use eframe::egui::{self, Align, FontId, Layout};
 
 use crate::analysis::tm::{self, TmParams};
 use crate::model::format_location;
-use crate::model::{SeqKind, Sequence};
+use crate::model::{SeqKind, Sequence, Span};
 use crate::ui::layout::INFO_BAR_H;
 use crate::ui::seqview::{SeqViewState, TM_MAX_LEN, TM_MIN_LEN};
 use crate::ui::shortcuts;
@@ -22,22 +22,24 @@ pub fn show_contents(
         total = format!("{total} · {}", sequence.topology.label());
     }
 
-    let selection = view.selection().and_then(|(lo, hi)| {
+    let selection = view.selection(sequence.len()).and_then(|span| {
         sequence
-            .residues
-            .get(lo..=hi)
-            .map(|selected| (lo, hi, selected))
+            .span_residues(span)
+            .map(|selected| (span, selected))
     });
-    let text = match (selection, view.caret) {
-        (Some((lo, hi, selected)), _) => Some(selection_text(sequence, lo, hi, selected, reaction)),
+    let text = match (&selection, view.caret) {
+        (Some((span, selected)), _) => Some(selection_text(sequence, *span, selected, reaction)),
         (None, Some(caret)) => Some(trf!("Position {}", "Posición {}", caret + 1)),
         (None, None) => None,
     };
-    let feature = selection.and_then(|(lo, hi, _)| {
+    let feature = selection.as_ref().and_then(|(span, _)| {
+        let n = sequence.len();
+        let range = span.linear(n)?;
+        let (lo, hi) = (range.start, range.end - 1);
         sequence
             .features
             .iter()
-            .find(|f| f.kind != "source" && f.selectable_span() == Some((lo, hi)))
+            .find(|f| f.kind != "source" && f.selectable_span(sequence.len()) == Some((lo, hi)))
     });
 
     ui.style_mut().override_font_id = Some(FontId::proportional(12.0));
@@ -68,21 +70,15 @@ pub fn show_contents(
     });
 }
 
-fn selection_text(
-    sequence: &Sequence,
-    lo: usize,
-    hi: usize,
-    selected: &str,
-    reaction: &TmParams,
-) -> String {
-    let length = hi - lo + 1;
-    let mut text = format!(
-        "{}..{} ({} {})",
-        lo + 1,
-        hi + 1,
-        length,
-        sequence.kind.unit()
-    );
+fn selection_text(sequence: &Sequence, span: Span, selected: &str, reaction: &TmParams) -> String {
+    let length = span.len;
+    let n = sequence.len();
+    let location = if span.wraps(n) {
+        format!("{}..{n} + 1..{}", span.start + 1, span.start + length - n)
+    } else {
+        format!("{}..{}", span.start + 1, span.start + length)
+    };
+    let mut text = format!("{location} ({} {})", length, sequence.kind.unit());
 
     if sequence.kind == SeqKind::Protein {
         text.push_str(&format!(

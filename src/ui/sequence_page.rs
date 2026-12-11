@@ -214,21 +214,20 @@ pub(crate) fn show(
     let escape = escape && !window_frame::window_takes_keys(ui.ctx());
 
     if select_all {
-        view.anchor = Some(0);
-        view.head = seq.len() - 1;
+        view.select(0, seq.len() - 1);
         view.caret = None;
     }
 
     if escape {
-        view.anchor = None;
+        view.clear_selection();
         view.caret = None;
     }
 
     if copy
-        && let Some((lo, hi)) = view.selection()
-        && let Some(selected) = data.sequence.residues.get(lo..=hi)
+        && let Some(span) = view.selection(seq.len())
+        && let Some(selected) = data.sequence.span_residues(span)
     {
-        ui.ctx().copy_text(selected.to_owned());
+        ui.ctx().copy_text(selected);
     }
 
     let font = FontId::monospace(14.0);
@@ -414,18 +413,16 @@ pub(crate) fn show(
                 let (base, _) = metrics.hit(rect.min, position);
 
                 if response.drag_started() {
-                    view.anchor = Some(base);
-
-                    view.head = base;
+                    view.select(base, base);
                     view.caret = None;
                 } else if response.dragged() {
                     view.head = base;
                 } else if response.clicked() {
                     match under(position) {
-                        Some(feature) => view.select_feature(feature),
+                        Some(feature) => view.select_feature(feature, sequence.len()),
 
                         None => {
-                            view.anchor = None;
+                            view.clear_selection();
 
                             view.caret = Some(metrics.boundary(rect.min, position));
                         }
@@ -490,15 +487,22 @@ pub(crate) fn show(
 
                 if let Some(feature) = under(position) {
                     view.feature_ui.open_menu(feature, position);
-                } else if let Some((lo, hi)) = view.selection()
-                    && (lo..=hi).contains(&base)
+                } else if let Some(range) = view
+                    .selection(seq.len())
+                    .and_then(|span| span.linear(seq.len()))
+                    && range.contains(&base)
                 {
-                    view.feature_ui
-                        .open_menu(&feature_menu::selection_feature(lo, hi), position);
+                    view.feature_ui.open_menu(
+                        &feature_menu::selection_feature(range.start, range.end - 1),
+                        position,
+                    );
                 }
             }
 
-            let selection = view.selection();
+            let selection = view
+                .selection(seq.len())
+                .map(|span| span.ranges(seq.len()))
+                .unwrap_or_default();
 
             let weak = ui.visuals().weak_text_color();
 
@@ -579,10 +583,10 @@ pub(crate) fn show(
                     );
                 }
 
-                if let Some((lo, hi)) = selection {
-                    let start = lo.max(block_start);
+                for range in &selection {
+                    let start = range.start.max(block_start);
 
-                    let end = hi.saturating_add(1).min(block_end);
+                    let end = range.end.min(block_end);
 
                     if start < end {
                         painter.rect_filled(
@@ -757,13 +761,15 @@ pub(crate) fn show(
                         view.caret = None;
 
                         if wraps {
-                            view.anchor = None;
+                            let site = &mark.site;
+                            view.select_span(
+                                crate::model::Span { start: site.start, len: site.len },
+                                metrics.len,
+                            );
 
                             view.scroll_to = Some(mark.site.start);
                         } else {
-                            view.anchor = Some(mark.site.start);
-
-                            view.head = mark.site.last_base(metrics.len);
+                            view.select(mark.site.start, mark.site.last_base(metrics.len));
                         }
 
                         ui.ctx().request_repaint();

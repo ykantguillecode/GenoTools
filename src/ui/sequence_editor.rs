@@ -21,7 +21,9 @@ pub struct SequenceEditorState {
 impl SequenceEditorState {
     /// Selected base range in the read, inclusive.
     pub fn selection(&self) -> Option<(usize, usize)> {
-        self.document.view.selection()
+        let n = self.document.data.sequence.len();
+        let range = self.document.view.selection(n)?.linear(n)?;
+        Some((range.start, range.end - 1))
     }
 
     /// Create an editor from a single ABI read.

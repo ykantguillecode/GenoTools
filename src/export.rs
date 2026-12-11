@@ -15,7 +15,7 @@ use std::io;
 use std::path::Path;
 
 use crate::analysis::anneal::{MatchOptions, find_matches};
-use crate::formats::genbank::location_string;
+use crate::formats::genbank::{feature_name, location_string};
 use crate::formats::{FASTA_EXTENSIONS, GENBANK_EXTENSIONS, lowercase_extension};
 use crate::model::primer::Primer;
 use crate::model::{Feature, SeqKind, Sequence, Topology, single_range};
@@ -101,11 +101,17 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 pub fn to_fasta(sequence: &Sequence) -> String {
     let mut output = format!(">{}", sequence.name.replace('\n', " "),);
+    let circular = sequence.topology == Topology::Circular
+        && !sequence.description.to_lowercase().contains("circular");
 
     if !sequence.description.is_empty() {
         output.push(' ');
 
         output.push_str(&sequence.description.replace('\n', " "));
+    }
+
+    if circular {
+        output.push_str(" [topology=circular]");
     }
 
     output.push('\n');
@@ -207,14 +213,19 @@ pub fn feature_annotation(feature: &Feature, sequence: &Sequence) -> String {
             feature.strand,
             (sequence.topology == Topology::Circular).then_some(sequence.len()),
         ),
+        true,
         &mut output,
     );
 
     let padding = " ".repeat(21);
     let mut qualifiers = feature.qualifiers.clone();
 
-    if !feature.name.is_empty() && !qualifiers.iter().any(|(_, value)| value == &feature.name) {
-        qualifiers.push(("label".to_owned(), feature.name.clone()));
+    // sin /label el nombre no sobrevive a la reimportación si feature_name da otro valor
+    if !feature.name.is_empty() && feature_name(&feature.kind, &qualifiers) != feature.name {
+        match qualifiers.iter_mut().find(|(key, _)| key == "label") {
+            Some((_, value)) => *value = feature.name.clone(),
+            None => qualifiers.insert(0, ("label".to_owned(), feature.name.clone())),
+        }
     }
 
     for (key, value) in &qualifiers {
@@ -227,13 +238,13 @@ pub fn feature_annotation(feature: &Feature, sequence: &Sequence) -> String {
             )
         };
 
-        chunked(&padding, &text, &mut output);
+        chunked(&padding, &text, key == "translation", &mut output);
     }
 
     output
 }
 
-fn split_at_width(text: &str, width: usize) -> (&str, &str) {
+fn split_at_width(text: &str, width: usize, hard_split: bool) -> (&str, &str) {
     if text.chars().count() <= width {
         return (text, "");
     }
@@ -247,18 +258,24 @@ fn split_at_width(text: &str, width: usize) -> (&str, &str) {
     match text[..index].rfind(' ') {
         Some(space) if space > 0 => (&text[..space], &text[space + 1..]),
 
-        _ => (&text[..index], &text[index..]),
+        _ if hard_split => (&text[..index], &text[index..]),
+
+        // el parser une las líneas con un espacio: no se parte un token sin espacios
+        _ => match text[index..].find(' ') {
+            Some(space) => (&text[..index + space], &text[index + space + 1..]),
+            None => (text, ""),
+        },
     }
 }
 
-fn chunked(prefix: &str, text: &str, output: &mut String) {
+fn chunked(prefix: &str, text: &str, hard_split: bool, output: &mut String) {
     let padding = " ".repeat(21);
 
     let mut rest = text;
     let mut first = true;
 
     loop {
-        let (head, tail) = split_at_width(rest, 58);
+        let (head, tail) = split_at_width(rest, 58, hard_split);
 
         output.push_str(if first { prefix } else { &padding });
 
@@ -425,6 +442,59 @@ mod tests {
         assert_eq!(feature.strand, Strand::Reverse,);
 
         let _ = std::fs::remove_file(path);
+    }
+
+    fn feature_round_trip(feature: Feature) -> Feature {
+        let mut sequence = sample();
+        sequence.features = vec![feature];
+        let text = to_genbank(&sequence);
+        let back = crate::formats::genbank::parse(&text).unwrap();
+        back[0].features[0].clone()
+    }
+
+    #[test]
+    fn genbank_qualifier_round_trips() {
+        let mk = |name: &str, qualifiers: Vec<(String, String)>| Feature {
+            name: name.into(),
+            kind: "misc_feature".into(),
+            strand: Strand::Forward,
+            ranges: vec![3..30, 40..60],
+            qualifiers,
+        };
+        let q = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+
+        let back = feature_round_trip(mk("g", vec![q("note", "a\"b")]));
+        assert!(back.qualifiers.contains(&q("note", "a\"b")));
+
+        let long = "x".repeat(100);
+        let back = feature_round_trip(mk("g", vec![q("db_xref", &long)]));
+        assert_eq!(
+            back.qualifiers
+                .iter()
+                .find(|(k, _)| k == "db_xref")
+                .unwrap()
+                .1,
+            long
+        );
+
+        let back = feature_round_trip(mk("X", vec![q("note", "X")]));
+        assert_eq!(back.name, "X");
+        let back = feature_round_trip(mk("new", vec![q("label", "old")]));
+        assert_eq!(back.name, "new");
+        assert_eq!(
+            back.qualifiers.iter().filter(|(k, _)| k == "label").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn fasta_keeps_circular_topology() {
+        let sequence = sample();
+        let back = formats::fasta::parse(&to_fasta(&sequence)).unwrap();
+        assert_eq!(back[0].topology, Topology::Circular);
+        let mut linear = sample();
+        linear.topology = Topology::Linear;
+        assert!(!to_fasta(&linear).contains("topology"));
     }
 
     #[test]

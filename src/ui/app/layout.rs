@@ -22,7 +22,12 @@ impl GenoTools {
 
             can_redo: document.is_some_and(|document| document.history.can_redo()),
 
-            has_selection: document.is_some_and(|document| document.view.selection().is_some()),
+            has_selection: document.is_some_and(|document| {
+                document
+                    .view
+                    .selection(document.data.sequence.len())
+                    .is_some()
+            }),
 
             tab: document.map(|document| document.view.tab),
 
@@ -803,12 +808,16 @@ impl eframe::App for GenoTools {
 
             HomeAction::OpenMutagenesis => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
-                    let state = document.view.selection().and_then(|(lo, hi)| {
-                        crate::ui::mutagenesis::MutagenesisState::new(
-                            &document.data.sequence,
-                            lo..hi + 1,
-                        )
-                    });
+                    let state = document
+                        .view
+                        .selection(document.data.sequence.len())
+                        .and_then(|span| span.linear(document.data.sequence.len()))
+                        .and_then(|range| {
+                            crate::ui::mutagenesis::MutagenesisState::new(
+                                &document.data.sequence,
+                                range,
+                            )
+                        });
                     if state.is_none() {
                         self.error = Some(trf!(
                             "Select 1 to {} DNA bases first.",

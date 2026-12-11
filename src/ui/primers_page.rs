@@ -118,6 +118,9 @@ pub struct PrimersState {
     max_mismatches: usize,
     protect_three_prime: bool,
 
+    /// Primer cuyo borrado espera un segundo clic.
+    confirm_remove: Option<usize>,
+
     /// Resultado de la última exportación a CSV.
     status: Option<String>,
     error: Option<String>,
@@ -149,6 +152,8 @@ impl PrimersState {
     }
 
     fn begin_edit(&mut self, items: &[Primer], index: usize, code_idx: usize) {
+        self.confirm_remove = None;
+
         let Some(primer) = items.get(index).cloned() else {
             return;
         };
@@ -164,7 +169,17 @@ impl PrimersState {
         self.designer = Some(PrimerDesigner::new(target, items));
     }
 
+    fn click_remove(&mut self, items: &mut Vec<Primer>, index: usize) {
+        if self.confirm_remove == Some(index) {
+            self.remove(items, index);
+        } else {
+            self.confirm_remove = Some(index);
+        }
+    }
+
     fn remove(&mut self, items: &mut Vec<Primer>, index: usize) {
+        self.confirm_remove = None;
+
         if index >= items.len() {
             return;
         }
@@ -450,9 +465,9 @@ pub(crate) fn show(
     ui.add_space(8.0);
 
     let target = view
-        .selection()
-        .filter(|&(lo, hi)| lo <= hi && hi < data.sequence.len())
-        .map(|(lo, hi)| lo..hi + 1);
+        .selection(data.sequence.len())
+        .and_then(|span| span.linear(data.sequence.len()))
+        .filter(|range| range.end <= data.sequence.len());
 
     ui.horizontal_wrapped(|ui| {
         if ui.button(tr!("Add primer…", "Añadir primer…")).clicked() {
@@ -656,6 +671,8 @@ fn primer_list(
 
     let results = derived.search_results(&data.sequence, &data.primers, &view.primers);
 
+    let confirming = view.primers.confirm_remove;
+    let mut acted = false;
     let mut remove = None;
     let mut edit = None;
     let mut jump = None;
@@ -671,6 +688,7 @@ fn primer_list(
                 .show(ui, |ui| {
                     for title in [
                         tr!("Name", "Nombre"),
+                        tr!("Actions", "Acciones"),
                         tr!("5′ tail", "Cola 5′"),
                         tr!("Binding region", "Región de unión"),
                         tr!("Binding", "Unión"),
@@ -680,7 +698,6 @@ fn primer_list(
                         tr!("Approx.", "Aprox."),
                         tr!("Sites", "Sitios"),
                         "Total",
-                        tr!("Actions", "Acciones"),
                     ] {
                         ui.label(title);
                     }
@@ -714,6 +731,30 @@ fn primer_list(
                             }
 
                             ui.label(&primer.name);
+                        });
+
+                        ui.horizontal(|ui| {
+                            if ui.small_button(tr!("Copy", "Copiar")).clicked() {
+                                ui.ctx().copy_text(primer.sequence.clone());
+                                acted = true;
+                            }
+
+                            if ui.small_button(tr!("Edit", "Editar")).clicked() {
+                                edit = Some(index);
+                            }
+
+                            // Los primers no entran en el historial: se confirma.
+                            let button = if confirming == Some(index) {
+                                egui::Button::new(
+                                    egui::RichText::new(tr!("Confirm", "Confirmar"))
+                                        .color(palette(ui).danger),
+                                )
+                            } else {
+                                egui::Button::new(tr!("Remove", "Eliminar"))
+                            };
+                            if ui.add(button.small()).clicked() {
+                                remove = Some(index);
+                            }
                         });
 
                         if primer.tail().is_empty() {
@@ -817,34 +858,23 @@ fn primer_list(
 
                         ui.label(format!("{} nt", primer.sequence.len(),));
 
-                        ui.horizontal(|ui| {
-                            if ui.small_button(tr!("Copy", "Copiar")).clicked() {
-                                ui.ctx().copy_text(primer.sequence.clone());
-                            }
-
-                            if ui.small_button(tr!("Edit", "Editar")).clicked() {
-                                edit = Some(index);
-                            }
-
-                            if ui.small_button(tr!("Remove", "Eliminar")).clicked() {
-                                remove = Some(index);
-                            }
-                        });
-
                         ui.end_row();
                     }
                 });
         });
 
+    if jump.is_some() || edit.is_some() || acted {
+        view.primers.confirm_remove = None;
+    }
+
     if let Some(site) = jump {
         view.caret = None;
 
         if site.wraps_origin(data.sequence.len()) {
-            view.anchor = None;
+            let n = data.sequence.len();
+            view.select_span(crate::model::Span { start: site.start, len: site.len }, n);
         } else {
-            view.anchor = Some(site.start);
-
-            view.head = site.last_base(data.sequence.len());
+            view.select(site.start, site.last_base(data.sequence.len()));
         }
 
         view.scroll_to = Some(site.start);
@@ -859,7 +889,7 @@ fn primer_list(
     }
 
     if let Some(index) = remove {
-        view.primers.remove(&mut data.primers, index);
+        view.primers.click_remove(&mut data.primers, index);
     }
 }
 
@@ -931,6 +961,18 @@ mod tests {
         };
 
         sequence
+    }
+
+    #[test]
+    fn removing_a_primer_needs_a_second_click() {
+        let mut fixture = Fixture::new("ACGT");
+
+        fixture.settings.click_remove(&mut fixture.items, 0);
+        assert_eq!(fixture.items.len(), 1);
+
+        fixture.settings.click_remove(&mut fixture.items, 0);
+        assert!(fixture.items.is_empty());
+        assert_eq!(fixture.settings.confirm_remove, None);
     }
 
     #[test]

@@ -256,7 +256,14 @@ impl FeatureEditor {
                                                 TextEdit::singleline(value)
                                                     .desired_width(value_width),
                                             );
-                                            if ui.small_button("−").clicked() {
+                                            if ui
+                                                .small_button("−")
+                                                .on_hover_text(tr!(
+                                                    "Remove qualifier",
+                                                    "Quitar calificador"
+                                                ))
+                                                .clicked()
+                                            {
                                                 remove = Some(index);
                                             }
                                             ui.end_row();

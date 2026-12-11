@@ -119,6 +119,16 @@ pub fn read_base_calls(
     let qual_col = col_idx("quality")?;
 
     // Get base categories (mapping from index to character)
+    let missing = |name: &str| AbiError::MissingColumn {
+        path: path.display().to_string(),
+        column: name.to_string(),
+    };
+    let base_values = rows.columns.get(base_col).ok_or_else(|| missing("base"))?;
+    let qual_values = rows
+        .columns
+        .get(qual_col)
+        .ok_or_else(|| missing("quality"))?;
+
     let base_cats: Vec<String> = table.columns[base_col]
         .extra
         .get("categories")
@@ -131,7 +141,7 @@ pub fn read_base_calls(
         .unwrap_or_default();
 
     // Extract sequence from base column
-    let sequence: String = rows.columns[base_col]
+    let sequence: String = base_values
         .iter()
         .map(|&v| {
             if v.is_finite() && v >= 0.0 {
@@ -143,7 +153,7 @@ pub fn read_base_calls(
         .collect();
 
     // Extract qualities (Phred scores, already in correct scale)
-    let qualities: Vec<u8> = rows.columns[qual_col]
+    let qualities: Vec<u8> = qual_values
         .iter()
         .map(|&v| {
             if v.is_finite() {
@@ -202,8 +212,9 @@ fn extract_chromatogram(dataset: &mut dyn Dataset) -> ChromatogramData {
         })
         && let Ok(rows) = dataset.read_table(table.index, 0, table.row_count)
         && let Some(scan_col) = table.columns.iter().position(|c| c.name == "scan")
+        && let Some(scan) = rows.columns.get(scan_col)
     {
-        chrom.base_positions = rows.columns[scan_col]
+        chrom.base_positions = scan
             .iter()
             .map(|&v| if v.is_finite() { v as f32 } else { 0.0 })
             .collect();

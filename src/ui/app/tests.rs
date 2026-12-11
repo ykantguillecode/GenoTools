@@ -582,6 +582,25 @@ fn ab1_dropped_on_the_sequencing_dialog_is_added_to_it() {
 }
 
 #[test]
+fn opening_an_open_file_again_focuses_its_tab() {
+    let directory = temp_dir("reopen-sequence");
+    let path = directory.join("again.fa");
+    std::fs::write(&path, ">Again\nACGT\n").unwrap();
+
+    let mut app = GenoTools::default();
+    app.tabs.clear();
+    app.open_sequence(path.clone());
+    app.tabs.push(Tab::NewSequence);
+    app.active = 1;
+    app.open_sequence(path);
+
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(app.active, 0);
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
 fn sequence_info_cache_keeps_unchanged_documents_untouched() {
     let mut app = GenoTools::for_tests();
     app.tabs.clear();

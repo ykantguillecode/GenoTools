@@ -21,8 +21,11 @@ pub(crate) fn show_gc_panel(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqVie
     let step = (n / 500).max(1);
     let p = palette(ui);
     let highlight = view
-        .selection()
-        .map(|(lo, hi)| crate::ui::charts::ChartHighlight::new(lo / step, hi / step));
+        .selection(n)
+        .and_then(|span| span.linear(n))
+        .map(|range| {
+            crate::ui::charts::ChartHighlight::new(range.start / step, (range.end - 1) / step)
+        });
 
     egui::Panel::bottom("gc_panel")
         .resizable(false)
@@ -56,7 +59,7 @@ pub(crate) fn show_gc_panel(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqVie
             crate::ui::charts::line_chart(
                 ui,
                 &[("GC %", &values, p.accent)],
-                tr!("Window", "Ventana"),
+                &trf!("Position (×{step} bp)", "Posición (×{step} pb)"),
                 "GC %",
                 Some((0.0, 100.0)),
                 &[(whole, p.fg_muted, tr!("mean", "media"))],
@@ -167,8 +170,8 @@ pub(crate) fn show_pcr_panel(
                         accepted.len(),
                         "{} accepted",
                         "{} accepted",
-                        "{} aceptada",
-                        "{} aceptadas",
+                        "{} aceptado",
+                        "{} aceptados",
                         accepted.len()
                     )
                 ));

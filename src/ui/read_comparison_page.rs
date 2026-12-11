@@ -218,8 +218,7 @@ impl ReadComparisonState {
         };
         if let Some(index) = index.filter(|&i| i < len) {
             let view = &mut editor.document.view;
-            view.anchor = Some(index);
-            view.head = index;
+            view.select(index, index);
             view.caret = None;
             view.scroll_to = Some(index);
             view.scroll_center = true;

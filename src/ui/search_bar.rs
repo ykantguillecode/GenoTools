@@ -18,8 +18,9 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
     if document.search.dirty && document.pending.is_none() {
         let from = document
             .view
-            .selection()
-            .map(|selection| selection.0)
+            .selection(document.data.sequence.len())
+            .and_then(|span| span.linear(document.data.sequence.len()))
+            .map(|range| range.start)
             .or(document.view.caret)
             .unwrap_or(0);
 
@@ -140,6 +141,19 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
 
                     None if document.search.query.trim().is_empty() => String::new(),
 
+                    None if not_a_sequence(
+                        &document.search.query,
+                        document.search.mode,
+                        document.derived.display_sequence.kind,
+                    ) =>
+                    {
+                        tr!(
+                            "Not a valid sequence; use Feature search for names",
+                            "No es una secuencia válida; usa la búsqueda de features para nombres"
+                        )
+                        .to_owned()
+                    }
+
                     None => tr!("No matches", "Sin coincidencias").to_owned(),
                 };
 
@@ -170,5 +184,25 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
 
     if close || !open {
         document.search.open = false;
+    }
+}
+
+/// Letras que no son bases: la consulta era un nombre, no una secuencia.
+fn not_a_sequence(query: &str, mode: Mode, kind: SeqKind) -> bool {
+    mode == Mode::Sequence
+        && kind != SeqKind::Protein
+        && crate::model::edit::sanitize(kind, query).len()
+            != query.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_typed_in_sequence_mode_are_flagged() {
+        assert!(not_a_sequence("lacZ", Mode::Sequence, SeqKind::Dna));
+        assert!(!not_a_sequence("AC GT", Mode::Sequence, SeqKind::Dna));
+        assert!(!not_a_sequence("lacZ", Mode::Feature, SeqKind::Dna));
     }
 }

@@ -198,6 +198,14 @@ pub(crate) fn enzymes_page(
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
+                // Una pasada por los sitios en lugar de filtrarlos en cada fila.
+                let mut by_enzyme: Vec<Vec<&Site>> = vec![Vec::new(); enzymes.len()];
+                for site in &derived.digest.sites {
+                    if let Some(group) = by_enzyme.get_mut(site.enzyme) {
+                        group.push(site);
+                    }
+                }
+
                 egui::Grid::new("enz_grid").striped(true).show(ui, |ui| {
                     for title in [
                         tr!("Digest", "Digesto"),
@@ -215,12 +223,7 @@ pub(crate) fn enzymes_page(
                     for index in rows {
                         let enzyme = &enzymes[index];
 
-                        let sites: Vec<&Site> = derived
-                            .digest
-                            .sites
-                            .iter()
-                            .filter(|site| site.enzyme == index)
-                            .collect();
+                        let sites = &by_enzyme[index];
 
                         let mut selected = view.selected.contains(&index);
 
@@ -272,8 +275,7 @@ pub(crate) fn enzymes_page(
     }
 
     if let Some((start, end)) = pick {
-        view.anchor = Some(start);
-        view.head = end;
+        view.select(start, end);
         view.caret = None;
     }
 }
@@ -512,8 +514,7 @@ pub(crate) fn digest_page(
     }
 
     if let Some((start, end)) = pick {
-        view.anchor = Some(start);
-        view.head = end;
+        view.select(start, end);
         view.caret = None;
     }
 }

@@ -18,7 +18,7 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
     let mut sequence: Option<String> = None;
     let mut topology = Topology::Linear;
     let untitled = tr!("Untitled", "Sin título");
-    let mut name = untitled.to_owned();
+    let name = untitled.to_owned();
     let mut description = String::new();
     let mut features = Vec::new();
     let mut primers = Vec::new();
@@ -102,10 +102,6 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
             0x06 => {
                 let xml = xml_text(payload)?;
                 if let Some(value) = child_text(xml, "Comments") {
-                    let mut parts = value.splitn(2, char::is_whitespace);
-                    if let Some(first) = parts.next().filter(|v| !v.is_empty()) {
-                        name = first.to_owned();
-                    }
                     description = value;
                 }
             }
@@ -147,11 +143,11 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
         primers.extend(parse_primers(xml, &residues, &mut warnings)?);
     }
 
-    if name == untitled {
-        warnings.push(trf!(
-            "The file has no document name; “{untitled}” was used.",
-            "El archivo no contiene un nombre de documento; se usó «{untitled}»."
-        ));
+    if features
+        .iter()
+        .any(|feature: &Feature| feature.ranges.is_empty())
+    {
+        return Err(format_error("se encontró una anotación sin coordenadas"));
     }
 
     Ok(ImportedSequence {
@@ -271,7 +267,7 @@ fn parse_features(
                 if let Some(text) =
                     attribute(value_header, "text").or_else(|| attribute(value_header, "predef"))
                 {
-                    qualifiers.push((key.clone(), decode_entities(&text)));
+                    qualifiers.push((key.clone(), strip_rich_text(decode_entities(&text))));
                 } else if let Some(value) = attribute(value_header, "int") {
                     qualifiers.push((key.clone(), value));
                 }
@@ -579,6 +575,24 @@ fn child_text(xml: &str, tag: &str) -> Option<String> {
     Some(decode_entities(xml[begin..finish].trim()))
 }
 
+/// SnapGene guarda algunos calificadores como HTML; se deja solo el texto.
+fn strip_rich_text(text: String) -> String {
+    if !text.starts_with("<html>") {
+        return text;
+    }
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in text.replace("<br>", " ").chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_owned()
+}
+
 fn decode_entities(value: &str) -> String {
     value
         .replace("&lt;", "<")
@@ -791,5 +805,14 @@ mod tests {
         bytes.extend(packet(0x05, primers.as_bytes()));
         let parsed = parse(&bytes).expect("a bad colour is not fatal");
         assert!(parsed.sequence.warnings.iter().any(|w| w.contains("color")));
+    }
+
+    #[test]
+    fn rich_text_qualifier_is_stripped() {
+        let text = decode_entities(
+            "&lt;html&gt;&lt;body&gt;hello&lt;br&gt;world&lt;/body&gt;&lt;/html&gt;",
+        );
+        assert_eq!(strip_rich_text(text), "hello world");
+        assert_eq!(strip_rich_text("plain <b>".into()), "plain <b>");
     }
 }
