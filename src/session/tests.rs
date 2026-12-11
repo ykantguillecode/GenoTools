@@ -588,6 +588,68 @@ fn designed_junction_session_round_trip_preserves_product_and_internal_primer() 
 }
 
 #[test]
+fn session_round_trips_a_cloning_product() {
+    use crate::model::provenance::{CloningPartRef, CloningProvenance, JunctionRef};
+
+    let directory = temporary_directory();
+
+    let path = directory.join("cloning-product.grsx");
+
+    let part = |name: &str| CloningPartRef {
+        name: name.to_owned(),
+        topology: Topology::Linear,
+        length: 40,
+        source: Some(PathBuf::from("/tmp/vec.gb")),
+        fingerprint: "0123456789abcdef".to_owned(),
+        enzymes: vec!["EcoRI".to_owned(), "BamHI".to_owned()],
+        fragment_start: 6,
+        fragment_len: 30,
+        orientation: overlap::Orientation::Reverse,
+    };
+
+    let provenance = Provenance::Cloning(CloningProvenance {
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        application: "0.1.0".to_owned(),
+        vector: part("pVec"),
+        inserts: vec![part("gene")],
+        junctions: vec![JunctionRef {
+            position: 9,
+            end: "5' AATT".to_owned(),
+            enzymes: "EcoRI/EcoRI".to_owned(),
+        }],
+        product_len: 12,
+        topology: Topology::Circular,
+        dropped_features: vec!["across-cut".to_owned()],
+    });
+
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+    sequence.name = "Product".to_owned();
+    sequence.residues = "AAAACCCCGGGG".to_owned();
+    sequence.topology = Topology::Circular;
+
+    let mut data = DocumentData::new(sequence);
+
+    data.provenance = Some(provenance.clone());
+
+    let document = Document::from_data(data);
+
+    save_documents(&path, &[&document], Some(0)).expect("session save");
+
+    let loaded = load_session(&path).expect("session load");
+
+    let restored = Document::from_stored(loaded.documents[0].clone());
+
+    assert_eq!(restored.data.provenance, Some(provenance));
+    assert_eq!(restored.data.sequence.topology, Topology::Circular);
+    assert!(crate::report::markdown(&restored.data).contains("position 10: 5' AATT"));
+
+    let _ = std::fs::remove_file(&path);
+
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
 fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report() {
     let directory = temporary_directory();
 

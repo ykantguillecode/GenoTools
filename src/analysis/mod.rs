@@ -2,6 +2,7 @@
 pub mod alignment;
 pub mod anneal;
 pub mod assembly_primers;
+pub mod cloning;
 pub mod codons;
 pub mod digest;
 pub mod gel;

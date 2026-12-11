@@ -28,6 +28,7 @@ pub enum HomeAction {
     NewSequence,
     CreateSequence(SeqKind),
     OpenAssembly,
+    OpenRestrictionCloning,
     OpenAlignmentDialog,
     OpenSequencingDialog,
     OpenRecentFile(PathBuf),
