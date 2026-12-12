@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::anneal::Mismatch;
 use crate::analysis::overlap::{
-    Assembly, AssemblyFragment, AssemblyOptions, JunctionKind, Orientation,
+    Assembly, AssemblyFragment, AssemblyOptions, HomologyMethod, JunctionKind, Orientation,
 };
 use crate::analysis::pcr::{PcrOptions, PcrProduct};
 use crate::model::primer::Primer;
@@ -336,7 +336,7 @@ impl OverlapProvenance {
         }
 
         if assembly.placements.len() != fragments.len()
-            || assembly.junctions.len() + 1 != fragments.len()
+            || assembly.junctions.len() + 1 != fragments.len() + usize::from(assembly.circular)
         {
             return Err(tr!(
                 "The assembly does not match the list of fragments provided.",
@@ -507,6 +507,12 @@ pub struct OverlapParameters {
     pub min_overlap: usize,
 
     pub max_overlap: usize,
+
+    #[serde(default)]
+    pub circular: bool,
+
+    #[serde(default)]
+    pub method: HomologyMethod,
 }
 
 impl From<&AssemblyOptions> for OverlapParameters {
@@ -514,6 +520,8 @@ impl From<&AssemblyOptions> for OverlapParameters {
         Self {
             min_overlap: options.min_overlap,
             max_overlap: options.max_overlap,
+            circular: options.circular,
+            method: options.method,
         }
     }
 }
@@ -584,6 +592,28 @@ mod tests {
 
         PcrProvenance::from_product(&template, None, &forward, &reverse, &product, &options)
             .expect("accepted product provenance")
+    }
+
+    #[test]
+    fn overlap_provenance_records_method_and_topology() {
+        let options = AssemblyOptions {
+            circular: true,
+            method: HomologyMethod::InFusion,
+            ..Default::default()
+        };
+        let parameters = OverlapParameters::from(&options);
+
+        assert!(parameters.circular);
+        assert_eq!(parameters.method, HomologyMethod::InFusion);
+    }
+
+    #[test]
+    fn overlap_parameters_without_method_fields_load_as_gibson_linear() {
+        let parameters: OverlapParameters =
+            serde_json::from_str(r#"{"min_overlap":4,"max_overlap":12}"#).unwrap();
+
+        assert!(!parameters.circular);
+        assert_eq!(parameters.method, HomologyMethod::Gibson);
     }
 
     #[test]
@@ -764,6 +794,7 @@ mod tests {
         let options = crate::analysis::overlap::AssemblyOptions {
             min_overlap: 4,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly =
@@ -805,6 +836,7 @@ mod tests {
         let options = crate::analysis::overlap::AssemblyOptions {
             min_overlap: 4,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly =
@@ -840,6 +872,7 @@ mod tests {
         let options = crate::analysis::overlap::AssemblyOptions {
             min_overlap: 4,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly =
@@ -863,6 +896,7 @@ mod tests {
         let options = crate::analysis::overlap::AssemblyOptions {
             min_overlap: 4,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly =

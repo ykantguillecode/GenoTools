@@ -16,7 +16,7 @@ use eframe::egui::{self, RichText};
 use crate::analysis::assembly_primers::{self, ExternalPrimerSites, InternalPrimer};
 use crate::analysis::overlap::product_document;
 use crate::analysis::overlap::{
-    self, Assembly, AssemblyError, AssemblyFragment, AssemblyOptions, Orientation,
+    self, Assembly, AssemblyError, AssemblyFragment, AssemblyOptions, HomologyMethod, Orientation,
 };
 use crate::analysis::tm::TmParams;
 use crate::model::primer::Primer;
@@ -794,6 +794,29 @@ pub(crate) fn show(
                         AssemblyMode::Automatic => {
                             let mut overlap_changed = false;
 
+                            section_header(ui, tr!("Product topology", "Topología del producto"));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.selectable_value(&mut state.options.circular, false, tr!("Linear", "Lineal"));
+                                ui.selectable_value(&mut state.options.circular, true, tr!("Circular", "Circular"));
+                            });
+                            if state.options.circular {
+                                ui.label(RichText::new(tr!("The last fragment must overlap the first.", "El último fragmento debe solapar con el primero.")).size(12.0).color(palette(ui).fg_muted));
+                            }
+
+                            section_header(ui, tr!("Homology method", "Método de homología"));
+                            let method_before = state.options.method;
+                            ui.horizontal_wrapped(|ui| {
+                                for method in HomologyMethod::ALL {
+                                    ui.selectable_value(&mut state.options.method, method, method.label());
+                                }
+                            });
+                            if state.options.method != method_before {
+                                state.options.min_overlap = state.options.method.min_overlap();
+                                overlap_changed = true;
+                            }
+                            ui.label(RichText::new(state.options.method.advice()).size(12.0).color(palette(ui).fg_muted));
+                            ui.label(RichText::new(tr!("Only the recommended overlap length and Tm advice differ between methods; the chemistry is not simulated.", "Entre métodos solo cambian la longitud de solapamiento recomendada y el consejo de Tm; la química no se simula.")).size(12.0).color(palette(ui).fg_subtle));
+
                             form_grid(ui, |ui| {
                                 ui.label(RichText::new(tr!("Minimum overlap (bp):", "Solapamiento mínimo (pb):")).size(13.0).color(palette(ui).fg_muted));
                                 overlap_changed |= ui
@@ -843,6 +866,9 @@ pub(crate) fn show(
 
                             ui.label(RichText::new(tr!("bp", "pb")).size(13.0).color(palette(ui).fg_subtle));
 
+                            state.options.circular = false;
+                            ui.label(RichText::new(tr!("Designed junctions produce a linear product.", "Las uniones diseñadas producen un producto lineal.")).size(12.0).color(palette(ui).fg_muted));
+
                             ui.label(RichText::new(
                                 tr!("The 3′ end of each left fragment is added as a tail to the right fragment's forward primer. The right fragment does not need to overlap.", "El extremo 3′ de cada fragmento izquierdo se añade como cola al primer directo del derecho. El derecho no necesita solapar.")
                             ).size(12.0).color(palette(ui).fg_muted));
@@ -861,7 +887,8 @@ pub(crate) fn show(
 
                     match &*result {
                         Ok(assembly) => {
-                            ui.label(RichText::new(trn!(assembly.features.len(), "Product: {} bp · {} annotation", "Product: {} bp · {} annotations", "Producto: {} pb · {} anotación", "Producto: {} pb · {} anotaciones", assembly.len(), assembly.features.len())).size(13.0).color(palette(ui).fg));
+                            let topology = if assembly.circular { Topology::Circular } else { Topology::Linear };
+                            ui.label(RichText::new(trn!(assembly.features.len(), "Product: {} bp ({}) · {} annotation", "Product: {} bp ({}) · {} annotations", "Producto: {} pb ({}) · {} anotación", "Producto: {} pb ({}) · {} anotaciones", assembly.len(), topology.label(), assembly.features.len())).size(13.0).color(palette(ui).fg));
 
                             ui.add_space(spacing::SP_SM);
 
@@ -922,6 +949,18 @@ pub(crate) fn show(
                                             junction.product_end,
                                         ));
 
+                                        let range = state.options.method.overlap_range();
+                                        if state.mode == AssemblyMode::Automatic
+                                            && !range.contains(&junction.overlap_len)
+                                        {
+                                            let warning = palette(ui).warning;
+                                            ui.colored_label(warning, trf!(
+                                                "{} bp is outside the {}–{} bp recommended for {}",
+                                                "{} pb está fuera de las {}–{} pb recomendadas para {}",
+                                                junction.overlap_len, range.start(), range.end(), state.options.method.label()
+                                            ));
+                                        }
+
                                         ui.end_row();
                                     }
                                 });
@@ -940,6 +979,7 @@ pub(crate) fn show(
 
                     divider(ui, None);
 
+                    if !state.options.circular {
                     section_header(ui, tr!("External primers (optional)", "Primers externos (opcional)"));
 
                     ui.label(RichText::new(
@@ -996,8 +1036,11 @@ pub(crate) fn show(
                         });
                     }
                 }
+                }
 
                 let external_pair = match &*result {
+                    // A circular product has no ends; stored choices stay for a return to linear.
+                    Ok(_) if state.options.circular => Ok(None),
                     Ok(assembly) => resolve_external_pair(state, candidates, &assembly.residues),
 
                     Err(_) => Ok(None),
@@ -1223,6 +1266,7 @@ pub(crate) fn show(
                 AssemblyMode::Designed => AssemblyOptions {
                     min_overlap: state.designed_overlap,
                     max_overlap: state.designed_overlap,
+                    ..Default::default()
                 },
             };
 
@@ -1886,6 +1930,152 @@ mod tests {
                 },
                 state,
             )
+    }
+
+    fn visible_text(output: &egui::FullOutput) -> String {
+        fn collect(shape: &egui::epaint::Shape, parts: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => parts.push(text.galley.job.text.clone()),
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, parts)),
+                _ => {}
+            }
+        }
+
+        let mut parts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut parts);
+        }
+        parts.join("\n")
+    }
+
+    fn render_text(
+        context: &egui::Context,
+        candidates: &[Candidate<'_>],
+        state: &mut AssemblyState,
+    ) -> String {
+        // The first frame only sizes the modal; text appears on the second.
+        let mut output = egui::FullOutput::default();
+        for _ in 0..5 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 4000.0))),
+                ..Default::default()
+            };
+            output = context.run_ui(input, |context| {
+                show(context, candidates, state);
+            });
+            output.textures_delta.clear();
+        }
+        visible_text(&output)
+    }
+
+    fn open_pair(state: &mut AssemblyState) {
+        state.options.min_overlap = 4;
+        state.options.max_overlap = 12;
+        state.open();
+        state.add(DocId(0));
+        state.add(DocId(1));
+    }
+
+    #[test]
+    fn modal_renders_the_topology_and_method_selectors() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+        let mut state = AssemblyState::default();
+        open_pair(&mut state);
+
+        let context = egui::Context::default();
+        let text = render_text(&context, &candidates, &mut state);
+        for expected in [tr!("Product topology", "Topología del producto"), "Circular", "Gibson", "NEBuilder HiFi", "In-Fusion"] {
+            assert!(text.contains(expected), "falta {expected:?} en {text}");
+        }
+        assert!(context.memory(|m| m.area_rect(modal_id())).is_some());
+
+        state.mode = AssemblyMode::Designed;
+        let text = render_text(&context, &candidates, &mut state);
+        assert!(!text.contains("NEBuilder HiFi"));
+        assert!(text.contains(tr!("Designed junctions produce a linear product.", "Las uniones diseñadas producen un producto lineal.")));
+    }
+
+    #[test]
+    fn circular_mode_hides_the_external_primer_section() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+        let mut state = AssemblyState::default();
+        open_pair(&mut state);
+        let external = tr!("External primers (optional)", "Primers externos (opcional)");
+        let context = egui::Context::default();
+
+        assert!(render_text(&context, &candidates, &mut state).contains(external));
+
+        state.options.circular = true;
+        let text = render_text(&context, &candidates, &mut state);
+        assert!(!text.contains(external));
+        assert!(text.contains("circular"), "{text}");
+    }
+
+    #[test]
+    fn junction_outside_the_method_range_is_warned() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+        let mut state = AssemblyState::default();
+        open_pair(&mut state);
+        let context = egui::Context::default();
+
+        // 4 bp junction against Gibson's 20-40 bp.
+        let text = render_text(&context, &candidates, &mut state);
+        assert!(text.contains(&trf!(
+            "{} bp is outside the {}–{} bp recommended for {}",
+            "{} pb está fuera de las {}–{} pb recomendadas para {}",
+            4, 20, 40, "Gibson"
+        )), "{text}");
+
+        state.mode = AssemblyMode::Designed;
+        assert!(!render_text(&context, &candidates, &mut state).contains("recommended for"));
+    }
+
+    #[test]
+    fn changing_the_method_raises_the_minimum_overlap() {
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+        let mut state = AssemblyState::default();
+        open_pair(&mut state);
+
+        let mut harness = harness(&candidates, state);
+        harness.run();
+        harness.get_by_label("NEBuilder HiFi").click();
+        harness.run();
+        assert_eq!(harness.state().options.min_overlap, 15);
+
+        harness.get_by_label("Gibson").click();
+        harness.run();
+        assert_eq!(harness.state().options.method, HomologyMethod::Gibson);
+        assert_eq!(harness.state().options.min_overlap, 20);
+
+        harness.get_by_label("In-Fusion").click();
+        harness.run();
+        assert_eq!(harness.state().options.method, HomologyMethod::InFusion);
+        assert_eq!(harness.state().options.min_overlap, 15);
+    }
+
+    #[test]
+    fn circular_assembly_switches_to_spanish() {
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let left = dna("Left", "AAAACCCCGGGG");
+        let right = dna("Right", "GGGGTTTTAAAA");
+        let candidates = candidates(&left, &right);
+        let mut state = AssemblyState::default();
+        open_pair(&mut state);
+        state.options.circular = true;
+
+        let text = render_text(&egui::Context::default(), &candidates, &mut state);
+        for expected in ["Topología del producto", "Método de homología", "Lineal", "El último fragmento debe solapar con el primero."] {
+            assert!(text.contains(expected), "falta {expected:?} en {text}");
+        }
+        assert!(!text.contains("Product topology"));
     }
 
     #[test]

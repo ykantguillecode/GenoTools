@@ -498,6 +498,7 @@ fn designed_junction_session_round_trip_preserves_product_and_internal_primer() 
     let options = AssemblyOptions {
         min_overlap: 4,
         max_overlap: 4,
+        ..Default::default()
     };
 
     let sources = [Some(PathBuf::from("/tmp/left.gb")), None];
@@ -689,6 +690,7 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
     let options = AssemblyOptions {
         min_overlap: 4,
         max_overlap: 12,
+        ..Default::default()
     };
 
     let assembly = overlap::assemble(&fragments, &options).expect("overlap assembly");
@@ -794,6 +796,63 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
 }
 
 #[test]
+fn circular_overlap_product_session_round_trip() {
+    let directory = temporary_directory();
+    let path = directory.join("circular-overlap.grsx");
+    let (h1, h2, h3) = ("ACGGTCAT", "TTGCAGCC", "GATCCGTA");
+    let make = |name: &str, residues: String| {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+
+        sequence.name = name.to_owned();
+        sequence.residues = residues;
+
+        sequence
+    };
+    let ring = [
+        make("A", format!("{h3}AACCGT{h1}")),
+        make("B", format!("{h1}CCTTAG{h2}")),
+        make("C", format!("{h2}GGATCA{h3}")),
+    ];
+    let fragments: Vec<_> = ring.iter().map(AssemblyFragment::forward).collect();
+    let options = AssemblyOptions {
+        min_overlap: 8,
+        max_overlap: 8,
+        circular: true,
+        method: overlap::HomologyMethod::NebuilderHifi,
+    };
+    let assembly = overlap::assemble(&fragments, &options).expect("circular assembly");
+
+    assert!(assembly.circular);
+
+    let provenance =
+        OverlapProvenance::from_assembly(&fragments, &[None, None, None], &assembly, &options)
+            .expect("provenance");
+    let data = overlap::product_document(&assembly, provenance.clone(), Vec::new(), "Ring".into());
+    let document = Document::from_data(data);
+
+    save_documents(&path, &[&document], Some(0)).expect("session save");
+
+    let loaded = load_session(&path).expect("session load");
+    let restored = Document::from_stored(loaded.documents[0].clone());
+
+    assert_eq!(
+        restored.data.sequence.topology,
+        crate::model::Topology::Circular
+    );
+    assert_eq!(
+        restored.data.provenance,
+        Some(Provenance::Overlap(provenance)),
+    );
+    assert!(
+        crate::report::markdown(&restored.data)
+            .contains("- Method: NEBuilder HiFi · Product topology: circular")
+    );
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
 fn internal_assembly_primers_can_be_added_to_a_source_document_and_saved() {
     let directory = temporary_directory();
 
@@ -817,6 +876,7 @@ fn internal_assembly_primers_can_be_added_to_a_source_document_and_saved() {
     let options = AssemblyOptions {
         min_overlap: 4,
         max_overlap: 4,
+        ..Default::default()
     };
 
     let assembly = overlap::assemble(&fragments, &options).expect("overlap assembly");

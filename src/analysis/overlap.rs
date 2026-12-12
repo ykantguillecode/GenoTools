@@ -83,6 +83,11 @@ pub struct AssemblyOptions {
 
     /// Longitud máxima que se explora al buscar el solapamiento.
     pub max_overlap: usize,
+
+    /// Cierra el producto en un círculo: el último fragmento solapa con el primero.
+    pub circular: bool,
+
+    pub method: HomologyMethod,
 }
 
 impl Default for AssemblyOptions {
@@ -90,7 +95,54 @@ impl Default for AssemblyOptions {
         Self {
             min_overlap: DEFAULT_MIN_OVERLAP,
             max_overlap: DEFAULT_MAX_OVERLAP,
+            circular: false,
+            method: HomologyMethod::default(),
         }
+    }
+}
+
+/// Método de ensamblaje por homología. Solo aporta el rango de solapamiento
+/// recomendado y el consejo de Tm; la química no se simula.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomologyMethod {
+    #[default]
+    Gibson,
+    NebuilderHifi,
+    InFusion,
+}
+
+impl HomologyMethod {
+    pub const ALL: [HomologyMethod; 3] = [Self::Gibson, Self::NebuilderHifi, Self::InFusion];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gibson => "Gibson",
+            Self::NebuilderHifi => "NEBuilder HiFi",
+            Self::InFusion => "In-Fusion",
+        }
+    }
+
+    pub fn overlap_range(self) -> std::ops::RangeInclusive<usize> {
+        match self {
+            Self::Gibson => 20..=40,
+            Self::NebuilderHifi => 15..=30,
+            Self::InFusion => 15..=15,
+        }
+    }
+
+    pub fn min_overlap(self) -> usize {
+        *self.overlap_range().start()
+    }
+
+    pub fn advice(self) -> String {
+        let range = self.overlap_range();
+        let (min, max) = (*range.start(), *range.end());
+        let label = self.label();
+        trf!(
+            "{label}: overlaps of {min}–{max} bp; aim for a Tm near 50 °C",
+            "{label}: solapamientos de {min}–{max} pb; busca una Tm cercana a 50 °C"
+        )
     }
 }
 
@@ -134,6 +186,12 @@ pub enum AssemblyError {
 
     InvalidDesignedOverlap {
         message: String,
+    },
+
+    /// Un producto circular necesita que el último fragmento solape con el primero.
+    NoClosingOverlap {
+        last: usize,
+        min: usize,
     },
 
     /// El fragmento derecho ya contiene el solapamiento en su inicio.
@@ -240,6 +298,19 @@ impl std::fmt::Display for AssemblyError {
                 )
             ),
 
+            Self::NoClosingOverlap { last, min } => write!(
+                formatter,
+                "{}",
+                trn!(
+                    *min,
+                    "no closing overlap of at least {min} base between fragment {} and fragment 1; a circular product needs one",
+                    "no closing overlap of at least {min} bases between fragment {} and fragment 1; a circular product needs one",
+                    "no hay un solapamiento de cierre de al menos {min} base entre el fragmento {} y el fragmento 1; un producto circular lo necesita",
+                    "no hay un solapamiento de cierre de al menos {min} bases entre el fragmento {} y el fragmento 1; un producto circular lo necesita",
+                    last + 1
+                )
+            ),
+
             Self::InvalidDesignedOverlap { message } => {
                 write!(
                     formatter,
@@ -341,6 +412,9 @@ pub struct Assembly {
     pub junctions: Vec<Junction>,
 
     pub placements: Vec<FragmentPlacement>,
+
+    /// El producto es un círculo cerrado por el último solapamiento.
+    pub circular: bool,
 }
 
 impl Assembly {
@@ -461,12 +535,81 @@ pub fn assemble(
         ));
     }
 
+    let mut circular = false;
+
+    if options.circular {
+        let last = fragments.len() - 1;
+
+        let closing = longest_overlap(&oriented[last], &oriented[0], options).ok_or(
+            AssemblyError::NoClosingOverlap {
+                last,
+                min: options.min_overlap,
+            },
+        )?;
+
+        if closing >= oriented[0].len() || closing >= oriented[last].len() {
+            return Err(AssemblyError::FragmentConsumed {
+                index: if closing >= oriented[0].len() {
+                    0
+                } else {
+                    last
+                },
+                overlap_len: closing,
+            });
+        }
+
+        // El sufijo repetido del último fragmento es el prefijo del primero.
+        let n = residues.len() - closing;
+
+        residues.truncate(n);
+        wrap_features(&mut features, n);
+
+        placements[last].end = n;
+        placements[0].overlap_with_previous = closing;
+
+        junctions.push(Junction {
+            left: last,
+            right: 0,
+            overlap_len: closing,
+            kind: JunctionKind::Detected,
+            product_start: 0,
+            product_end: closing,
+        });
+
+        circular = true;
+    }
+
     Ok(Assembly {
         residues,
         features,
         junctions,
         placements,
+        circular,
     })
+}
+
+/// Recoloca las features tras recortar el producto a `n` bases: lo que
+/// cae en la cola recortada pasa al origen y lo que la cruza se parte en dos rangos.
+fn wrap_features(features: &mut Vec<Feature>, n: usize) {
+    features.retain_mut(|feature| {
+        let before = std::mem::take(&mut feature.ranges);
+        let mut after = Vec::with_capacity(before.len());
+
+        for range in &before {
+            if range.start >= n {
+                after.push(range.start - n..range.end - n);
+            } else if range.end > n {
+                after.push(range.start..n);
+                after.push(0..range.end - n);
+            } else {
+                after.push(range.clone());
+            }
+        }
+
+        let keep = keeps_feature(&before, &after);
+        feature.ranges = after;
+        keep
+    });
 }
 
 fn validate_options(options: &AssemblyOptions) -> Result<(), AssemblyError> {
@@ -596,6 +739,7 @@ pub fn assemble_designed(
         features,
         junctions,
         placements,
+        circular: false,
     })
 }
 
@@ -678,14 +822,25 @@ pub(crate) fn product_document(
     let sequence = Sequence {
         name,
 
-        description: trf!(
-            "Overlap assembly of {fragment_count} fragments",
-            "Ensamblaje por solapamiento de {fragment_count} fragmentos"
-        ),
+        description: if assembly.circular {
+            trf!(
+                "Circular overlap assembly of {fragment_count} fragments",
+                "Ensamblaje circular por solapamiento de {fragment_count} fragmentos"
+            )
+        } else {
+            trf!(
+                "Overlap assembly of {fragment_count} fragments",
+                "Ensamblaje por solapamiento de {fragment_count} fragmentos"
+            )
+        },
 
         kind: SeqKind::Dna,
 
-        topology: Topology::Linear,
+        topology: if assembly.circular {
+            Topology::Circular
+        } else {
+            Topology::Linear
+        },
 
         residues: assembly.residues.clone(),
 
@@ -726,6 +881,214 @@ mod tests {
     }
 
     #[test]
+    fn homology_method_ranges_and_minimums() {
+        let ranges: Vec<_> = HomologyMethod::ALL
+            .iter()
+            .map(|method| {
+                (
+                    *method.overlap_range().start(),
+                    *method.overlap_range().end(),
+                )
+            })
+            .collect();
+
+        assert_eq!(ranges, [(20, 40), (15, 30), (15, 15)]);
+
+        for method in HomologyMethod::ALL {
+            assert_eq!(method.min_overlap(), *method.overlap_range().start());
+            assert!(method.advice().contains(method.label()));
+        }
+    }
+
+    #[test]
+    fn default_options_are_linear_gibson() {
+        let options = AssemblyOptions::default();
+
+        assert!(!options.circular);
+        assert_eq!(options.method, HomologyMethod::Gibson);
+    }
+
+    /// Base pseudoaleatoria determinista: bloques distintos sin solapes accidentales.
+    fn block(seed: u64, len: usize) -> String {
+        let mut state = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+
+        (0..len)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                b"ACGT"[(state >> 33) as usize % 4] as char
+            })
+            .collect()
+    }
+
+    fn circular_options() -> AssemblyOptions {
+        AssemblyOptions {
+            min_overlap: 20,
+            max_overlap: 40,
+            circular: true,
+            ..Default::default()
+        }
+    }
+
+    /// A = H3 X H1, B = H1 Y H2, C = H2 Z H3 (65 pb cada uno).
+    fn ring() -> [Sequence; 3] {
+        let (h1, h2, h3) = (block(1, 25), block(2, 25), block(3, 25));
+
+        [
+            dna("A", &format!("{h3}{}{h1}", block(11, 15))),
+            dna("B", &format!("{h1}{}{h2}", block(12, 15))),
+            dna("C", &format!("{h2}{}{h3}", block(13, 15))),
+        ]
+    }
+
+    fn forward_all(sequences: &[Sequence]) -> Vec<AssemblyFragment<'_>> {
+        sequences.iter().map(AssemblyFragment::forward).collect()
+    }
+
+    #[test]
+    fn three_fragments_close_into_one_circular_product() {
+        let ring = ring();
+        let assembly = assemble(&forward_all(&ring), &circular_options()).expect("circular");
+
+        assert!(assembly.circular);
+        assert_eq!(assembly.len(), 120);
+        assert_eq!(assembly.junctions.len(), 3);
+
+        let closing = &assembly.junctions[2];
+
+        assert_eq!(
+            (closing.left, closing.right, closing.overlap_len),
+            (2, 0, 25)
+        );
+        assert_eq!((closing.product_start, closing.product_end), (0, 25));
+        assert_eq!(assembly.placements[0].overlap_with_previous, 25);
+        assert_eq!(assembly.placements[2].end, 120);
+    }
+
+    #[test]
+    fn circular_product_starts_with_the_first_fragment() {
+        let ring = ring();
+        let assembly = assemble(&forward_all(&ring), &circular_options()).expect("circular");
+
+        assert!(assembly.residues.starts_with(&ring[0].residues));
+        assert_eq!(assembly.placements[0].start, 0);
+    }
+
+    #[test]
+    fn circular_is_refused_without_a_closing_overlap() {
+        let mut ring = ring();
+        let trimmed = ring[2].residues.len() - 25;
+
+        ring[2].residues.truncate(trimmed);
+
+        assert_eq!(
+            assemble(&forward_all(&ring), &circular_options()),
+            Err(AssemblyError::NoClosingOverlap { last: 2, min: 20 })
+        );
+    }
+
+    #[test]
+    fn closing_overlap_consuming_a_fragment_is_refused() {
+        let h = block(5, 30);
+        let a = dna("A", &h);
+        let b = dna("B", &format!("{h}{}", block(6, 30)));
+        let c = dna("C", &h);
+
+        let result = assemble(
+            &[
+                AssemblyFragment::forward(&a),
+                AssemblyFragment::forward(&b),
+                AssemblyFragment::forward(&c),
+            ],
+            &circular_options(),
+        );
+
+        assert!(matches!(
+            result,
+            Err(AssemblyError::FragmentConsumed { .. })
+        ));
+    }
+
+    #[test]
+    fn feature_crossing_the_closing_junction_becomes_two_ranges() {
+        let mut ring = ring();
+
+        // C empieza en 80 y su cola H3 (40..65) se pliega sobre 0..25: 35..50 son
+        // 5 bases del espaciador y 10 de H3.
+        ring[2]
+            .features
+            .push(feature("Cross", 35, 50, Strand::Forward));
+        let assembly = assemble(&forward_all(&ring), &circular_options()).expect("circular");
+        let cross = assembly
+            .features
+            .iter()
+            .find(|f| f.name == "Cross")
+            .expect("kept");
+
+        assert_eq!(cross.ranges, [115..120, 0..10]);
+    }
+
+    #[test]
+    fn feature_inside_the_trimmed_tail_maps_onto_the_origin() {
+        let mut ring = ring();
+
+        ring[2]
+            .features
+            .push(feature("Tail", 45, 55, Strand::Forward));
+        let assembly = assemble(&forward_all(&ring), &circular_options()).expect("circular");
+        let tail = assembly
+            .features
+            .iter()
+            .find(|f| f.name == "Tail")
+            .expect("kept");
+
+        // C empieza en 80 pero su cola de 25 pb (40..65) se plega sobre 0..25.
+        assert_eq!(tail.ranges, [5..15]);
+    }
+
+    #[test]
+    fn linear_assembly_is_unchanged_by_the_circular_option() {
+        let mut ring = ring();
+
+        ring[0].features.push(feature("F", 3, 9, Strand::Forward));
+
+        let fragments = forward_all(&ring[..2]);
+        let default = assemble(&fragments, &AssemblyOptions::default()).expect("default");
+        let explicit = assemble(
+            &fragments,
+            &AssemblyOptions {
+                circular: false,
+                method: HomologyMethod::Gibson,
+                ..Default::default()
+            },
+        )
+        .expect("explicit");
+
+        assert_eq!(default, explicit);
+        assert!(!default.circular);
+        assert_eq!(default.placements[0].overlap_with_previous, 0);
+        assert_eq!(default.junctions.len(), 1);
+    }
+
+    #[test]
+    fn product_document_is_circular_for_a_closed_assembly() {
+        let ring = ring();
+        let fragments = forward_all(&ring);
+        let options = circular_options();
+        let assembly = assemble(&fragments, &options).expect("circular");
+        let provenance =
+            OverlapProvenance::from_assembly(&fragments, &[None, None, None], &assembly, &options)
+                .expect("provenance");
+        let data = product_document(&assembly, provenance, Vec::new(), "Ring".to_owned());
+
+        assert_eq!(data.sequence.topology, Topology::Circular);
+        assert_eq!(data.sequence.residues.len(), 120);
+    }
+
+    #[test]
     fn assembles_two_fragments_without_duplicating_the_overlap() {
         let mut left = dna("Left", "AAAACCCCGGGGTTTT");
 
@@ -745,6 +1108,7 @@ mod tests {
         let options = AssemblyOptions {
             min_overlap: 6,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly = assemble(
@@ -997,6 +1361,7 @@ mod tests {
         let options = AssemblyOptions {
             min_overlap: 4,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly = assemble(
@@ -1040,6 +1405,7 @@ mod tests {
         let options = AssemblyOptions {
             min_overlap: 6,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly = assemble(
@@ -1068,6 +1434,7 @@ mod tests {
         let options = AssemblyOptions {
             min_overlap: 4,
             max_overlap: 8,
+            ..Default::default()
         };
 
         let assembly = assemble(
@@ -1090,6 +1457,7 @@ mod tests {
         let options = AssemblyOptions {
             min_overlap: 4,
             max_overlap: 8,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -1118,6 +1486,7 @@ mod tests {
                 &AssemblyOptions {
                     min_overlap: 5,
                     max_overlap: 8,
+                    ..Default::default()
                 },
             ),
             Err(AssemblyError::NoOverlap {
@@ -1141,6 +1510,7 @@ mod tests {
             &AssemblyOptions {
                 min_overlap: 4,
                 max_overlap: 8,
+                ..Default::default()
             },
         )
         .expect_err("consumed fragment");
@@ -1176,6 +1546,7 @@ mod tests {
                 &AssemblyOptions {
                     min_overlap: 0,
                     max_overlap: 10,
+                    ..Default::default()
                 },
             ),
             Err(AssemblyError::InvalidOptions {
@@ -1196,6 +1567,7 @@ mod tests {
                 &AssemblyOptions {
                     min_overlap: 10,
                     max_overlap: 5,
+                    ..Default::default()
                 },
             ),
             Err(AssemblyError::InvalidOptions {
@@ -1217,6 +1589,7 @@ mod tests {
                 &AssemblyOptions {
                     min_overlap: 1,
                     max_overlap: 8,
+                    ..Default::default()
                 },
             ),
             Err(AssemblyError::EmptyFragment { index: 0 }),
@@ -1233,6 +1606,7 @@ mod tests {
                 &AssemblyOptions {
                     min_overlap: 1,
                     max_overlap: 8,
+                    ..Default::default()
                 },
             ),
             Err(AssemblyError::NotDna { index: 0 }),
@@ -1249,6 +1623,7 @@ mod tests {
                 &AssemblyOptions {
                     min_overlap: 1,
                     max_overlap: 8,
+                    ..Default::default()
                 },
             ),
             Err(AssemblyError::NotLinear { index: 0 }),
@@ -1264,6 +1639,7 @@ mod tests {
                 &AssemblyOptions {
                     min_overlap: 1,
                     max_overlap: 8,
+                    ..Default::default()
                 },
             ),
             Err(AssemblyError::NonAsciiFragment { index: 0 }),
@@ -1305,6 +1681,7 @@ mod tests {
         let options = AssemblyOptions {
             min_overlap: 4,
             max_overlap: 12,
+            ..Default::default()
         };
 
         let assembly = assemble(&fragments, &options).expect("assembly");
