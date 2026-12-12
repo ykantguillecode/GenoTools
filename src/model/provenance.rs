@@ -259,6 +259,27 @@ pub struct CloningProvenance {
 /// Valor de `CloningProvenance::protocol` para los productos Golden Gate.
 pub const GOLDEN_GATE: &str = "golden_gate";
 
+/// Valor de `CloningProvenance::protocol` (gateway_bp).
+pub const GATEWAY_BP: &str = "gateway_bp";
+
+/// Valor de `CloningProvenance::protocol` (gateway_lr).
+pub const GATEWAY_LR: &str = "gateway_lr";
+
+/// Valor de `CloningProvenance::protocol` (ta).
+pub const TA: &str = "ta";
+
+/// Valor de `CloningProvenance::protocol` (gc).
+pub const GC: &str = "gc";
+
+/// Valor de `CloningProvenance::protocol` (topo_ta).
+pub const TOPO_TA: &str = "topo_ta";
+
+/// Valor de `CloningProvenance::protocol` (topo_directional).
+pub const TOPO_DIRECTIONAL: &str = "topo_directional";
+
+/// Valor de `CloningProvenance::protocol` (topo_blunt).
+pub const TOPO_BLUNT: &str = "topo_blunt";
+
 /// Parte (vector o inserto) usada en una clonación.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloningPartRef {
@@ -748,6 +769,43 @@ mod tests {
         assert!(json.contains("\"protocol\":\"golden_gate\""), "{json}");
         let restored: Provenance = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, provenance);
+    }
+
+    #[test]
+    fn gateway_provenance_round_trips_through_json() {
+        for protocol in [GATEWAY_BP, GATEWAY_LR] {
+            let mut c = cloning_sample();
+            c.protocol = Some(protocol.into());
+            c.vector.enzymes.clear();
+            let provenance = Provenance::Cloning(c);
+            let json = serde_json::to_string(&provenance).unwrap();
+            assert!(
+                json.contains(&format!("\"protocol\":\"{protocol}\"")),
+                "{json}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Provenance>(&json).unwrap(),
+                provenance
+            );
+        }
+    }
+
+    #[test]
+    fn overhang_provenance_round_trips_through_json() {
+        for protocol in [TA, GC, TOPO_TA, TOPO_DIRECTIONAL, TOPO_BLUNT] {
+            let mut c = cloning_sample();
+            c.protocol = Some(protocol.into());
+            let provenance = Provenance::Cloning(c);
+            let json = serde_json::to_string(&provenance).unwrap();
+            assert!(
+                json.contains(&format!("\"protocol\":\"{protocol}\"")),
+                "{json}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Provenance>(&json).unwrap(),
+                provenance
+            );
+        }
     }
 
     #[test]

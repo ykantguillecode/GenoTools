@@ -57,6 +57,7 @@ pub enum Command {
     OpenAssembly,
     OpenRestrictionCloning,
     OpenGoldenGate,
+    OpenRecombination,
     OpenMutagenesis,
     SetOrigin,
     ReverseComplementDocument,
@@ -135,6 +136,7 @@ pub const ACTIONS_MENU: &[MenuEntry] = &[
     Cmd(OpenAssembly),
     Cmd(OpenRestrictionCloning),
     Cmd(OpenGoldenGate),
+    Cmd(OpenRecombination),
     Cmd(OpenMutagenesis),
     Cmd(SetOrigin),
     Cmd(ReverseComplementDocument),
@@ -201,6 +203,7 @@ impl Command {
             OpenAssembly => tr!("Overlap PCR assembly…", "PCR por solapamiento…"),
             OpenRestrictionCloning => tr!("Restriction cloning…", "Clonación por restricción…"),
             OpenGoldenGate => tr!("Golden Gate…", "Golden Gate…"),
+            OpenRecombination => tr!("Gateway, TA/GC, TOPO…", "Gateway, TA/GC, TOPO…"),
             OpenMutagenesis => tr!("Site-directed mutagenesis…", "Mutagénesis dirigida…"),
             CreateFeature => tr!("Create feature here…", "Crear feature aquí…"),
             SetOrigin => tr!("Set origin here", "Fijar origen aquí"),
@@ -232,7 +235,7 @@ impl Command {
             ShowPrimers => icons::primer(),
             OpenAlignmentDialog => icons::align(),
             OpenAssembly => icons::assembly(),
-            OpenRestrictionCloning | OpenGoldenGate => icons::enzymes(),
+            OpenRestrictionCloning | OpenGoldenGate | OpenRecombination => icons::enzymes(),
             OpenSequencingDialog => icons::sequencing(),
             OpenSettings => icons::settings(),
             _ => return None,
@@ -288,7 +291,9 @@ impl Command {
             SaveVersionedCopy => st.has_session_path,
             ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.has_doc,
             ToggleProjectPanel => true,
-            OpenAssembly | OpenRestrictionCloning | OpenGoldenGate => st.sequence_docs >= 2,
+            OpenAssembly | OpenRestrictionCloning | OpenGoldenGate | OpenRecombination => {
+                st.sequence_docs >= 2
+            }
             OpenAlignmentDialog => st.sequence_docs >= 1,
             OpenSequencingDialog => true,
         }
@@ -346,6 +351,7 @@ impl Command {
             OpenAssembly => HomeAction::OpenAssembly,
             OpenRestrictionCloning => HomeAction::OpenRestrictionCloning,
             OpenGoldenGate => HomeAction::OpenGoldenGate,
+            OpenRecombination => HomeAction::OpenRecombination,
             OpenMutagenesis => HomeAction::OpenMutagenesis,
             CreateFeature => HomeAction::CreateFeature,
             SetOrigin => HomeAction::SetOrigin,

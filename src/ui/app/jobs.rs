@@ -352,6 +352,54 @@ impl GenoTools {
         }
     }
 
+    pub(super) fn recombination_dialog(&mut self, ctx: &egui::Context) {
+        if !self.recombination.open {
+            return;
+        }
+
+        let output = {
+            let candidates: Vec<assembly_page::Candidate<'_>> = self
+                .tabs
+                .iter()
+                .filter_map(|value| match value {
+                    Tab::Sequence(document) => Some(assembly_page::Candidate {
+                        doc: document.id,
+                        sequence: &document.data.sequence,
+                        source: document.storage.source.clone(),
+                        primers: &document.data.primers,
+                        reaction: document.data.reaction,
+                        revision: document.history.version,
+                    }),
+
+                    _ => None,
+                })
+                .collect();
+
+            recombination_page::show(ctx, &candidates, &mut self.recombination)
+        };
+
+        if let Some(RecombinationAction::Create(data)) = output {
+            let name = self.available_document_name(&data.sequence.name);
+
+            let mut document = Document::from_data(*data);
+
+            document.data.sequence.name = name;
+
+            self.tabs.push(Tab::sequence(document));
+
+            self.active = self.tabs.len() - 1;
+
+            self.error = None;
+            self.notice = Some(
+                tr!(
+                    "Recombination product opened in a new tab.",
+                    "Producto de recombinación abierto en una pestaña nueva."
+                )
+                .to_owned(),
+            );
+        }
+    }
+
     pub(super) fn alignment_dialog(&mut self, ctx: &egui::Context) {
         if !self.alignment_dialog.open {
             return;

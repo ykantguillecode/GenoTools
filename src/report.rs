@@ -1,7 +1,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::model::provenance::{GOLDEN_GATE, PrimerRef};
+use crate::model::provenance::{
+    GATEWAY_BP, GATEWAY_LR, GC, GOLDEN_GATE, PrimerRef, TA, TOPO_BLUNT, TOPO_DIRECTIONAL, TOPO_TA,
+};
 use crate::model::{DocumentData, Provenance, SeqKind};
 
 pub fn markdown(data: &DocumentData) -> String {
@@ -320,6 +322,28 @@ fn provenance_markdown(provenance: &Provenance) -> String {
                     "- Method: Golden Gate (Type IIS) cloning\n",
                     "- Método: clonación Golden Gate (Tipo IIS)\n"
                 ),
+                Some(GATEWAY_BP) => tr!(
+                    "- Method: Gateway BP recombination\n",
+                    "- Método: recombinación Gateway BP\n"
+                ),
+                Some(GATEWAY_LR) => tr!(
+                    "- Method: Gateway LR recombination\n",
+                    "- Método: recombinación Gateway LR\n"
+                ),
+                Some(TA) => tr!("- Method: TA cloning\n", "- Método: clonación TA\n"),
+                Some(GC) => tr!("- Method: GC cloning\n", "- Método: clonación GC\n"),
+                Some(TOPO_TA) => tr!(
+                    "- Method: TOPO TA cloning\n",
+                    "- Método: clonación TOPO TA\n"
+                ),
+                Some(TOPO_DIRECTIONAL) => tr!(
+                    "- Method: Directional TOPO cloning\n",
+                    "- Método: clonación TOPO direccional\n"
+                ),
+                Some(TOPO_BLUNT) => tr!(
+                    "- Method: Blunt TOPO cloning\n",
+                    "- Método: clonación TOPO de extremos romos\n"
+                ),
                 _ => tr!(
                     "- Method: Restriction-ligation cloning\n",
                     "- Método: clonación por restricción y ligación\n"
@@ -360,13 +384,18 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             );
 
             for (role, part) in parts {
+                let enzymes = if part.enzymes.is_empty() {
+                    "—".to_owned()
+                } else {
+                    part.enzymes.join(", ")
+                };
                 output.push_str(&format!(
                     "| {} | {} | {} | {} bp | {} | {}+{} | {} | `{}` |\n",
                     role,
                     part.name,
                     part.topology.label(),
                     part.length,
-                    part.enzymes.join(", "),
+                    enzymes,
                     part.fragment_start + 1,
                     part.fragment_len,
                     part.orientation.label(),
@@ -736,6 +765,81 @@ mod tests {
         crate::i18n::set_lang(crate::i18n::Lang::En);
         assert!(es.contains("- Método: clonación Golden Gate (Tipo IIS)"));
         assert!(!es.contains("Restriction-ligation"));
+    }
+
+    fn cloning_data(protocol: Option<&str>, enzymes: &[&str]) -> DocumentData {
+        let part = |name: &str| CloningPartRef {
+            name: name.into(),
+            topology: Topology::Linear,
+            length: 40,
+            source: None,
+            fingerprint: "0123456789abcdef".into(),
+            enzymes: enzymes.iter().map(|e| e.to_string()).collect(),
+            fragment_start: 6,
+            fragment_len: 30,
+            orientation: crate::analysis::overlap::Orientation::Forward,
+        };
+        let mut data = DocumentData::new(Sequence::new_empty(SeqKind::Dna));
+        data.provenance = Some(Provenance::Cloning(CloningProvenance {
+            created_at: "2026-01-01T00:00:00Z".into(),
+            application: "0.1.0".into(),
+            vector: part("pVec"),
+            inserts: vec![part("gene")],
+            junctions: Vec::new(),
+            product_len: 70,
+            topology: Topology::Circular,
+            dropped_features: Vec::new(),
+            protocol: protocol.map(Into::into),
+        }));
+        data
+    }
+
+    #[test]
+    fn report_names_each_recombination_protocol() {
+        let cases = [
+            (
+                GATEWAY_BP,
+                "- Method: Gateway BP recombination",
+                "- Método: recombinación Gateway BP",
+            ),
+            (
+                GATEWAY_LR,
+                "- Method: Gateway LR recombination",
+                "- Método: recombinación Gateway LR",
+            ),
+            (TA, "- Method: TA cloning", "- Método: clonación TA"),
+            (GC, "- Method: GC cloning", "- Método: clonación GC"),
+            (
+                TOPO_TA,
+                "- Method: TOPO TA cloning",
+                "- Método: clonación TOPO TA",
+            ),
+            (
+                TOPO_DIRECTIONAL,
+                "- Method: Directional TOPO cloning",
+                "- Método: clonación TOPO direccional",
+            ),
+            (
+                TOPO_BLUNT,
+                "- Method: Blunt TOPO cloning",
+                "- Método: clonación TOPO de extremos romos",
+            ),
+        ];
+        for (protocol, en, es) in cases {
+            let data = cloning_data(Some(protocol), &[]);
+            assert!(markdown(&data).contains(&format!("{en}\n")), "{protocol}");
+            crate::i18n::set_lang(crate::i18n::Lang::Es);
+            let spanish = markdown(&data);
+            crate::i18n::set_lang(crate::i18n::Lang::En);
+            assert!(spanish.contains(&format!("{es}\n")), "{protocol}");
+            assert!(!spanish.contains("Restriction-ligation"), "{protocol}");
+        }
+    }
+
+    #[test]
+    fn parts_without_enzymes_render_an_empty_column() {
+        let report = markdown(&cloning_data(Some(GATEWAY_BP), &[]));
+        assert!(report.contains("| — | 7+30 |"), "{report}");
     }
 
     #[test]

@@ -30,6 +30,7 @@ pub enum HomeAction {
     OpenAssembly,
     OpenRestrictionCloning,
     OpenGoldenGate,
+    OpenRecombination,
     OpenAlignmentDialog,
     OpenSequencingDialog,
     OpenRecentFile(PathBuf),
