@@ -304,6 +304,54 @@ impl GenoTools {
         }
     }
 
+    pub(super) fn golden_gate_dialog(&mut self, ctx: &egui::Context) {
+        if !self.golden_gate.open {
+            return;
+        }
+
+        let output = {
+            let candidates: Vec<assembly_page::Candidate<'_>> = self
+                .tabs
+                .iter()
+                .filter_map(|value| match value {
+                    Tab::Sequence(document) => Some(assembly_page::Candidate {
+                        doc: document.id,
+                        sequence: &document.data.sequence,
+                        source: document.storage.source.clone(),
+                        primers: &document.data.primers,
+                        reaction: document.data.reaction,
+                        revision: document.history.version,
+                    }),
+
+                    _ => None,
+                })
+                .collect();
+
+            golden_gate_page::show(ctx, &candidates, &mut self.golden_gate)
+        };
+
+        if let Some(GoldenGateAction::Create(data)) = output {
+            let name = self.available_document_name(&data.sequence.name);
+
+            let mut document = Document::from_data(*data);
+
+            document.data.sequence.name = name;
+
+            self.tabs.push(Tab::sequence(document));
+
+            self.active = self.tabs.len() - 1;
+
+            self.error = None;
+            self.notice = Some(
+                tr!(
+                    "Golden Gate product opened in a new tab.",
+                    "Producto Golden Gate abierto en una pestaña nueva."
+                )
+                .to_owned(),
+            );
+        }
+    }
+
     pub(super) fn alignment_dialog(&mut self, ctx: &egui::Context) {
         if !self.alignment_dialog.open {
             return;

@@ -4,6 +4,7 @@ pub mod alignment_results_page;
 pub mod app;
 pub mod assembly_page;
 pub mod cloning_page;
+pub mod golden_gate_page;
 pub mod charts;
 pub mod chromatogram_viewer;
 pub mod colors;

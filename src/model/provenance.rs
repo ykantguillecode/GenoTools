@@ -250,7 +250,14 @@ pub struct CloningProvenance {
     /// Rasgos que no caben en el producto (cortados por un sitio).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dropped_features: Vec<String>,
+
+    /// Protocolo concreto (`GOLDEN_GATE`); `None` en la clonación por restricción clásica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
+
+/// Valor de `CloningProvenance::protocol` para los productos Golden Gate.
+pub const GOLDEN_GATE: &str = "golden_gate";
 
 /// Parte (vector o inserto) usada en una clonación.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -715,6 +722,7 @@ mod tests {
             product_len: 70,
             topology: Topology::Circular,
             dropped_features: vec!["across-cut".into()],
+            protocol: None,
         }
     }
 
@@ -729,6 +737,28 @@ mod tests {
         let restored: Provenance = serde_json::from_str(&json).unwrap();
 
         assert_eq!(restored, provenance);
+    }
+
+    #[test]
+    fn golden_gate_provenance_round_trips_through_json() {
+        let mut c = cloning_sample();
+        c.protocol = Some(GOLDEN_GATE.into());
+        let provenance = Provenance::Cloning(c);
+        let json = serde_json::to_string(&provenance).unwrap();
+        assert!(json.contains("\"protocol\":\"golden_gate\""), "{json}");
+        let restored: Provenance = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, provenance);
+    }
+
+    #[test]
+    fn cloning_provenance_without_protocol_still_loads() {
+        let json = serde_json::to_string(&Provenance::Cloning(cloning_sample())).unwrap();
+        assert!(!json.contains("protocol"), "{json}");
+        let restored: Provenance = serde_json::from_str(&json).unwrap();
+        match restored {
+            Provenance::Cloning(c) => assert_eq!(c.protocol, None),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

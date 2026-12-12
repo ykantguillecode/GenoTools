@@ -692,6 +692,10 @@ impl eframe::App for GenoTools {
                 self.cloning.open();
             }
 
+            HomeAction::OpenGoldenGate => {
+                self.golden_gate.open();
+            }
+
             HomeAction::OpenAlignmentDialog => {
                 self.alignment_dialog.open();
             }
@@ -933,6 +937,7 @@ impl eframe::App for GenoTools {
         self.quit_dialog(&ctx);
         self.assembly_dialog(&ctx);
         self.cloning_dialog(&ctx);
+        self.golden_gate_dialog(&ctx);
         self.alignment_dialog(&ctx);
         self.sequencing_dialog(&ctx);
         self.read_compare_dialog(&ctx);
