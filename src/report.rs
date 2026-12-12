@@ -218,6 +218,21 @@ fn provenance_markdown(provenance: &Provenance) -> String {
                 overlap.parameters.max_overlap,
             ));
 
+            let method = overlap.parameters.method.label();
+            let topology = if overlap.parameters.circular {
+                crate::model::Topology::Circular
+            } else {
+                crate::model::Topology::Linear
+            }
+            .label();
+
+            output.push_str(&trf!(
+                "- Method: {} · Product topology: {}\n",
+                "- Método: {} · Topología del producto: {}\n",
+                method,
+                topology,
+            ));
+
             output.push_str(tr!(
                 "- Fragments, in assembly order:\n",
                 "- Fragmentos, en orden de ensamblaje:\n"
@@ -618,6 +633,8 @@ mod tests {
             parameters: OverlapParameters {
                 min_overlap: 4,
                 max_overlap: 12,
+                circular: false,
+                method: Default::default(),
             },
             product_len: 20,
             external_primers: None,
@@ -625,6 +642,25 @@ mod tests {
         }));
 
         data
+    }
+
+    #[test]
+    fn report_mentions_the_homology_method_and_topology() {
+        let mut data = overlap_document();
+
+        if let Some(Provenance::Overlap(overlap)) = &mut data.provenance {
+            overlap.parameters.circular = true;
+            overlap.parameters.method = crate::analysis::overlap::HomologyMethod::NebuilderHifi;
+        }
+
+        assert!(markdown(&data).contains("- Method: NEBuilder HiFi · Product topology: circular"));
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let es = markdown(&data);
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+
+        assert!(es.contains("- Método: NEBuilder HiFi · Topología del producto: circular"));
+        assert!(markdown(&overlap_document()).contains("Product topology: linear"));
     }
 
     #[test]

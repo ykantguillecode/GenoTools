@@ -245,7 +245,7 @@ pub fn design_internal_primers(
         .to_owned());
     }
 
-    if assembly.junctions.len() + 1 != fragments.len()
+    if assembly.junctions.len() + 1 != fragments.len() + usize::from(assembly.circular)
         || assembly.placements.len() != fragments.len()
     {
         return Err(tr!(
@@ -260,6 +260,11 @@ pub fn design_internal_primers(
     let mut primers = Vec::new();
 
     for (junction_index, junction) in assembly.junctions.iter().enumerate() {
+        // shortcut: the closing junction gets no designed primers; upgrade if users ask for closing-junction primer design.
+        if assembly.circular && junction.right == 0 {
+            continue;
+        }
+
         let left_index = junction.left;
         let right_index = junction.right;
 
@@ -644,6 +649,7 @@ mod tests {
             &AssemblyOptions {
                 min_overlap: 4,
                 max_overlap: 4,
+                ..Default::default()
             },
         )
         .expect("assembly");
@@ -671,6 +677,44 @@ mod tests {
         assert_eq!(forward.primer.tail(), "GGGG");
         assert_eq!(forward.primer.sequence, "GGGGTTTT");
         assert_eq!(reverse.primer.sequence, "CCCCGGGG");
+    }
+
+    #[test]
+    fn internal_primers_skip_the_closing_junction() {
+        let (h1, h2, h3) = ("ACGGTCAT", "TGCCATGA", "GATCCTAG");
+        let a = dna("A", &format!("{h3}CATGCGAT{h1}"));
+        let b = dna("B", &format!("{h1}GGTAACCT{h2}"));
+        let c = dna("C", &format!("{h2}TCAGGCTA{h3}"));
+
+        let fragments = [
+            AssemblyFragment::forward(&a),
+            AssemblyFragment::forward(&b),
+            AssemblyFragment::forward(&c),
+        ];
+
+        let assembly = overlap::assemble(
+            &fragments,
+            &AssemblyOptions {
+                min_overlap: 8,
+                max_overlap: 8,
+                circular: true,
+                ..Default::default()
+            },
+        )
+        .expect("circular assembly");
+
+        assert_eq!(assembly.junctions.len(), 3);
+
+        let primers = design_internal_primers(
+            &fragments,
+            &assembly,
+            &TmParams::default(),
+            &permissive_options(),
+        )
+        .expect("internal primers");
+
+        assert!(!primers.is_empty());
+        assert!(primers.iter().all(|primer| primer.junction < 2));
     }
 
     #[test]
@@ -804,6 +848,7 @@ mod tests {
             &AssemblyOptions {
                 min_overlap: 4,
                 max_overlap: 4,
+                ..Default::default()
             },
         )
         .expect("assembly");
@@ -842,6 +887,7 @@ mod tests {
             &AssemblyOptions {
                 min_overlap: 4,
                 max_overlap: 4,
+                ..Default::default()
             },
         )
         .expect("assembly");
@@ -890,6 +936,7 @@ mod tests {
             &AssemblyOptions {
                 min_overlap: 4,
                 max_overlap: 4,
+                ..Default::default()
             },
         )
         .expect("assembly");
@@ -926,6 +973,7 @@ mod tests {
             &AssemblyOptions {
                 min_overlap: 4,
                 max_overlap: 4,
+                ..Default::default()
             },
         )
         .expect("assembly");
