@@ -291,6 +291,8 @@ Closes `feature-gaps.md` G6 and gives Gibson / NEBuilder HiFi / In-Fusion.
 
 ## Phase 5 — History view and collections (L)
 
+**Status: done** (history tree, ancestors embedded in `.grsx`, Trim history). Collections deferred: documents live inside `.grsx` sessions rather than as files, so a list of uids resolves only by opening the session that holds them; a real collection needs a named session plus document names (a separate item). History colours are out (no per-base provenance is recorded). See `docs/phase5-history-spec.md`.
+
 Depends on Phases 1-4 producing real provenance chains.
 
 - **Goal**: see where a construct came from, several generations back, and jump to any ancestor.

@@ -21,6 +21,7 @@ pub mod feature_editor;
 pub mod feature_menu;
 pub mod features_page;
 pub mod fonts;
+pub mod history_page;
 pub mod home;
 pub mod icons;
 pub mod job;

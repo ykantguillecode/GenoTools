@@ -266,7 +266,11 @@ impl Document {
     /// Construye un documento a partir de sus datos.
     ///
     /// No presupone que esos datos estén guardados.
-    pub fn from_data(data: DocumentData) -> Self {
+    pub fn from_data(mut data: DocumentData) -> Self {
+        if data.uid.is_none() {
+            data.uid = Some(crate::model::provenance::new_uid(&data.sequence.residues));
+        }
+
         let mut view = SeqViewState::new(&data.sequence);
 
         view.layers.orfs &= data.sequence.len() <= AUTO_DIGEST_LIMIT;
@@ -348,7 +352,9 @@ impl Document {
     }
 
     pub fn duplicate(&self) -> Self {
-        let mut duplicate = Self::from_data(self.data.clone());
+        let mut data = self.data.clone();
+        data.uid = None; // a duplicate is a new document: from_data gives it its own uid
+        let mut duplicate = Self::from_data(data);
         duplicate.apply_workspace(&self.workspace());
         duplicate
     }
@@ -984,6 +990,10 @@ pub struct SeqViewState {
     pub(crate) mutagenesis: Option<crate::ui::mutagenesis::MutagenesisState>,
 
     pub request_tab: Option<DocTab>,
+
+    /// Árbol de linaje; la aplicación lo rellena solo con la pestaña History visible. No se guarda.
+    pub(crate) history: Vec<crate::ui::history_page::HistoryNode>,
+    pub(crate) history_action: Option<crate::ui::history_page::HistoryAction>,
 }
 
 impl SeqViewState {
@@ -1057,6 +1067,8 @@ impl SeqViewState {
             mutagenesis: None,
 
             request_tab: None,
+            history: Vec::new(),
+            history_action: None,
         }
     }
 
@@ -1195,13 +1207,14 @@ pub fn save_documents(
     path: impl Into<PathBuf>,
     documents: &[&Document],
     active_document: Option<usize>,
+    ancestors: &[crate::session::AncestorBlob],
 ) -> Result<(), crate::session::SessionSaveError> {
     let snapshots: Vec<StoredDocument> = documents
         .iter()
         .map(|document| StoredDocument::from_document(document))
         .collect();
 
-    crate::session::save_session(path, &snapshots, active_document)
+    crate::session::save_session(path, &snapshots, active_document, ancestors)
 }
 
 // ---------- Reconstrucción de análisis ----------
@@ -1335,7 +1348,8 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         &document.data.reaction,
     );
 
-    doc_tabs::view_tabs(ui, &mut document.view.tab);
+    let with_history = !document.data.parents.is_empty();
+    doc_tabs::view_tabs(ui, &mut document.view.tab, with_history);
 
     if matches!(document.view.tab, DocTab::Map | DocTab::Sequence) {
         let strip = display_panel::side_strip(ui, &document.data.sequence, &mut document.view);
@@ -1423,6 +1437,10 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
 
                     DocTab::Primers => {
                         primers_page::show(ui, data, view, &mut derived.primer_sites);
+                    }
+
+                    DocTab::History => {
+                        view.history_action = crate::ui::history_page::show(ui, &view.history);
                     }
                 }
             });
@@ -1624,6 +1642,28 @@ mod tests {
         sequence.residues = "ATGAAACCCTAA".to_owned();
 
         sequence
+    }
+
+    #[test]
+    fn new_document_gets_a_uid() {
+        let first = Document::new(sequence());
+        let second = Document::new(sequence());
+
+        assert!(first.data.uid.is_some());
+        assert_ne!(first.data.uid, second.data.uid);
+    }
+
+    #[test]
+    fn loading_a_document_without_uid_assigns_one_and_stays_clean() {
+        let data = DocumentData::new(sequence());
+        let saved = data.clone();
+        assert!(saved.uid.is_none());
+
+        let mut document = Document::from_data(data);
+        document.storage.saved_content = Some(saved);
+
+        assert!(document.data.uid.is_some());
+        assert!(!document.is_dirty());
     }
 
     #[test]
@@ -1951,6 +1991,7 @@ mod tests {
         document.storage.export_path = Some(PathBuf::from("source.gb"));
 
         let mut duplicate = document.duplicate();
+        assert_ne!(duplicate.data.uid, document.data.uid);
         assert!(duplicate.data.same_content(&document.data));
         assert!(duplicate.storage.save_path.is_none());
         assert!(duplicate.storage.export_path.is_none());

@@ -5,6 +5,7 @@
 //! Las sesiones anteriores, sin este campo, siguen siendo válidas.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -554,6 +555,96 @@ impl From<&AssemblyOptions> for OverlapParameters {
     }
 }
 
+/// Documento del que deriva otro: la referencia guardada y, si se conoce, su `uid`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParentRef {
+    /// Identidad del documento padre; `None` si no estaba abierto al crear el producto.
+    #[serde(default)]
+    pub uid: Option<String>,
+
+    pub reference: TemplateRef,
+
+    /// Nodo frontera tras recortar el historial.
+    #[serde(default)]
+    pub trimmed: bool,
+}
+
+/// Identificador único de un documento: marca de tiempo, contador de proceso y contenido.
+///
+/// El contador evita colisiones al duplicar un documento dentro del mismo segundo.
+pub fn new_uid(residues: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+
+    fingerprint(&format!("{}|{n}|{residues}", utc_timestamp()))
+}
+
+/// Nombre en inglés de la operación; se traduce al mostrarlo.
+pub fn operation_label(p: &Provenance) -> &'static str {
+    match p {
+        Provenance::Pcr(_) => "PCR",
+        Provenance::Overlap(_) => "Overlap assembly",
+        Provenance::Cloning(c) => match c.protocol.as_deref() {
+            Some(GOLDEN_GATE) => "Golden Gate",
+            Some(GATEWAY_BP | GATEWAY_LR) => "Gateway BP/LR",
+            Some(TA | GC) => "TA/GC cloning",
+            Some(TOPO_TA | TOPO_DIRECTIONAL | TOPO_BLUNT) => "TOPO cloning",
+            _ => "Restriction cloning",
+        },
+        Provenance::Unknown => "Unknown",
+    }
+}
+
+/// Marca temporal de creación; vacía si la operación es desconocida.
+pub fn created_at(p: &Provenance) -> &str {
+    match p {
+        Provenance::Pcr(v) => &v.created_at,
+        Provenance::Overlap(v) => &v.created_at,
+        Provenance::Cloning(v) => &v.created_at,
+        Provenance::Unknown => "",
+    }
+}
+
+/// Padres deducidos solo de la procedencia (sin `uid`).
+pub fn parent_refs(p: &Provenance) -> Vec<ParentRef> {
+    let parent = |reference: TemplateRef| ParentRef {
+        uid: None,
+        reference,
+        trimmed: false,
+    };
+
+    match p {
+        Provenance::Pcr(v) => vec![parent(v.template.clone())],
+        Provenance::Overlap(v) => v
+            .fragments
+            .iter()
+            .map(|f| {
+                parent(TemplateRef {
+                    name: f.name.clone(),
+                    topology: f.topology,
+                    length: f.length,
+                    source: f.source.clone(),
+                    fingerprint: f.fingerprint.clone(),
+                })
+            })
+            .collect(),
+        Provenance::Cloning(v) => std::iter::once(&v.vector)
+            .chain(&v.inserts)
+            .map(|f| {
+                parent(TemplateRef {
+                    name: f.name.clone(),
+                    topology: f.topology,
+                    length: f.length,
+                    source: f.source.clone(),
+                    fingerprint: f.fingerprint.clone(),
+                })
+            })
+            .collect(),
+        Provenance::Unknown => Vec::new(),
+    }
+}
+
 /// Huella FNV-1a de 64 bits de una secuencia, en hexadecimal.
 ///
 /// Conserva mayúsculas y minúsculas para distinguir plantillas que solo
@@ -1002,6 +1093,56 @@ mod tests {
         let restored: Provenance = serde_json::from_str(&json).unwrap();
 
         assert_eq!(restored, provenance);
+    }
+
+    #[test]
+    fn uid_differs_for_documents_created_in_the_same_second() {
+        assert_ne!(new_uid("ACGT"), new_uid("ACGT"));
+    }
+
+    #[test]
+    fn parent_refs_cover_every_cloning_part() {
+        let mut c = cloning_sample();
+        let mut second = c.inserts[0].clone();
+        second.name = "ins2".into();
+        second.fingerprint = fingerprint("ins2");
+        c.inserts.push(second);
+
+        let refs = parent_refs(&Provenance::Cloning(c));
+        let names: Vec<_> = refs.iter().map(|r| r.reference.name.as_str()).collect();
+
+        assert_eq!(names, ["vec", "ins", "ins2"]);
+        assert!(refs.iter().all(|r| r.uid.is_none() && !r.trimmed));
+        assert_eq!(refs[1].reference.fingerprint, fingerprint("ins"));
+
+        let pcr = parent_refs(&Provenance::Pcr(sample()));
+        assert_eq!(pcr.len(), 1);
+        assert_eq!(pcr[0].reference.name, "Template");
+
+        assert!(parent_refs(&Provenance::Unknown).is_empty());
+    }
+
+    #[test]
+    fn operation_label_names_each_protocol() {
+        let label = |protocol: Option<&str>| {
+            let mut c = cloning_sample();
+            c.protocol = protocol.map(str::to_owned);
+            operation_label(&Provenance::Cloning(c))
+        };
+
+        assert_eq!(label(None), "Restriction cloning");
+        assert_eq!(label(Some(GOLDEN_GATE)), "Golden Gate");
+        assert_eq!(label(Some(GATEWAY_BP)), "Gateway BP/LR");
+        assert_eq!(label(Some(GATEWAY_LR)), "Gateway BP/LR");
+        assert_eq!(label(Some(TA)), "TA/GC cloning");
+        assert_eq!(label(Some(GC)), "TA/GC cloning");
+        assert_eq!(label(Some(TOPO_TA)), "TOPO cloning");
+        assert_eq!(label(Some(TOPO_DIRECTIONAL)), "TOPO cloning");
+        assert_eq!(label(Some(TOPO_BLUNT)), "TOPO cloning");
+        assert_eq!(operation_label(&Provenance::Pcr(sample())), "PCR");
+        assert_eq!(operation_label(&Provenance::Unknown), "Unknown");
+        assert_eq!(created_at(&Provenance::Unknown), "");
+        assert!(!created_at(&Provenance::Pcr(sample())).is_empty());
     }
 
     #[test]

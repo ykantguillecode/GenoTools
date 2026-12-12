@@ -146,6 +146,7 @@ impl GenoTools {
                             path: build.path,
                             documents: build.snapshots,
                             active_index,
+                            ancestors: self.ancestor_closure_of(&docs),
                         },
                     )));
                     ctx.request_repaint_after(Duration::from_secs(1));
@@ -243,8 +244,9 @@ impl GenoTools {
             Ok(LoadedSession {
                 documents,
                 active_document,
-                ..
+                ancestors,
             }) => {
+                self.ancestors = ancestors.into_iter().map(|a| (a.uid, a.data)).collect();
                 self.tabs.retain(|tab| matches!(tab, Tab::Home));
                 self.pending_close = None;
                 self.pending_export = None;
@@ -308,7 +310,7 @@ impl GenoTools {
             Ok(LoadedSession {
                 documents,
                 active_document,
-                ..
+                ancestors,
             }) => {
                 if documents.is_empty() {
                     self.error = Some(
@@ -325,6 +327,7 @@ impl GenoTools {
                 self.error = None;
                 self.notice = None;
                 self.feature_alignment_cache.clear();
+                self.ancestors = ancestors.into_iter().map(|a| (a.uid, a.data)).collect();
 
                 // Conservamos Home y sustituimos los documentos abiertos
                 // por los contenidos en la sesión.
@@ -502,7 +505,12 @@ impl GenoTools {
         let active_index = self.active_session_index();
         let document_refs: Vec<&Document> = self.session_documents();
 
-        crate::ui::seqview::save_documents(&path, &document_refs, active_index)?;
+        crate::ui::seqview::save_documents(
+            &path,
+            &document_refs,
+            active_index,
+            &self.ancestor_closure_of(&document_refs),
+        )?;
 
         for document in self.tabs.iter_mut().filter_map(|tab| match tab {
             Tab::Sequence(document) => Some(document),
@@ -619,7 +627,12 @@ impl GenoTools {
                 .collect();
             let active_document = all_indices.iter().position(|&index| index == self.active);
 
-            match crate::ui::seqview::save_documents(&path, &documents, active_document) {
+            match crate::ui::seqview::save_documents(
+                &path,
+                &documents,
+                active_document,
+                &self.ancestor_closure_of(&documents),
+            ) {
                 Ok(()) => {
                     for index in dirty_indices {
                         if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {

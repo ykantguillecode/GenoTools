@@ -39,6 +39,7 @@ use crate::{export, formats};
 use crate::session::{self, LoadedSession, SessionSaveError};
 
 mod documents;
+mod history;
 mod jobs;
 mod layout;
 mod session_actions;
@@ -71,7 +72,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    fn sequence(document: Document) -> Self {
+    pub(crate) fn sequence(document: Document) -> Self {
         Self::Sequence(Box::new(document))
     }
 
@@ -192,6 +193,9 @@ pub struct GenoTools {
     /// Resultados de alineamientos de features ya calculados para las
     /// revisiones actuales de los documentos.
     feature_alignment_cache: Vec<CachedFeatureAlignments>,
+
+    /// Ancestros no abiertos (de sesiones cargadas o pestañas cerradas), por uid.
+    pub(crate) ancestors: std::collections::HashMap<String, crate::model::DocumentData>,
 
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -338,6 +342,8 @@ impl GenoTools {
 
             feature_alignment_cache: Vec::new(),
 
+            ancestors: Default::default(),
+
             tabs: vec![Tab::Home],
 
             active: 0,
@@ -438,6 +444,6 @@ impl Default for GenoTools {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod ui_tests;

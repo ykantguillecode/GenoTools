@@ -15,7 +15,7 @@ use crate::analysis::tm::TmParams;
 
 use super::Sequence;
 use super::primer::Primer;
-use super::provenance::Provenance;
+use super::provenance::{ParentRef, Provenance};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocumentData {
@@ -32,6 +32,14 @@ pub struct DocumentData {
     /// Las sesiones anteriores sin este campo se cargan con `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Provenance>,
+
+    /// Identidad estable del documento; se asigna en `Document::from_data`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+
+    /// Documentos de los que deriva.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<ParentRef>,
 }
 
 impl DocumentData {
@@ -41,10 +49,14 @@ impl DocumentData {
             primers: Vec::new(),
             reaction: TmParams::default(),
             provenance: None,
+            uid: None,
+            parents: Vec::new(),
         }
     }
 
     /// Compara todos los datos propios del documento.
+    ///
+    /// `uid` y `parents` son identidad y linaje, no contenido.
     ///
     /// Excluye los avisos temporales de Sequence.
     /// No normaliza ni modifica las secuencias.
@@ -79,6 +91,22 @@ mod tests {
             tail_len: 0,
             color: None,
         }
+    }
+
+    #[test]
+    fn uid_and_parents_are_not_content() {
+        let first = document();
+        let mut second = first.clone();
+
+        second.uid = Some("abc".to_owned());
+        second.parents.push(ParentRef {
+            uid: None,
+            reference: crate::model::provenance::TemplateRef::new(&first.sequence, None),
+            trimmed: false,
+        });
+
+        assert!(first.same_content(&second));
+        assert!(!serde_json::to_string(&first).unwrap().contains("uid"));
     }
 
     #[test]

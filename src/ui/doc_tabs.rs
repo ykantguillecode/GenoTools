@@ -13,16 +13,18 @@ pub enum DocTab {
     Enzymes,
     Digest,
     Primers,
+    History,
 }
 
 impl DocTab {
     /// Tabs shown in the bottom view tabs (excludes Digest per design)
-    const SELECTOR: [DocTab; 5] = [
+    const SELECTOR: [DocTab; 6] = [
         DocTab::Map,
         DocTab::Sequence,
         DocTab::Features,
         DocTab::Enzymes,
         DocTab::Primers,
+        DocTab::History,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -33,12 +35,14 @@ impl DocTab {
             DocTab::Enzymes => tr!("Enzymes", "Enzimas"),
             DocTab::Digest => tr!("Digest", "Digesto"),
             DocTab::Primers => tr!("Primers", "Primers"),
+            DocTab::History => tr!("History", "Historial"),
         }
     }
 }
 
 /// Barra inferior con las vistas del documento.
-pub fn view_tabs(ui: &mut egui::Ui, current: &mut DocTab) {
+/// `with_history`: the History tab only appears for documents that have a lineage.
+pub fn view_tabs(ui: &mut egui::Ui, current: &mut DocTab, with_history: bool) {
     let p = palette(ui);
     egui::Panel::bottom("doc_view_tabs")
         .exact_size(VIEW_TABS_H)
@@ -49,6 +53,9 @@ pub fn view_tabs(ui: &mut egui::Ui, current: &mut DocTab) {
             ui.horizontal(|ui| {
                 ui.add_space(spacing::SP_SM);
                 for tab in DocTab::SELECTOR {
+                    if tab == DocTab::History && !with_history && *current != DocTab::History {
+                        continue;
+                    }
                     view_tab(ui, tab, current);
                 }
             });

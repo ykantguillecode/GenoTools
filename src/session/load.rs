@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::{
     MANIFEST_ENTRY,
     container::{SessionContainer, SessionReadError, SessionReader},
-    grsx::StoredDocument,
+    grsx::{AncestorBlob, StoredDocument},
     manifest::SessionManifest,
 };
 
@@ -14,6 +14,8 @@ pub struct LoadedSession {
     pub documents: Vec<StoredDocument>,
 
     pub active_document: Option<usize>,
+
+    pub ancestors: Vec<AncestorBlob>,
 }
 
 #[derive(Debug)]
@@ -141,8 +143,30 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
         documents.push(stored);
     }
 
+    // Un ancestro ausente o corrupto no impide abrir la sesión.
+    let ancestors = manifest
+        .ancestors
+        .iter()
+        .filter_map(|ancestor| {
+            let text = reader.read_text(&ancestor.entry).ok()?;
+            let data = serde_json::from_str(&text).ok()?;
+            let stored = StoredDocument {
+                data,
+                storage: Default::default(),
+                workspace: None,
+            };
+
+            Some(AncestorBlob {
+                uid: ancestor.uid.clone(),
+                data: stored.validated_data().ok()?,
+            })
+        })
+        .collect();
+
     Ok(LoadedSession {
         documents,
+
+        ancestors,
 
         active_document: manifest.active_document,
     })
@@ -241,7 +265,7 @@ mod tests {
 
         let second = document("Second");
 
-        save_documents(&path, &[&first, &second], Some(1)).unwrap();
+        save_documents(&path, &[&first, &second], Some(1), &[]).unwrap();
 
         let loaded = load_session(&path).unwrap();
 
@@ -270,7 +294,7 @@ mod tests {
 
         let first = document("First");
 
-        save_documents(&path, &[&first], None).unwrap();
+        save_documents(&path, &[&first], None, &[]).unwrap();
 
         let mut writer = SessionWriter::new(std::fs::File::create(&path).unwrap()).unwrap();
 
@@ -302,7 +326,7 @@ mod tests {
 
         let first = document("First");
 
-        save_documents(&path, &[&first], None).unwrap();
+        save_documents(&path, &[&first], None, &[]).unwrap();
 
         let manifest_json = r#"{
             "format":"genotools-session",
