@@ -16,6 +16,7 @@ use crate::ui::assembly_page::{self, AssemblyAction, AssemblyPrimerAddition, Ass
 use crate::ui::cloning_page::{self, CloningAction, CloningState};
 use crate::ui::doc_tabs::DocTab;
 use crate::ui::golden_gate_page::{self, GoldenGateAction, GoldenGateState};
+use crate::ui::recombination_page::{self, RecombinationAction, RecombinationState};
 use crate::ui::feature_menu::{FeatureAlignments, FeatureRequest};
 use crate::ui::home::{self, HomeAction};
 use crate::ui::job::{
@@ -235,6 +236,7 @@ pub struct GenoTools {
 
     /// Estado efímero del diálogo Golden Gate.
     golden_gate: GoldenGateState,
+    recombination: RecombinationState,
 
     /// Estado efímero del diálogo de alineamiento.
     alignment_dialog: AlignmentDialogState,
@@ -362,6 +364,7 @@ impl GenoTools {
 
             cloning: CloningState::default(),
             golden_gate: GoldenGateState::default(),
+            recombination: RecombinationState::default(),
 
             alignment_dialog: AlignmentDialogState::new(),
 

@@ -29,4 +29,4 @@ Las tareas de código van en secuencia, nunca en paralelo (memoria limitada y to
 
 ## Documentos del plan
 
-`docs/snapgene-parity-plan.md` (hoja de ruta) y `docs/phase{1,2,3}-*-spec.md`. Fases 0-3 hechas. Siguiente: fase 4 (Gateway, TA/GC, TOPO).
+`docs/snapgene-parity-plan.md` (hoja de ruta) y `docs/phase{1,2,3,4}-*-spec.md`. Fases 0-4 hechas. Siguiente: fase 5 (historial gráfico y colecciones) o fase 6 (metilación y conjuntos de enzimas).

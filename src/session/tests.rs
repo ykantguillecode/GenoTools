@@ -699,6 +699,53 @@ fn session_round_trips_a_golden_gate_product() {
 }
 
 #[test]
+fn session_round_trips_a_gateway_product() {
+    use crate::model::provenance::{CloningPartRef, CloningProvenance, GATEWAY_LR};
+
+    let directory = temporary_directory();
+    let path = directory.join("gateway-product.grsx");
+    let part = |name: &str| CloningPartRef {
+        name: name.to_owned(),
+        topology: Topology::Linear,
+        length: 40,
+        source: None,
+        fingerprint: "0123456789abcdef".to_owned(),
+        enzymes: Vec::new(),
+        fragment_start: 6,
+        fragment_len: 30,
+        orientation: overlap::Orientation::Forward,
+    };
+    let provenance = Provenance::Cloning(CloningProvenance {
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        application: "0.1.0".to_owned(),
+        vector: part("pVec"),
+        inserts: vec![part("gene")],
+        junctions: Vec::new(),
+        product_len: 12,
+        topology: Topology::Circular,
+        dropped_features: Vec::new(),
+        protocol: Some(GATEWAY_LR.to_owned()),
+    });
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+    sequence.name = "Product".to_owned();
+    sequence.residues = "AAAACCCCGGGG".to_owned();
+    sequence.topology = Topology::Circular;
+    let mut data = DocumentData::new(sequence);
+    data.provenance = Some(provenance.clone());
+    let document = Document::from_data(data);
+
+    save_documents(&path, &[&document], Some(0)).expect("session save");
+    let loaded = load_session(&path).expect("session load");
+    let restored = Document::from_stored(loaded.documents[0].clone());
+
+    assert_eq!(restored.data.provenance, Some(provenance));
+    assert!(crate::report::markdown(&restored.data).contains("- Method: Gateway LR recombination"));
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
 fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report() {
     let directory = temporary_directory();
 
