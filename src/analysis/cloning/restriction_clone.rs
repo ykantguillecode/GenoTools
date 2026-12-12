@@ -48,12 +48,12 @@ fn min_rotation(s: &str) -> String {
         .to_owned()
 }
 
-fn canonical_fingerprint(top: &str) -> String {
+pub(super) fn canonical_fingerprint(top: &str) -> String {
     fingerprint(&min_rotation(top).min(min_rotation(&revcomp(top))))
 }
 
 /// Rasgos del fragmento en coordenadas de su hebra superior, desplazados `offset`.
-fn shifted(f: &DsFragment, offset: usize) -> impl Iterator<Item = Feature> + '_ {
+pub(super) fn shifted(f: &DsFragment, offset: usize) -> impl Iterator<Item = Feature> + '_ {
     f.features.iter().filter_map(move |feat| {
         let ok = feat
             .ranges
@@ -75,7 +75,7 @@ fn fragments_of(seq: &Sequence, enzymes: &[usize]) -> (Vec<DsFragment>, Vec<Stri
 }
 
 /// El fragmento del inserto en la orientación pedida.
-fn oriented(f: &DsFragment, o: Orientation) -> DsFragment {
+pub(super) fn oriented(f: &DsFragment, o: Orientation) -> DsFragment {
     match o {
         Orientation::Forward => f.clone(),
         Orientation::Reverse => f.reverse_complement(),
@@ -182,7 +182,7 @@ fn clone_capped(
     }
 }
 
-fn enzyme_names(enzymes: &[usize]) -> Vec<String> {
+pub(super) fn enzyme_names(enzymes: &[usize]) -> Vec<String> {
     enzymes
         .iter()
         .map(|&e| ENZYMES[e].name.to_owned())
@@ -247,6 +247,7 @@ pub fn cloning_provenance(
         product_len: c.residues.len(),
         topology: c.topology,
         dropped_features: dropped,
+        protocol: None,
     }
 }
 

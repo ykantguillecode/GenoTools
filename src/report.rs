@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::model::provenance::PrimerRef;
+use crate::model::provenance::{GOLDEN_GATE, PrimerRef};
 use crate::model::{DocumentData, Provenance, SeqKind};
 
 pub fn markdown(data: &DocumentData) -> String {
@@ -315,10 +315,16 @@ fn provenance_markdown(provenance: &Provenance) -> String {
         }
 
         Provenance::Cloning(cloning) => {
-            output.push_str(tr!(
-                "- Method: Restriction-ligation cloning\n",
-                "- Método: clonación por restricción y ligación\n"
-            ));
+            output.push_str(match cloning.protocol.as_deref() {
+                Some(GOLDEN_GATE) => tr!(
+                    "- Method: Golden Gate (Type IIS) cloning\n",
+                    "- Método: clonación Golden Gate (Tipo IIS)\n"
+                ),
+                _ => tr!(
+                    "- Method: Restriction-ligation cloning\n",
+                    "- Método: clonación por restricción y ligación\n"
+                ),
+            });
 
             output.push_str(&trf!(
                 "- Created: {} (GenoTools {})\n",
@@ -700,6 +706,39 @@ mod tests {
     }
 
     #[test]
+    fn report_names_the_golden_gate_method() {
+        let mut data = DocumentData::new(Sequence::new_empty(SeqKind::Dna));
+        let part = |name: &str| CloningPartRef {
+            name: name.into(),
+            topology: Topology::Linear,
+            length: 40,
+            source: None,
+            fingerprint: "0123456789abcdef".into(),
+            enzymes: vec!["BsaI".into()],
+            fragment_start: 6,
+            fragment_len: 30,
+            orientation: crate::analysis::overlap::Orientation::Forward,
+        };
+        data.provenance = Some(Provenance::Cloning(CloningProvenance {
+            created_at: "2026-01-01T00:00:00Z".into(),
+            application: "0.1.0".into(),
+            vector: part("pVec"),
+            inserts: vec![part("gene")],
+            junctions: Vec::new(),
+            product_len: 70,
+            topology: Topology::Circular,
+            dropped_features: Vec::new(),
+            protocol: Some(GOLDEN_GATE.into()),
+        }));
+        assert!(markdown(&data).contains("- Method: Golden Gate (Type IIS) cloning"));
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let es = markdown(&data);
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert!(es.contains("- Método: clonación Golden Gate (Tipo IIS)"));
+        assert!(!es.contains("Restriction-ligation"));
+    }
+
+    #[test]
     fn report_lists_the_cloning_junctions() {
         let part = |name: &str| CloningPartRef {
             name: name.into(),
@@ -734,6 +773,7 @@ mod tests {
             product_len: 70,
             topology: Topology::Circular,
             dropped_features: vec!["across-cut".into()],
+            protocol: None,
         }));
 
         let report = markdown(&data);

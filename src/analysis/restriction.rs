@@ -153,6 +153,11 @@ impl Enzyme {
         })
     }
 
+    /// Tipo IIS: los cortes caen fuera del sitio (los de caret suman exactamente su longitud).
+    pub fn type_iis(&self) -> bool {
+        self.top + self.bottom > self.site.len()
+    }
+
     pub fn palindromic(&self) -> bool {
         self.site == self.rc
     }
@@ -382,5 +387,58 @@ mod tests {
         assert_eq!(ends("PstI"), "3' overhang (4)");
         assert_eq!(ends("SmaI"), "blunt");
         assert_eq!(ends("FokI"), "5' overhang (4)");
+    }
+
+    /// Filas `(n/m)` de la tabla: (nombre, n, m).
+    fn offset_rows() -> Vec<(&'static str, usize, usize)> {
+        TABLE
+            .iter()
+            .filter_map(|&(name, nt)| {
+                let (_, rest) = nt.split_once('(')?;
+                let (a, b) = rest.strip_suffix(')')?.split_once('/')?;
+                Some((name, a.parse().ok()?, b.parse().ok()?))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn type_iis_enzymes_are_detected_by_cut_offsets() {
+        let rows = offset_rows();
+        assert!(rows.len() >= 17);
+        for e in ENZYMES.iter() {
+            assert_eq!(
+                e.type_iis(),
+                rows.iter().any(|r| r.0 == e.name),
+                "{}",
+                e.name
+            );
+        }
+    }
+
+    #[test]
+    fn type_iis_cut_offsets_match_the_notation() {
+        for (name, n, m) in offset_rows() {
+            let e = ENZYMES.iter().find(|e| e.name == name).unwrap();
+            let site = e.site.replace('R', "A");
+            let len = site.len();
+            // Sitio directo en 4: cortes aguas abajo.
+            let f = format!("TTTT{site}{}", "A".repeat(40));
+            let d = Digest::analyse(&seq(&f, false));
+            let s = find(&d, name);
+            assert_eq!(s.len(), 1, "{name}");
+            assert!(s[0].forward);
+            assert_eq!(
+                (s[0].start, s[0].top_cut, s[0].bottom_cut),
+                (4, 4 + len + n, 4 + len + m),
+                "{name}"
+            );
+            // Sitio inverso: cortes aguas arriba, par espejo.
+            let r = format!("{}{}TTTT", "A".repeat(40), revcomp(&site));
+            let d = Digest::analyse(&seq(&r, false));
+            let s = find(&d, name);
+            assert_eq!(s.len(), 1, "{name}");
+            assert!(!s[0].forward);
+            assert_eq!((s[0].top_cut, s[0].bottom_cut), (40 - m, 40 - n), "{name}");
+        }
     }
 }

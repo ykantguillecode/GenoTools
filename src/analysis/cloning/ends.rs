@@ -35,6 +35,10 @@ pub struct DsFragment {
     pub features: Vec<Feature>,
     pub left_enzyme: Option<&'static str>,
     pub right_enzyme: Option<&'static str>,
+    /// `Some(true)`: el sitio que hizo el corte izquierdo apunta a la derecha (queda a su izquierda).
+    /// `None` en un extremo romo de entrada lineal.
+    pub left_forward: Option<bool>,
+    pub right_forward: Option<bool>,
 }
 
 impl DsFragment {
@@ -79,6 +83,8 @@ impl DsFragment {
                 .collect(),
             left_enzyme: self.right_enzyme,
             right_enzyme: self.left_enzyme,
+            left_forward: self.right_forward.map(|f| !f),
+            right_forward: self.left_forward.map(|f| !f),
         }
     }
 
@@ -124,6 +130,8 @@ mod tests {
             features: Vec::new(),
             left_enzyme: Some("L"),
             right_enzyme: Some("R"),
+            left_forward: None,
+            right_forward: None,
         }
     }
 

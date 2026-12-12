@@ -621,6 +621,7 @@ fn session_round_trips_a_cloning_product() {
         product_len: 12,
         topology: Topology::Circular,
         dropped_features: vec!["across-cut".to_owned()],
+        protocol: None,
     });
 
     let mut sequence = Sequence::new_empty(SeqKind::Dna);
@@ -647,6 +648,53 @@ fn session_round_trips_a_cloning_product() {
 
     let _ = std::fs::remove_file(&path);
 
+    let _ = std::fs::remove_dir(directory);
+}
+
+#[test]
+fn session_round_trips_a_golden_gate_product() {
+    use crate::model::provenance::{CloningPartRef, CloningProvenance, GOLDEN_GATE};
+
+    let directory = temporary_directory();
+    let path = directory.join("golden-gate-product.grsx");
+    let part = |name: &str| CloningPartRef {
+        name: name.to_owned(),
+        topology: Topology::Linear,
+        length: 40,
+        source: None,
+        fingerprint: "0123456789abcdef".to_owned(),
+        enzymes: vec!["BsaI".to_owned()],
+        fragment_start: 6,
+        fragment_len: 30,
+        orientation: overlap::Orientation::Forward,
+    };
+    let provenance = Provenance::Cloning(CloningProvenance {
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        application: "0.1.0".to_owned(),
+        vector: part("pVec"),
+        inserts: vec![part("gene")],
+        junctions: Vec::new(),
+        product_len: 12,
+        topology: Topology::Circular,
+        dropped_features: Vec::new(),
+        protocol: Some(GOLDEN_GATE.to_owned()),
+    });
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+    sequence.name = "Product".to_owned();
+    sequence.residues = "AAAACCCCGGGG".to_owned();
+    sequence.topology = Topology::Circular;
+    let mut data = DocumentData::new(sequence);
+    data.provenance = Some(provenance.clone());
+    let document = Document::from_data(data);
+
+    save_documents(&path, &[&document], Some(0)).expect("session save");
+    let loaded = load_session(&path).expect("session load");
+    let restored = Document::from_stored(loaded.documents[0].clone());
+
+    assert_eq!(restored.data.provenance, Some(provenance));
+    assert!(crate::report::markdown(&restored.data).contains("- Method: Golden Gate (Type IIS)"));
+
+    let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(directory);
 }
 

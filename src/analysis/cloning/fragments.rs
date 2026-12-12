@@ -5,8 +5,8 @@ use super::ends::DsFragment;
 
 const MAX_FRAGMENTS: usize = 16;
 
-/// Corte normalizado: (corte hebra superior, corte hebra inferior, enzima).
-type Cut = (usize, usize, &'static str);
+/// Corte normalizado: (corte hebra superior, corte hebra inferior, enzima, sitio directo).
+type Cut = (usize, usize, &'static str, bool);
 
 /// Fragmentos bicatenarios de la digestión de `seq` con `enzymes` (índices en `ENZYMES`).
 // shortcut: linear inputs are assumed blunt-ended; upgrade when Sequence stores strand extents (Phase 12 anneal-oligos needs it too).
@@ -24,6 +24,7 @@ pub fn ds_fragments(seq: &Sequence, enzymes: &[usize]) -> (Vec<DsFragment>, Vec<
                 s.top_cut % n.max(1),
                 s.bottom_cut % n.max(1),
                 ENZYMES[s.enzyme].name,
+                s.forward,
             )
         })
         .collect();
@@ -55,11 +56,12 @@ pub fn ds_fragments(seq: &Sequence, enzymes: &[usize]) -> (Vec<DsFragment>, Vec<
 
     // Cortes en coordenadas desenrolladas: (top, bottom, enzima); lineal añade extremos romos.
     let ni = n as isize;
-    let mut bounds: Vec<(isize, isize, Option<&'static str>)> = Vec::new();
+    type Bound = (isize, isize, Option<&'static str>, Option<bool>);
+    let mut bounds: Vec<Bound> = Vec::new();
     if !circular {
-        bounds.push((0, 0, None));
+        bounds.push((0, 0, None, None));
     }
-    for &(tc, bc, name) in &cuts {
+    for &(tc, bc, name, fwd) in &cuts {
         // Diferencia con signo mínima entre cortes (el voladizo es corto frente a n).
         let mut d = bc as isize - tc as isize;
         if d > ni / 2 {
@@ -67,18 +69,18 @@ pub fn ds_fragments(seq: &Sequence, enzymes: &[usize]) -> (Vec<DsFragment>, Vec<
         } else if d < -(ni / 2) {
             d += ni;
         }
-        bounds.push((tc as isize, tc as isize + d, Some(name)));
+        bounds.push((tc as isize, tc as isize + d, Some(name), Some(fwd)));
     }
     if circular {
-        let (t, b, e) = bounds[0];
-        bounds.push((t + ni, b + ni, e));
+        let (t, b, e, f) = bounds[0];
+        bounds.push((t + ni, b + ni, e, f));
     } else {
-        bounds.push((ni, ni, None));
+        bounds.push((ni, ni, None, None));
     }
 
     let mut out = Vec::new();
     for w in bounds.windows(2) {
-        let ((t0, b0, left), (t1, b1, right)) = (w[0], w[1]);
+        let ((t0, b0, left, lf), (t1, b1, right, rf)) = (w[0], w[1]);
         let (s, e) = (t0.min(b0), t1.max(b1));
         let label = |l: Option<&str>, r: Option<&str>| {
             format!("{}-{}", l.unwrap_or("end"), r.unwrap_or("end"))
@@ -115,6 +117,8 @@ pub fn ds_fragments(seq: &Sequence, enzymes: &[usize]) -> (Vec<DsFragment>, Vec<
             features,
             left_enzyme: left,
             right_enzyme: right,
+            left_forward: lf,
+            right_forward: rf,
         });
     }
     (out, warnings)
