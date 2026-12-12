@@ -15,7 +15,7 @@ mod tests;
 
 pub use load::{LoadedSession, load_session};
 
-pub use grsx::{StoredDocument, WorkspaceState};
+pub use grsx::{AncestorBlob, StoredDocument, WorkspaceState};
 pub use save::{SessionSaveError, save_session};
 
 /// Identificador actual del formato de sesión.
@@ -39,6 +39,12 @@ pub const DOCUMENTS_DIR: &str = "documents";
 
 /// Prefijo de los documentos individuales.
 pub const DOCUMENT_PREFIX: &str = "document-";
+
+/// Directorio interno de ancestros (documentos cerrados del árbol de historial).
+pub const ANCESTORS_DIR: &str = "ancestors";
+
+/// Prefijo de los ancestros individuales.
+pub const ANCESTOR_PREFIX: &str = "ancestor-";
 
 /// Extensión de los documentos JSON.
 pub const DOCUMENT_EXTENSION: &str = "json";

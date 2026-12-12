@@ -230,23 +230,19 @@ impl GenoTools {
 
         match output {
             Some(AssemblyAction::Create(output)) => {
-                let name = self.available_document_name(&output.name);
-
                 let mut document = Document::from_data(output.data);
 
-                document.data.sequence.name = name;
+                document.data.sequence.name = output.name;
 
-                self.tabs.push(Tab::sequence(document));
-
-                self.active = self.tabs.len() - 1;
-
-                self.error = None;
-                self.notice = Some(
-                    tr!(
-                        "Assembly product opened in a new tab.",
-                        "Producto de ensamblaje abierto en una pestaña nueva."
-                    )
-                    .to_owned(),
+                self.adopt_product(
+                    document,
+                    Some(
+                        tr!(
+                            "Assembly product opened in a new tab.",
+                            "Producto de ensamblaje abierto en una pestaña nueva."
+                        )
+                        .to_owned(),
+                    ),
                 );
             }
 
@@ -283,23 +279,17 @@ impl GenoTools {
         };
 
         if let Some(CloningAction::Create(data)) = output {
-            let name = self.available_document_name(&data.sequence.name);
+            let document = Document::from_data(*data);
 
-            let mut document = Document::from_data(*data);
-
-            document.data.sequence.name = name;
-
-            self.tabs.push(Tab::sequence(document));
-
-            self.active = self.tabs.len() - 1;
-
-            self.error = None;
-            self.notice = Some(
-                tr!(
-                    "Cloning product opened in a new tab.",
-                    "Producto de clonación abierto en una pestaña nueva."
-                )
-                .to_owned(),
+            self.adopt_product(
+                document,
+                Some(
+                    tr!(
+                        "Cloning product opened in a new tab.",
+                        "Producto de clonación abierto en una pestaña nueva."
+                    )
+                    .to_owned(),
+                ),
             );
         }
     }
@@ -331,23 +321,17 @@ impl GenoTools {
         };
 
         if let Some(GoldenGateAction::Create(data)) = output {
-            let name = self.available_document_name(&data.sequence.name);
+            let document = Document::from_data(*data);
 
-            let mut document = Document::from_data(*data);
-
-            document.data.sequence.name = name;
-
-            self.tabs.push(Tab::sequence(document));
-
-            self.active = self.tabs.len() - 1;
-
-            self.error = None;
-            self.notice = Some(
-                tr!(
-                    "Golden Gate product opened in a new tab.",
-                    "Producto Golden Gate abierto en una pestaña nueva."
-                )
-                .to_owned(),
+            self.adopt_product(
+                document,
+                Some(
+                    tr!(
+                        "Golden Gate product opened in a new tab.",
+                        "Producto Golden Gate abierto en una pestaña nueva."
+                    )
+                    .to_owned(),
+                ),
             );
         }
     }
@@ -379,23 +363,17 @@ impl GenoTools {
         };
 
         if let Some(RecombinationAction::Create(data)) = output {
-            let name = self.available_document_name(&data.sequence.name);
+            let document = Document::from_data(*data);
 
-            let mut document = Document::from_data(*data);
-
-            document.data.sequence.name = name;
-
-            self.tabs.push(Tab::sequence(document));
-
-            self.active = self.tabs.len() - 1;
-
-            self.error = None;
-            self.notice = Some(
-                tr!(
-                    "Recombination product opened in a new tab.",
-                    "Producto de recombinación abierto en una pestaña nueva."
-                )
-                .to_owned(),
+            self.adopt_product(
+                document,
+                Some(
+                    tr!(
+                        "Recombination product opened in a new tab.",
+                        "Producto de recombinación abierto en una pestaña nueva."
+                    )
+                    .to_owned(),
+                ),
             );
         }
     }

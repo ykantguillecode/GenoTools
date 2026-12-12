@@ -10,8 +10,8 @@ use crate::time::utc_timestamp;
 use super::{
     MANIFEST_ENTRY,
     container::SessionWriter,
-    grsx::StoredDocument,
-    manifest::{DocumentRef, SessionManifest},
+    grsx::{AncestorBlob, StoredDocument},
+    manifest::{AncestorRef, DocumentRef, SessionManifest},
 };
 
 #[derive(Debug)]
@@ -82,6 +82,7 @@ pub fn save_session(
     path: impl Into<PathBuf>,
     documents: &[StoredDocument],
     active_document: Option<usize>,
+    ancestors: &[AncestorBlob],
 ) -> Result<(), SessionSaveError> {
     let path = path.into();
 
@@ -110,7 +111,7 @@ pub fn save_session(
 
     let temporary = temporary_path(&path)?;
 
-    let result = write_session(&temporary, documents, active_document);
+    let result = write_session(&temporary, documents, active_document, ancestors);
 
     match result {
         Ok(()) => {
@@ -151,6 +152,7 @@ fn write_session(
     temporary: &Path,
     documents: &[StoredDocument],
     active_document: Option<usize>,
+    ancestors: &[AncestorBlob],
 ) -> Result<(), SessionSaveError> {
     if let Some(parent) = temporary.parent()
         && !parent.as_os_str().is_empty()
@@ -182,6 +184,14 @@ fn write_session(
             id: SessionManifest::document_id(index),
 
             entry: SessionManifest::document_entry(index),
+        });
+    }
+
+    for (index, ancestor) in ancestors.iter().enumerate() {
+        manifest.ancestors.push(AncestorRef {
+            uid: ancestor.uid.clone(),
+
+            entry: SessionManifest::ancestor_entry(index),
         });
     }
 
@@ -218,6 +228,22 @@ fn write_session(
 
         writer
             .add_text(&entry, &json)
+            .map_err(|source| SessionSaveError::Io {
+                path: temporary.to_path_buf(),
+                source,
+            })?;
+    }
+
+    for (index, ancestor) in ancestors.iter().enumerate() {
+        let json = serde_json::to_string_pretty(&ancestor.data).map_err(|source| {
+            SessionSaveError::Serialization {
+                path: temporary.to_path_buf(),
+                source,
+            }
+        })?;
+
+        writer
+            .add_text(&SessionManifest::ancestor_entry(index), &json)
             .map_err(|source| SessionSaveError::Io {
                 path: temporary.to_path_buf(),
                 source,
@@ -308,7 +334,7 @@ mod tests {
 
         let second = document("Second");
 
-        save_documents(&path, &[&first, &second], Some(1)).unwrap();
+        save_documents(&path, &[&first, &second], Some(1), &[]).unwrap();
 
         assert!(path.exists(),);
 
@@ -341,7 +367,7 @@ mod tests {
 
         let path = directory.join("empty.grsx");
 
-        let error = save_documents(&path, &[], None).unwrap_err();
+        let error = save_documents(&path, &[], None, &[]).unwrap_err();
 
         assert!(matches!(error, SessionSaveError::InvalidSession { .. }),);
 
@@ -358,7 +384,7 @@ mod tests {
 
         let first = document("First");
 
-        let error = save_documents(&path, &[&first], Some(1)).unwrap_err();
+        let error = save_documents(&path, &[&first], Some(1), &[]).unwrap_err();
 
         assert!(matches!(error, SessionSaveError::InvalidSession { .. }),);
 
@@ -375,7 +401,7 @@ mod tests {
         let path = directory.join("existing.grsx");
         std::fs::create_dir(&path).unwrap();
 
-        let error = save_documents(&path, &[&document("Invalid")], Some(0)).unwrap_err();
+        let error = save_documents(&path, &[&document("Invalid")], Some(0), &[]).unwrap_err();
         let message = error.to_string();
 
         assert!(message.contains(&path.display().to_string()));

@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DOCUMENT_EXTENSION, DOCUMENT_PREFIX, DOCUMENTS_DIR, LEGACY_SESSION_FORMAT, SESSION_FORMAT,
-    SESSION_FORMAT_VERSION,
+    ANCESTOR_PREFIX, ANCESTORS_DIR, DOCUMENT_EXTENSION, DOCUMENT_PREFIX, DOCUMENTS_DIR,
+    LEGACY_SESSION_FORMAT, SESSION_FORMAT, SESSION_FORMAT_VERSION,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +22,17 @@ pub struct SessionManifest {
     pub documents: Vec<DocumentRef>,
 
     pub active_document: Option<usize>,
+
+    /// Ancestros no abiertos; las sesiones anteriores no tienen este campo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<AncestorRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AncestorRef {
+    pub uid: String,
+
+    pub entry: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +57,8 @@ impl SessionManifest {
             documents: Vec::new(),
 
             active_document: None,
+
+            ancestors: Vec::new(),
         }
     }
 
@@ -55,6 +68,10 @@ impl SessionManifest {
              {DOCUMENT_PREFIX}{index:04}.\
              {DOCUMENT_EXTENSION}",
         )
+    }
+
+    pub fn ancestor_entry(index: usize) -> String {
+        format!("{ANCESTORS_DIR}/{ANCESTOR_PREFIX}{index:04}.{DOCUMENT_EXTENSION}")
     }
 
     pub fn document_id(index: usize) -> String {
@@ -110,6 +127,27 @@ impl SessionManifest {
                      en la posición {}: «{}».",
                     index,
                     document.entry
+                ));
+            }
+        }
+
+        let mut seen = std::collections::HashSet::new();
+
+        for (index, ancestor) in self.ancestors.iter().enumerate() {
+            if ancestor.uid.is_empty() || !seen.insert(ancestor.uid.as_str()) {
+                return Err(trf!(
+                    "Invalid or repeated ancestor identifier at position {}.",
+                    "Identificador de ancestro inválido o repetido en la posición {}.",
+                    index
+                ));
+            }
+
+            if ancestor.entry != Self::ancestor_entry(index) {
+                return Err(trf!(
+                    "Unexpected ancestor path at position {}: “{}”.",
+                    "Ruta de ancestro inesperada en la posición {}: «{}».",
+                    index,
+                    ancestor.entry
                 ));
             }
         }

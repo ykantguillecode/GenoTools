@@ -165,6 +165,7 @@ impl GenoTools {
             &destination,
             &references,
             self.active_session_index(),
+            &self.ancestor_closure_of(&references),
         ) {
             Ok(()) => {
                 self.error = None;
@@ -298,7 +299,9 @@ impl GenoTools {
             }
         }
 
-        self.tabs.remove(index);
+        if let Tab::Sequence(document) = self.tabs.remove(index) {
+            self.keep_if_ancestor(document.data);
+        }
 
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);

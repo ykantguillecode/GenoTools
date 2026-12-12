@@ -320,6 +320,7 @@ fn autosave_failure_is_reported_without_setting_an_error() {
     let active_index = app.active_session_index();
     app.background_job = Some(BackgroundJob::start(JobRequest::Autosave(
         AutosaveJobData {
+            ancestors: Vec::new(),
             path: PathBuf::from("unused-autosave.grsx"),
             documents: Vec::new(),
             active_index,
@@ -1436,4 +1437,299 @@ fn assembly_primer_addition_is_undoable() {
     assert_eq!(document.data.primers.len(), 1);
     document.undo();
     assert!(document.data.primers.is_empty());
+}
+
+fn open_doc(app: &mut GenoTools, name: &str, residues: &str) {
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+    sequence.name = name.to_owned();
+    sequence.residues = residues.to_owned();
+    app.tabs.push(Tab::sequence(Document::new(sequence)));
+}
+
+fn part_ref(name: &str, residues: &str) -> crate::model::provenance::CloningPartRef {
+    crate::model::provenance::CloningPartRef {
+        name: name.to_owned(),
+        topology: crate::model::Topology::Linear,
+        length: residues.len(),
+        source: None,
+        fingerprint: crate::model::provenance::fingerprint(residues),
+        enzymes: Vec::new(),
+        fragment_start: 0,
+        fragment_len: residues.len(),
+        orientation: crate::analysis::overlap::Orientation::Forward,
+    }
+}
+
+fn product(
+    name: &str,
+    residues: &str,
+    provenance: crate::model::provenance::Provenance,
+) -> Document {
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+    sequence.name = name.to_owned();
+    sequence.residues = residues.to_owned();
+    let mut data = crate::model::DocumentData::new(sequence);
+    data.provenance = Some(provenance);
+    Document::from_data(data)
+}
+
+pub(crate) fn cloning(
+    vector: (&str, &str),
+    insert: (&str, &str),
+    protocol: Option<&str>,
+) -> crate::model::provenance::Provenance {
+    crate::model::provenance::Provenance::Cloning(crate::model::provenance::CloningProvenance {
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        application: "test".to_owned(),
+        vector: part_ref(vector.0, vector.1),
+        inserts: vec![part_ref(insert.0, insert.1)],
+        junctions: Vec::new(),
+        product_len: 0,
+        topology: crate::model::Topology::Circular,
+        dropped_features: Vec::new(),
+        protocol: protocol.map(str::to_owned),
+    })
+}
+
+pub(crate) fn pcr(template: (&str, &str)) -> crate::model::provenance::Provenance {
+    use crate::model::provenance::{PcrParameters, PcrProvenance, PrimerRef, TemplateRef};
+
+    let primer = |name: &str| PrimerRef {
+        name: name.to_owned(),
+        sequence: "ACGT".to_owned(),
+        tail_len: 0,
+        site_start: None,
+        site_direction: None,
+        mismatches: Vec::new(),
+    };
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+    sequence.name = template.0.to_owned();
+    sequence.residues = template.1.to_owned();
+
+    crate::model::provenance::Provenance::Pcr(PcrProvenance {
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        application: "test".to_owned(),
+        template: TemplateRef::new(&sequence, None),
+        forward: primer("F"),
+        reverse: primer("R"),
+        product_len: 0,
+        parameters: PcrParameters::from(&crate::analysis::pcr::PcrOptions::default()),
+    })
+}
+
+#[test]
+fn pcr_then_clone_then_golden_gate_builds_a_three_deep_tree() {
+    let mut app = GenoTools::for_tests();
+    let (tpl, vec, part) = ("AAAACCCCGGGG", "TTTTGGGGAAAA", "CCCCTTTTCCCC");
+    open_doc(&mut app, "tpl", tpl);
+    open_doc(&mut app, "vec", vec);
+
+    let amplicon = "ACACACACAC";
+    app.adopt_product(product("amp", amplicon, pcr(("tpl", tpl))), None);
+
+    let cloned = "GGGGGGGGGGGG";
+    app.adopt_product(
+        product("cl", cloned, cloning(("vec", vec), ("amp", amplicon), None)),
+        None,
+    );
+
+    open_doc(&mut app, "part", part);
+    app.adopt_product(
+        product(
+            "gg",
+            "TCTCTCTCTCTC",
+            cloning(("cl", cloned), ("part", part), Some("golden_gate")),
+        ),
+        None,
+    );
+
+    let Some(Tab::Sequence(last)) = app.tabs.last() else {
+        panic!("no document");
+    };
+
+    assert_eq!(
+        app.lineage(&last.data),
+        [(0, "Golden Gate"), (1, "Restriction cloning"), (2, "PCR")]
+    );
+}
+
+#[test]
+fn a_product_of_a_closed_parent_keeps_the_parent_without_a_uid() {
+    let mut app = GenoTools::for_tests();
+
+    app.adopt_product(product("amp", "ACACAC", pcr(("gone", "AAAACCCC"))), None);
+
+    let Some(Tab::Sequence(document)) = app.tabs.last() else {
+        panic!("no document");
+    };
+
+    assert_eq!(document.data.parents.len(), 1);
+    assert_eq!(document.data.parents[0].uid, None);
+    assert_eq!(document.data.parents[0].reference.name, "gone");
+}
+
+#[test]
+fn adopting_a_product_still_names_and_activates_the_tab() {
+    let mut app = GenoTools::for_tests();
+    open_doc(&mut app, "amp", "AAAA");
+    app.error = Some("old".to_owned());
+
+    app.adopt_product(
+        product("amp", "ACACAC", pcr(("t", "GGGG"))),
+        Some("hello".to_owned()),
+    );
+
+    assert_eq!(app.active, app.tabs.len() - 1);
+    assert!(app.error.is_none());
+    assert_eq!(app.notice.as_deref(), Some("hello"));
+
+    let Some(Tab::Sequence(document)) = app.tabs.last() else {
+        panic!("no document");
+    };
+
+    assert_ne!(document.data.sequence.name, "amp");
+    assert!(document.data.sequence.name.starts_with("amp ("));
+}
+
+#[test]
+fn closing_an_ancestor_tab_keeps_it_in_the_tree() {
+    let mut app = GenoTools::for_tests();
+    let tpl = "AAAACCCCGGGG";
+    open_doc(&mut app, "tpl", tpl);
+    app.adopt_product(product("amp", "ACACACACAC", pcr(("tpl", tpl))), None);
+
+    let tpl_uid = match &app.tabs[1] {
+        Tab::Sequence(d) => d.data.uid.clone().unwrap(),
+        _ => panic!("no document"),
+    };
+
+    app.close_tab(1);
+
+    assert!(app.ancestors.contains_key(&tpl_uid));
+
+    let closure = app.ancestor_closure();
+    assert_eq!(closure.len(), 1);
+    assert_eq!(closure[0].uid, tpl_uid);
+
+    // Un documento sin descendientes no entra en el pool.
+    app.close_tab(1);
+    assert_eq!(app.ancestors.len(), 1);
+}
+
+#[test]
+fn save_and_reload_keeps_the_lineage_end_to_end() {
+    let mut app = GenoTools::for_tests();
+    let tpl = "AAAACCCCGGGG";
+    open_doc(&mut app, "tpl", tpl);
+    app.adopt_product(product("amp", "ACACACACAC", pcr(("tpl", tpl))), None);
+    app.close_tab(1);
+
+    let path = std::env::temp_dir().join(format!("genotools-e2e-{}.grsx", std::process::id()));
+    app.write_session(path.clone()).unwrap();
+
+    let mut fresh = GenoTools::for_tests();
+    fresh.open_session_now(path.clone());
+    let _ = std::fs::remove_file(&path);
+
+    let Some(Tab::Sequence(leaf)) = fresh.tabs.last() else {
+        panic!("no document");
+    };
+
+    assert_eq!(fresh.ancestors.len(), 1);
+    assert_eq!(leaf.data.parents[0].uid, fresh.ancestors.keys().next().cloned());
+}
+
+/// Devuelve el índice de pestaña y el uid de la plantilla.
+fn history_chain(app: &mut GenoTools) -> (usize, String) {
+    open_doc(app, "tpl", "AAAACCCCGGGG");
+    app.adopt_product(product("amp", "ACACACACAC", pcr(("tpl", "AAAACCCCGGGG"))), None);
+    let index = app
+        .tabs
+        .iter()
+        .position(|t| matches!(t, Tab::Sequence(d) if d.data.sequence.name == "tpl"))
+        .expect("tpl tab");
+    let Tab::Sequence(tpl) = &app.tabs[index] else {
+        unreachable!()
+    };
+    (index, tpl.data.uid.clone().unwrap())
+}
+
+#[test]
+fn clicking_an_open_ancestor_switches_tabs() {
+    let mut app = GenoTools::for_tests();
+    let (tpl_index, tpl_uid) = history_chain(&mut app);
+    let tabs = app.tabs.len();
+
+    assert_eq!(app.active, tabs - 1);
+
+    app.open_history_node(&tpl_uid);
+
+    assert_eq!(app.tabs.len(), tabs);
+    assert_eq!(app.active, tpl_index);
+}
+
+#[test]
+fn clicking_a_stored_ancestor_opens_it() {
+    let mut app = GenoTools::for_tests();
+    let (tpl_index, tpl_uid) = history_chain(&mut app);
+
+    // Cierra el padre: queda solo en el pool de ancestros.
+    app.close_tab(tpl_index);
+    assert!(app.ancestors.contains_key(&tpl_uid));
+    let tabs = app.tabs.len();
+
+    app.open_history_node(&tpl_uid);
+
+    assert_eq!(app.tabs.len(), tabs + 1);
+    let Some(Tab::Sequence(document)) = app.tabs.get(app.active) else {
+        panic!("no document");
+    };
+    assert_eq!(document.data.uid.as_deref(), Some(tpl_uid.as_str()));
+    assert!(document.data.parents.is_empty());
+
+    // Segundo clic: ya está abierto, no se duplica.
+    app.open_history_node(&tpl_uid);
+    assert_eq!(app.tabs.len(), tabs + 1);
+}
+
+#[test]
+fn trimming_to_depth_one_marks_the_boundary_and_drops_the_blobs() {
+    let mut app = GenoTools::for_tests();
+    let (tpl, vec, part) = ("AAAACCCCGGGG", "TTTTGGGGAAAA", "CCCCTTTTCCCC");
+    open_doc(&mut app, "tpl", tpl);
+    open_doc(&mut app, "vec", vec);
+    app.adopt_product(product("amp", "ACACACACAC", pcr(("tpl", tpl))), None);
+    app.adopt_product(
+        product("cl", "GGGGGGGGGGGG", cloning(("vec", vec), ("amp", "ACACACACAC"), None)),
+        None,
+    );
+    open_doc(&mut app, "part", part);
+    app.adopt_product(
+        product(
+            "gg",
+            "TCTCTCTCTCTC",
+            cloning(("cl", "GGGGGGGGGGGG"), ("part", part), Some("golden_gate")),
+        ),
+        None,
+    );
+    let leaf = app.tabs.len() - 1;
+
+    // Cierra todo salvo el producto final: los ancestros quedan en el pool.
+    for index in (0..leaf).rev() {
+        if matches!(app.tabs[index], Tab::Sequence(_)) {
+            app.close_tab(index);
+        }
+    }
+    app.active = app.tabs.len() - 1;
+    let before = app.ancestors.len();
+    assert!(before >= 2, "{before}");
+
+    app.trim_history(1);
+
+    let Some(Tab::Sequence(gg)) = app.tabs.get(app.active) else {
+        panic!("no document");
+    };
+    assert!(gg.data.parents.iter().all(|p| p.trimmed));
+    assert!(gg.is_dirty());
+    assert!(app.ancestors.is_empty(), "{}", app.ancestors.len());
 }

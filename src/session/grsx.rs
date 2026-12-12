@@ -22,6 +22,13 @@ pub struct StoredDocument {
     pub workspace: Option<WorkspaceState>,
 }
 
+/// Documento ancestro no abierto, guardado en `ancestors/` (un `DocumentData` por entrada).
+#[derive(Debug, Clone)]
+pub struct AncestorBlob {
+    pub uid: String,
+    pub data: DocumentData,
+}
+
 /// Metadatos de procedencia del documento.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredStorage {

@@ -137,7 +137,7 @@ fn session_round_trip_preserves_documents() {
 
     third.storage.export_path = Some(PathBuf::from("/tmp/export.gb"));
 
-    save_documents(&path, &[&first, &second, &third], Some(2)).unwrap();
+    save_documents(&path, &[&first, &second, &third], Some(2), &[]).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
@@ -203,7 +203,7 @@ fn edited_session_restores_clean_state() {
 
     original.data.reaction.oligo_nm = 500.0;
 
-    save_documents(&path, &[&original], Some(0)).unwrap();
+    save_documents(&path, &[&original], Some(0), &[]).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
@@ -234,7 +234,7 @@ fn session_does_not_persist_warnings() {
         .warnings
         .push("Aviso temporal de ejecución".to_owned());
 
-    save_documents(&path, &[&original], Some(0)).unwrap();
+    save_documents(&path, &[&original], Some(0), &[]).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
@@ -274,7 +274,7 @@ fn invalid_session_does_not_return_documents() {
 
     let first = document("First");
 
-    save_documents(&path, &[&first], Some(0)).unwrap();
+    save_documents(&path, &[&first], Some(0), &[]).unwrap();
 
     // Sobrescribimos con un manifiesto que
     // anuncia un documento inexistente.
@@ -440,7 +440,7 @@ fn pcr_product_session_round_trip_preserves_sequence_provenance_and_report() {
     assert_eq!(product_document.data.sequence.features, product.features);
     assert!(product_document.is_dirty());
 
-    save_documents(&path, &[&product_document], Some(0)).expect("session save");
+    save_documents(&path, &[&product_document], Some(0), &[]).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
 
@@ -555,7 +555,7 @@ fn designed_junction_session_round_trip_preserves_product_and_internal_primer() 
 
     assert!(right_document.is_dirty());
 
-    save_documents(&path, &[&product, &right_document], Some(0)).expect("session save");
+    save_documents(&path, &[&product, &right_document], Some(0), &[]).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
 
@@ -636,7 +636,7 @@ fn session_round_trips_a_cloning_product() {
 
     let document = Document::from_data(data);
 
-    save_documents(&path, &[&document], Some(0)).expect("session save");
+    save_documents(&path, &[&document], Some(0), &[]).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
 
@@ -687,7 +687,7 @@ fn session_round_trips_a_golden_gate_product() {
     data.provenance = Some(provenance.clone());
     let document = Document::from_data(data);
 
-    save_documents(&path, &[&document], Some(0)).expect("session save");
+    save_documents(&path, &[&document], Some(0), &[]).expect("session save");
     let loaded = load_session(&path).expect("session load");
     let restored = Document::from_stored(loaded.documents[0].clone());
 
@@ -734,7 +734,7 @@ fn session_round_trips_a_gateway_product() {
     data.provenance = Some(provenance.clone());
     let document = Document::from_data(data);
 
-    save_documents(&path, &[&document], Some(0)).expect("session save");
+    save_documents(&path, &[&document], Some(0), &[]).expect("session save");
     let loaded = load_session(&path).expect("session load");
     let restored = Document::from_stored(loaded.documents[0].clone());
 
@@ -852,7 +852,7 @@ fn overlap_product_session_round_trip_preserves_sequence_provenance_and_report()
         Some(Provenance::Overlap(provenance.clone())),
     );
 
-    save_documents(&path, &[&document], Some(0)).expect("session save");
+    save_documents(&path, &[&document], Some(0), &[]).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
 
@@ -925,7 +925,7 @@ fn circular_overlap_product_session_round_trip() {
     let data = overlap::product_document(&assembly, provenance.clone(), Vec::new(), "Ring".into());
     let document = Document::from_data(data);
 
-    save_documents(&path, &[&document], Some(0)).expect("session save");
+    save_documents(&path, &[&document], Some(0), &[]).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
     let restored = Document::from_stored(loaded.documents[0].clone());
@@ -1010,7 +1010,7 @@ fn internal_assembly_primers_can_be_added_to_a_source_document_and_saved() {
 
     assert!(source.is_dirty());
 
-    save_documents(&path, &[&source], Some(0)).expect("session save");
+    save_documents(&path, &[&source], Some(0), &[]).expect("session save");
 
     let loaded = load_session(&path).expect("session load");
     let restored = &Document::from_stored(loaded.documents[0].clone());
@@ -1034,7 +1034,7 @@ fn session_round_trip_preserves_provenance() {
 
     original.data.provenance = Some(pcr_provenance(&original));
 
-    save_documents(&path, &[&original], Some(0)).unwrap();
+    save_documents(&path, &[&original], Some(0), &[]).unwrap();
 
     let loaded = load_session(&path).unwrap();
 
@@ -1083,4 +1083,400 @@ fn documents_without_provenance_are_still_valid() {
 
     assert!(document.data.provenance.is_none(),);
     assert_eq!(document.data.sequence.name, "Old",);
+}
+
+// ---------- Compatibilidad del contenedor (fase 5) ----------
+
+/// Manifiesto v1 tal como lo definía la build anterior (sin `ancestors`, sin `deny_unknown_fields`).
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct OldManifest {
+    format: String,
+    version: u32,
+    created_at: String,
+    modified_at: String,
+    application: String,
+    documents: Vec<OldDocumentRef>,
+    active_document: Option<usize>,
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct OldDocumentRef {
+    id: String,
+    entry: String,
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct OldDocumentData {
+    sequence: Sequence,
+    #[serde(default)]
+    primers: Vec<Primer>,
+    #[serde(default)]
+    reaction: TmParams,
+    #[serde(default)]
+    provenance: Option<Provenance>,
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct OldStoredDocument {
+    data: OldDocumentData,
+    storage: crate::session::grsx::StoredStorage,
+    #[serde(default)]
+    workspace: Option<crate::session::WorkspaceState>,
+}
+
+fn read_entry(path: &std::path::Path, entry: &str) -> String {
+    let container = super::container::SessionContainer::open(path).unwrap();
+    container.reader().unwrap().read_text(entry).unwrap()
+}
+
+const OLD_DOCUMENT_JSON: &str = r#"{
+    "data":{"sequence":{"name":"Old","description":"","kind":"Dna","topology":"Linear",
+        "residues":"ACGT","features":[]},
+        "primers":[],
+        "reaction":{"oligo_nm":50.0,"mono_mm":50.0,"mg_mm":1.5,"dntp_mm":0.6}},
+    "storage":{"source":null,"save_path":null,"export_path":null}
+}"#;
+
+fn write_raw_session(path: &std::path::Path, extra: &[(&str, &str)], manifest: &str) {
+    let mut writer = SessionWriter::new(std::fs::File::create(path).unwrap()).unwrap();
+    writer.add_text(super::MANIFEST_ENTRY, manifest).unwrap();
+    writer
+        .add_text("documents/document-0000.json", OLD_DOCUMENT_JSON)
+        .unwrap();
+    for (entry, text) in extra {
+        writer.add_text(entry, text).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+const OLD_MANIFEST_JSON: &str = r#"{
+    "format":"genotools-session","version":1,
+    "created_at":"2026-01-01T00:00:00Z","modified_at":"2026-01-01T00:00:00Z",
+    "application":"GenoTools",
+    "documents":[{"id":"document-0000","entry":"documents/document-0000.json"}],
+    "active_document":0
+}"#;
+
+#[test]
+fn old_shape_manifest_and_document_still_load() {
+    let directory = temporary_directory();
+    let path = directory.join("old.grsx");
+
+    write_raw_session(&path, &[], OLD_MANIFEST_JSON);
+
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(loaded.documents.len(), 1);
+    assert!(loaded.ancestors.is_empty());
+    assert!(loaded.documents[0].data.uid.is_none());
+    assert!(loaded.documents[0].data.parents.is_empty());
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_session_written_by_this_build_parses_with_the_old_shapes() {
+    let directory = temporary_directory();
+    let path = directory.join("new.grsx");
+
+    let first = document("First");
+    let ancestor = super::AncestorBlob {
+        uid: "uid-a".to_owned(),
+        data: DocumentData::new(sequence("Ancestor")),
+    };
+
+    save_documents(&path, &[&first], Some(0), &[ancestor]).unwrap();
+
+    let manifest: OldManifest = serde_json::from_str(&read_entry(&path, "manifest.json")).unwrap();
+    assert_eq!(manifest.version, 1);
+    assert_eq!(manifest.documents.len(), 1);
+
+    let stored: OldStoredDocument =
+        serde_json::from_str(&read_entry(&path, "documents/document-0000.json")).unwrap();
+    assert_eq!(stored.data.sequence.name, "First");
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn an_unknown_directory_in_the_container_is_ignored() {
+    let directory = temporary_directory();
+    let path = directory.join("extra.grsx");
+
+    write_raw_session(
+        &path,
+        &[("future/thing-0000.json", "{}")],
+        OLD_MANIFEST_JSON,
+    );
+
+    assert_eq!(load_session(&path).unwrap().documents.len(), 1);
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn session_format_version_is_still_one() {
+    assert_eq!(super::SESSION_FORMAT_VERSION, 1);
+}
+
+#[test]
+fn a_session_with_an_ancestor_blob_round_trips_it() {
+    let directory = temporary_directory();
+    let path = directory.join("ancestors.grsx");
+
+    let first = document("First");
+    let ancestor = super::AncestorBlob {
+        uid: "uid-a".to_owned(),
+        data: DocumentData::new(sequence("Ancestor")),
+    };
+
+    save_documents(&path, &[&first], Some(0), &[ancestor]).unwrap();
+
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(loaded.ancestors.len(), 1);
+    assert_eq!(loaded.ancestors[0].uid, "uid-a");
+    assert_eq!(loaded.ancestors[0].data.sequence.name, "Ancestor");
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_corrupt_ancestor_entry_is_skipped() {
+    let directory = temporary_directory();
+    let path = directory.join("corrupt.grsx");
+
+    let manifest = OLD_MANIFEST_JSON.replace(
+        "\"active_document\":0",
+        r#""active_document":0,
+        "ancestors":[{"uid":"a","entry":"ancestors/ancestor-0000.json"},
+                     {"uid":"b","entry":"ancestors/ancestor-0001.json"}]"#,
+    );
+
+    // El primero está corrupto y el segundo falta: la sesión abre igualmente.
+    write_raw_session(
+        &path,
+        &[("ancestors/ancestor-0000.json", "{not json")],
+        &manifest,
+    );
+
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(loaded.documents.len(), 1);
+    assert!(loaded.ancestors.is_empty());
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_manifest_with_a_traversing_or_duplicate_ancestor_is_rejected() {
+    let mut manifest = super::manifest::SessionManifest::new("t".into(), "t".into());
+    manifest.documents.push(super::manifest::DocumentRef {
+        id: super::manifest::SessionManifest::document_id(0),
+        entry: super::manifest::SessionManifest::document_entry(0),
+    });
+    let good = super::manifest::AncestorRef {
+        uid: "a".into(),
+        entry: super::manifest::SessionManifest::ancestor_entry(0),
+    };
+    manifest.ancestors.push(good.clone());
+    assert!(manifest.validate().is_ok());
+
+    manifest.ancestors[0].entry = "ancestors/../../etc/x.json".into();
+    assert!(manifest.validate().is_err());
+
+    manifest.ancestors = vec![
+        good.clone(),
+        super::manifest::AncestorRef {
+            uid: "a".into(),
+            entry: super::manifest::SessionManifest::ancestor_entry(1),
+        },
+    ];
+    assert!(manifest.validate().is_err());
+
+    manifest.ancestors = vec![super::manifest::AncestorRef {
+        uid: String::new(),
+        ..good
+    }];
+    assert!(manifest.validate().is_err());
+}
+
+fn lineage_node(name: &str, uid: Option<&str>, parent: Option<&str>) -> DocumentData {
+    let mut data = DocumentData::new(sequence(name));
+    data.uid = uid.map(str::to_owned);
+
+    if let Some(parent) = parent {
+        data.parents.push(crate::model::provenance::ParentRef {
+            uid: Some(parent.to_owned()),
+            reference: TemplateRef::new(&sequence(parent), None),
+            trimmed: false,
+        });
+    }
+
+    data
+}
+
+fn blob(uid: &str, parent: Option<&str>) -> crate::session::AncestorBlob {
+    crate::session::AncestorBlob {
+        uid: uid.to_owned(),
+        data: lineage_node(uid, Some(uid), parent),
+    }
+}
+
+fn save_leaf(
+    path: &std::path::Path,
+    leaves: &[DocumentData],
+    ancestors: &[crate::session::AncestorBlob],
+) {
+    let documents: Vec<Document> = leaves.iter().cloned().map(Document::from_data).collect();
+    let refs: Vec<&Document> = documents.iter().collect();
+
+    save_documents(path, &refs, Some(0), ancestors).unwrap();
+}
+
+#[test]
+fn ancestors_are_embedded_once_per_uid() {
+    let directory = temporary_directory();
+    let path = directory.join("once.grsx");
+
+    // Dos productos del mismo padre cerrado: un solo blob en el cierre.
+    let mut app = crate::ui::app::GenoTools::for_tests();
+    app.ancestors.insert("p".to_owned(), lineage_node("p", Some("p"), None));
+
+    for name in ["a", "b"] {
+        let mut leaf = Document::from_data(lineage_node(name, None, Some("p")));
+        leaf.data.uid = Some(name.to_owned());
+        app.tabs.push(crate::ui::app::Tab::sequence(leaf));
+    }
+
+    let closure = app.ancestor_closure();
+
+    assert_eq!(closure.len(), 1);
+
+    let leaves: Vec<DocumentData> = ["a", "b"]
+        .iter()
+        .map(|name| lineage_node(name, Some(name), Some("p")))
+        .collect();
+
+    save_leaf(&path, &leaves, &closure);
+
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(loaded.ancestors.len(), 1);
+    assert_eq!(loaded.ancestors[0].uid, "p");
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn ancestor_without_a_uid_is_skipped_and_the_session_opens() {
+    let directory = temporary_directory();
+    let path = directory.join("nouid.grsx");
+
+    let mut app = crate::ui::app::GenoTools::for_tests();
+    let mut leaf = Document::from_data(lineage_node("leaf", Some("leaf"), None));
+    leaf.data.parents.push(crate::model::provenance::ParentRef {
+        uid: None,
+        reference: TemplateRef::new(&sequence("gone"), None),
+        trimmed: false,
+    });
+    app.tabs.push(crate::ui::app::Tab::sequence(leaf));
+
+    let closure = app.ancestor_closure();
+
+    assert!(closure.is_empty());
+
+    save_leaf(&path, &[lineage_node("leaf", Some("leaf"), None)], &closure);
+
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(loaded.documents.len(), 1);
+    assert!(loaded.ancestors.is_empty());
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn save_and_reload_preserves_the_tree() {
+    let directory = temporary_directory();
+    let path = directory.join("tree.grsx");
+
+    // leaf -> mid -> root; solo `leaf` abierto, el resto va como ancestros.
+    let leaf = lineage_node("leaf", Some("leaf"), Some("mid"));
+    let ancestors = [blob("mid", Some("root")), blob("root", None)];
+
+    save_leaf(&path, &[leaf], &ancestors);
+
+    let loaded = load_session(&path).unwrap();
+    let pool: std::collections::HashMap<_, _> = loaded
+        .ancestors
+        .iter()
+        .map(|a| (a.uid.clone(), &a.data))
+        .collect();
+
+    let mut names = vec![loaded.documents[0].data.sequence.name.clone()];
+    let mut next = loaded.documents[0].data.parents.first().and_then(|p| p.uid.clone());
+
+    while let Some(uid) = next {
+        let data = pool[&uid];
+        names.push(data.sequence.name.clone());
+        next = data.parents.first().and_then(|p| p.uid.clone());
+    }
+
+    assert_eq!(names, ["leaf", "mid", "root"]);
+
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn trimming_to_depth_one_shrinks_the_grsx() {
+    let directory = temporary_directory();
+    let path = directory.join("trim.grsx");
+
+    // tpl -> amp -> cl -> gg, con todos los ancestros cerrados.
+    let mut app = crate::ui::app::GenoTools::for_tests();
+    app.ancestors.insert("tpl".to_owned(), lineage_node("tpl", Some("tpl"), None));
+    app.ancestors.insert("amp".to_owned(), lineage_node("amp", Some("amp"), Some("tpl")));
+    app.ancestors.insert("cl".to_owned(), lineage_node("cl", Some("cl"), Some("amp")));
+    app.tabs.push(crate::ui::app::Tab::sequence(Document::from_data(lineage_node(
+        "gg",
+        Some("gg"),
+        Some("cl"),
+    ))));
+    app.active = app.tabs.len() - 1;
+
+    let save = |app: &crate::ui::app::GenoTools| {
+        let documents: Vec<&Document> = app
+            .tabs
+            .iter()
+            .filter_map(|t| match t {
+                crate::ui::app::Tab::Sequence(d) => Some(&**d),
+                _ => None,
+            })
+            .collect();
+        save_documents(&path, &documents, Some(0), &app.ancestor_closure_of(&documents)).unwrap();
+        std::fs::metadata(&path).unwrap().len()
+    };
+
+    let full = save(&app);
+
+    app.trim_history(1);
+
+    let trimmed = save(&app);
+
+    assert!(trimmed < full, "{trimmed} >= {full}");
+
+    let loaded = load_session(&path).unwrap();
+    let leaf = &loaded.documents[0];
+    let pool = std::collections::HashMap::new();
+    let nodes = crate::ui::history_page::nodes(&leaf.data, &pool);
+
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes[1].trimmed && !nodes[1].openable);
+
+    let _ = std::fs::remove_dir_all(directory);
 }

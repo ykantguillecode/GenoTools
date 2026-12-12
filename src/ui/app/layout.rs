@@ -504,9 +504,24 @@ impl eframe::App for GenoTools {
             } else if is_sequence {
                 // Now mutably borrow the specific document
                 let mut feature_request = None;
+                let mut history_open = None;
+                let nodes = self.history_nodes(index);
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
+                    if let Some(nodes) = nodes {
+                        document.view.history = nodes;
+                    }
                     new_document = seqview::show(ui, document);
                     feature_request = document.view.feature_ui.take_request();
+                    history_open = document.view.history_action.take();
+                }
+                match history_open {
+                    Some(crate::ui::history_page::HistoryAction::Open(uid)) => {
+                        self.open_history_node(&uid);
+                    }
+                    Some(crate::ui::history_page::HistoryAction::Trim(depth)) => {
+                        self.trim_history(depth);
+                    }
+                    None => {}
                 }
                 if let Some(request) = feature_request {
                     self.handle_feature_request(request);
@@ -607,29 +622,21 @@ impl eframe::App for GenoTools {
 
         if let Some(mut document) = new_document {
             // El producto de PCR siempre es una «copia»; la mutagénesis ya trae su nombre.
-            let name = if had_message {
-                self.available_document_name(&document.data.sequence.name)
-            } else {
-                self.unique_document_name(&document.data.sequence.name)
-            };
-
-            document.data.sequence.name = name;
-
-            self.tabs.push(Tab::sequence(document));
-
-            self.active = self.tabs.len() - 1;
-
-            self.error = None;
-            // Otras vías (mutagénesis) traen su propio aviso.
             if !had_message {
-                self.notice = Some(
-                    tr!(
-                        "PCR product opened in a new tab.",
-                        "Producto de PCR abierto en una pestaña nueva."
-                    )
-                    .to_owned(),
-                );
+                document.data.sequence.name =
+                    self.unique_document_name(&document.data.sequence.name);
             }
+
+            // Otras vías (mutagénesis) traen su propio aviso.
+            let notice = (!had_message).then(|| {
+                tr!(
+                    "PCR product opened in a new tab.",
+                    "Producto de PCR abierto en una pestaña nueva."
+                )
+                .to_owned()
+            });
+
+            self.adopt_product(document, notice);
         }
 
         if dismiss_error {

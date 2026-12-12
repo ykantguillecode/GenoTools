@@ -86,6 +86,7 @@ pub(crate) struct AutosaveJobData {
     pub path: PathBuf,
     pub documents: Vec<StoredDocument>,
     pub active_index: Option<usize>,
+    pub ancestors: Vec<crate::session::AncestorBlob>,
 }
 
 pub(crate) enum JobRequest {
@@ -580,7 +581,7 @@ fn run_autosave(
         return JobResult::Cancelled;
     }
 
-    match save_session(&job.path, &job.documents, job.active_index) {
+    match save_session(&job.path, &job.documents, job.active_index, &job.ancestors) {
         Ok(()) => JobResult::Autosave {
             success: true,
             error: None,
