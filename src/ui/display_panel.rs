@@ -21,6 +21,7 @@ pub(crate) const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
 pub(crate) struct DisplayChanges {
     pub analysis: bool,
     pub layout: bool,
+    pub save_map: bool,
 }
 
 pub(crate) fn header(
@@ -256,34 +257,10 @@ pub(crate) fn side_strip(
                     if strip_button(ui, icons::zoom_reset(), label, blocked, false) {
                         view.zoom = 1.0;
                     }
-                    let label = tr!("Save map as PNG…", "Guardar mapa como PNG…");
-                    let rect = ui.data(|data| data.get_temp(crate::ui::mapview::map_rect_id()));
-                    let blocked = (sequence.is_empty() || rect.is_none()).then_some(label);
-                    if strip_button(ui, icons::save(), label, blocked, false)
-                        && let Some(rect) = rect
-                    {
-                        let name: String = sequence
-                            .name
-                            .chars()
-                            .map(|c| {
-                                if c.is_alphanumeric() || "-_ ".contains(c) {
-                                    c
-                                } else {
-                                    '_'
-                                }
-                            })
-                            .collect();
-                        let name = if name.trim().is_empty() {
-                            "map"
-                        } else {
-                            name.trim()
-                        };
-                        crate::ui::digest_ui::save_png(
-                            ui.ctx(),
-                            rect,
-                            &format!("{name}.png"),
-                            crate::ui::mapview::map_save_message,
-                        );
+                    let label = tr!("Save map as…", "Guardar mapa como…");
+                    let blocked = sequence.is_empty().then_some(label);
+                    if strip_button(ui, icons::save(), label, blocked, false) {
+                        changes.save_map = true;
                     }
                 });
         });
@@ -498,4 +475,33 @@ fn topology_hint() -> &'static str {
         "Topology: changes digests, PCR and the map",
         "Topología: cambia digestiones, PCR y mapa"
     )
+}
+
+#[cfg(test)]
+mod strip_tests {
+    use super::*;
+    use crate::ui::doc_tabs::DocTab;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn side_strip_shows_save_map_button() {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGTACGTAC".into();
+        let mut view = SeqViewState::new(&seq);
+        view.tab = DocTab::Map;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 500.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                side_strip(ui, &seq, &mut view);
+            });
+        harness.run();
+        harness.get_by_label("Save map as…");
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        harness.get_by_label("Guardar mapa como…");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+    }
 }

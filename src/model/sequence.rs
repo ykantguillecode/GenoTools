@@ -121,6 +121,26 @@ impl Feature {
         self.ranges.iter().map(|range| range.end).max().unwrap_or(0)
     }
 
+    /// Boundary the arrow head points at: max end (forward) or min start (reverse).
+    /// For an origin-crossing feature only the pieces after (forward) / before (reverse)
+    /// the wrap count, so the head lands at `b` / `a` and not at the origin.
+    pub fn head(&self, len: usize) -> Option<usize> {
+        // Split at the wrap: forward counts the pieces after it, reverse those before it.
+        let cut = self
+            .ranges
+            .windows(2)
+            .position(|w| w[0].end == len && w[1].start == 0 && !w[1].is_empty());
+        let (before, after) = match cut {
+            Some(i) => self.ranges.split_at(i + 1),
+            None => (&self.ranges[..], &self.ranges[..]),
+        };
+        if self.strand == Strand::Forward {
+            after.iter().map(|r| r.end).max()
+        } else {
+            before.iter().map(|r| r.start).min()
+        }
+    }
+
     /// True when two consecutive pieces join across the origin of a circular molecule.
     pub fn crosses_origin(&self, len: usize) -> bool {
         self.ranges
@@ -247,6 +267,33 @@ impl Sequence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn feat(strand: Strand, ranges: Vec<Range<usize>>) -> Feature {
+        Feature {
+            name: String::new(),
+            kind: "misc".into(),
+            strand,
+            ranges,
+            qualifiers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn head_of_origin_crossing_feature_follows_the_wrap() {
+        let r = vec![90..100, 0..10];
+        assert_eq!(feat(Strand::Forward, r.clone()).head(100), Some(10));
+        assert_eq!(feat(Strand::Reverse, r).head(100), Some(90));
+    }
+
+    #[test]
+    fn head_of_plain_join_is_unchanged() {
+        let r = vec![5..10, 20..30];
+        assert_eq!(feat(Strand::Forward, r.clone()).head(100), Some(30));
+        assert_eq!(feat(Strand::Reverse, r).head(100), Some(5));
+        assert_eq!(feat(Strand::Forward, vec![3..8]).head(100), Some(8));
+        assert_eq!(feat(Strand::Reverse, vec![3..8]).head(100), Some(3));
+        assert_eq!(feat(Strand::Forward, vec![]).head(100), None);
+    }
 
     fn sequence() -> Sequence {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);

@@ -1363,6 +1363,15 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         let strip = display_panel::side_strip(ui, &document.data.sequence, &mut document.view);
         changes.analysis |= strip.analysis;
         changes.layout |= strip.layout;
+        if strip.save_map {
+            let rect = ui.data(|data| data.get_temp(crate::ui::mapview::map_rect_id()));
+            crate::ui::map_export::save_map_dialog(
+                ui.ctx(),
+                &document.view,
+                &mut document.derived,
+                rect,
+            );
+        }
     }
 
     if changes.analysis {

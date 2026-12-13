@@ -396,6 +396,18 @@ EMBL export, strict-reader checks. Details: `docs/phase7-formats-spec.md`.
 
 ## Phase 8 — Map export: SVG and PDF (M)
 
+> **Status (2026-12-13): SVG done, PDF deferred** — see `docs/phase8-map-export-spec.md`. Built by converting
+> the epaint shapes the map already draws (`ui/svg_writer.rs`, `ui/map_export.rs`) instead of the planned
+> `MapLayout` split: the map code mixes drawing with input and measures text through egui, so a display list
+> would not remove the egui dependency and would duplicate ~900 lines. Output: whole map at zoom 1, always the
+> light theme, no selection/search marks, real `<text>` (no embedded fonts, `textLength` pinned), plus a legend
+> (capped at 200 entries). Names too long for their band appear only in the legend. Primers appear only as
+> `primer_bind` features. "Save map as…" offers SVG and PNG (PNG keeps the screenshot path).
+> Also fixed: arrow heads of features crossing the origin (`Feature::head`). Known leftover: the visibility
+> cull in `sequence_viewer.rs` (~l.277) still uses `feature.start()/end()` for wrapping features.
+> **PDF (T59) deferred:** low value (browsers/Inkscape print SVG to PDF) and it needs the Helvetica AFM widths
+> from a primary source. To get a PDF today: open the SVG in a browser or Inkscape and print to PDF.
+
 PNG shipped in G3 via a screenshot of the live widget; vector export cannot reuse that.
 
 - **Goal**: figures that survive being resized in Illustrator/Inkscape.
