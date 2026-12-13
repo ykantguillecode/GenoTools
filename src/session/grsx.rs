@@ -103,6 +103,10 @@ pub struct WorkspaceState {
 
     #[serde(default)]
     pub common_features_on_map: bool,
+
+    /// Conjunto de enzimas elegido en la página Enzymes (id integrado o nombre de usuario).
+    #[serde(default)]
+    pub enzyme_set: Option<String>,
 }
 
 impl StoredDocument {
@@ -543,6 +547,7 @@ mod tests {
                 "gel_panel_open": false,
                 "common_features_panel_open": false,
                 "common_features_on_map": false,
+                "enzyme_set": null,
             }),
         );
     }

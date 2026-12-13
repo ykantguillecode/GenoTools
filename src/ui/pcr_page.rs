@@ -1016,6 +1016,7 @@ pub(crate) fn product_document(
     let residues = product.sequence.clone()?;
 
     let sequence = Sequence {
+        methylation: Default::default(),
         name: trf!("amplicon of {}", "amplicón de {}", data.sequence.name),
         description: trf!(
             "PCR product of “{}”",

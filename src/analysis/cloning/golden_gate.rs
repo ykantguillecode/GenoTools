@@ -379,6 +379,7 @@ pub fn golden_gate_provenance(
 /// Documento circular del producto con sus rasgos y su procedencia.
 pub fn product_document(p: &Product, provenance: CloningProvenance, name: String) -> DocumentData {
     let sequence = Sequence {
+        methylation: Default::default(),
         name,
         description: tr!(
             "Golden Gate cloning product",
@@ -700,5 +701,33 @@ mod tests {
         let d = product_document(&p, prov.clone(), "gg".into());
         assert_eq!(d.sequence.topology, Topology::Circular);
         assert_eq!(d.provenance, Some(Provenance::Cloning(prov)));
+    }
+
+    #[test]
+    fn blocked_type_iis_site_is_reported_not_used() {
+        crate::analysis::methylation::set_test_table(
+            crate::analysis::methylation::Table::from_json(
+                r#"{"entries":[{"enzyme":"BsaI","dcm":"blocked","source":"test"}]}"#,
+            )
+            .unwrap(),
+        );
+        let mut a = i1();
+        // CCGGTCTC -> CCAGGTCTC: the left BsaI site now overlaps a Dcm CCWGG motif.
+        a.residues.insert(2, 'A');
+        for r in &mut a.features[0].ranges {
+            *r = r.start + 1..r.end + 1;
+        }
+        let ok = run(&[&vector("AATG", "CGCT"), &a, &i2()]);
+        assert!(ok.product.is_some(), "{:?}", ok.warnings);
+        a.methylation = crate::analysis::methylation::Host::EcoliDamDcm;
+        let r = run(&[&vector("AATG", "CGCT"), &a, &i2()]);
+        assert!(r.product.is_none());
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("BsaI") && w.contains("Dcm") && w.contains("blocked")),
+            "{:?}",
+            r.warnings
+        );
     }
 }

@@ -1345,7 +1345,8 @@ fn ancestors_are_embedded_once_per_uid() {
 
     // Dos productos del mismo padre cerrado: un solo blob en el cierre.
     let mut app = crate::ui::app::GenoTools::for_tests();
-    app.ancestors.insert("p".to_owned(), lineage_node("p", Some("p"), None));
+    app.ancestors
+        .insert("p".to_owned(), lineage_node("p", Some("p"), None));
 
     for name in ["a", "b"] {
         let mut leaf = Document::from_data(lineage_node(name, None, Some("p")));
@@ -1419,7 +1420,11 @@ fn save_and_reload_preserves_the_tree() {
         .collect();
 
     let mut names = vec![loaded.documents[0].data.sequence.name.clone()];
-    let mut next = loaded.documents[0].data.parents.first().and_then(|p| p.uid.clone());
+    let mut next = loaded.documents[0]
+        .data
+        .parents
+        .first()
+        .and_then(|p| p.uid.clone());
 
     while let Some(uid) = next {
         let data = pool[&uid];
@@ -1439,14 +1444,18 @@ fn trimming_to_depth_one_shrinks_the_grsx() {
 
     // tpl -> amp -> cl -> gg, con todos los ancestros cerrados.
     let mut app = crate::ui::app::GenoTools::for_tests();
-    app.ancestors.insert("tpl".to_owned(), lineage_node("tpl", Some("tpl"), None));
-    app.ancestors.insert("amp".to_owned(), lineage_node("amp", Some("amp"), Some("tpl")));
-    app.ancestors.insert("cl".to_owned(), lineage_node("cl", Some("cl"), Some("amp")));
-    app.tabs.push(crate::ui::app::Tab::sequence(Document::from_data(lineage_node(
-        "gg",
-        Some("gg"),
-        Some("cl"),
-    ))));
+    app.ancestors
+        .insert("tpl".to_owned(), lineage_node("tpl", Some("tpl"), None));
+    app.ancestors.insert(
+        "amp".to_owned(),
+        lineage_node("amp", Some("amp"), Some("tpl")),
+    );
+    app.ancestors
+        .insert("cl".to_owned(), lineage_node("cl", Some("cl"), Some("amp")));
+    app.tabs
+        .push(crate::ui::app::Tab::sequence(Document::from_data(
+            lineage_node("gg", Some("gg"), Some("cl")),
+        )));
     app.active = app.tabs.len() - 1;
 
     let save = |app: &crate::ui::app::GenoTools| {
@@ -1458,7 +1467,13 @@ fn trimming_to_depth_one_shrinks_the_grsx() {
                 _ => None,
             })
             .collect();
-        save_documents(&path, &documents, Some(0), &app.ancestor_closure_of(&documents)).unwrap();
+        save_documents(
+            &path,
+            &documents,
+            Some(0),
+            &app.ancestor_closure_of(&documents),
+        )
+        .unwrap();
         std::fs::metadata(&path).unwrap().len()
     };
 
@@ -1479,4 +1494,18 @@ fn trimming_to_depth_one_shrinks_the_grsx() {
     assert!(nodes[1].trimmed && !nodes[1].openable);
 
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn workspace_keeps_the_chosen_enzyme_set() {
+    let workspace = crate::session::WorkspaceState {
+        enzyme_set: Some("mine".to_owned()),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&workspace).unwrap();
+    let back: crate::session::WorkspaceState = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.enzyme_set.as_deref(), Some("mine"));
+    // Un espacio de trabajo anterior, sin el campo, sigue cargando.
+    let old: crate::session::WorkspaceState = serde_json::from_str(r#"{"zoom":2.0}"#).unwrap();
+    assert_eq!(old.enzyme_set, None);
 }

@@ -185,6 +185,7 @@ fn finish(b: Builder) -> Result<Sequence, ParseError> {
     );
 
     Ok(Sequence {
+        methylation: Default::default(),
         name: b.name,
         description: b.definition.trim_end_matches('.').trim().to_owned(),
         kind: b.kind,

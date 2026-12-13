@@ -7,11 +7,13 @@ use crate::analysis::gel::{
     product_lane, range_of,
 };
 use crate::analysis::iupac::revcomp;
+use crate::analysis::methylation::{self, Effect, Host};
 use crate::analysis::restriction::{ENZYMES, Enzyme, Site};
 use crate::model::{SeqKind, Sequence, Topology};
 use crate::ui::doc_tabs::DocTab;
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
-use crate::ui::theme::spacing;
+use crate::ui::settings::{self, EnzymeSet};
+use crate::ui::theme::{palette, spacing};
 
 // El gel imita una foto: sus colores no dependen del tema.
 const GEL_BG: Color32 = Color32::from_rgb(20, 22, 26);
@@ -119,21 +121,172 @@ fn analysis_available(sequence: &Sequence, derived: &DocumentDerived) -> bool {
 
 // ---------- Enzymes ----------
 
+/// Conjuntos integrados: se calculan del catálogo y del digesto, sin datos.
+const BUILTIN_SETS: [&str; 4] = [
+    "builtin:single",
+    "builtin:long",
+    "builtin:blunt",
+    "builtin:iis",
+];
+
+fn set_label(id: &str) -> &str {
+    match id {
+        "builtin:single" => tr!("Single cutters", "Cortadores únicos"),
+        "builtin:long" => tr!("Recognition 6+ bp", "Reconocimiento de 6+ pb"),
+        "builtin:blunt" => tr!("Blunt cutters", "Extremos romos"),
+        "builtin:iis" => tr!("Type IIS", "Tipo IIS"),
+        user => user,
+    }
+}
+
+/// Un conjunto desconocido (por ejemplo, borrado) no filtra nada.
+fn in_set(set: Option<&str>, user: &[EnzymeSet], index: usize, counts: &[usize]) -> bool {
+    let enzyme = &ENZYMES[index];
+    match set {
+        None => true,
+        Some("builtin:single") => counts.get(index) == Some(&1),
+        Some("builtin:long") => enzyme.specific_len() >= 6,
+        Some("builtin:blunt") => enzyme.top == enzyme.bottom,
+        Some("builtin:iis") => enzyme.type_iis(),
+        Some(name) => user
+            .iter()
+            .find(|set| set.name == name)
+            .is_none_or(|set| set.enzymes.iter().any(|e| e == enzyme.name)),
+    }
+}
+
+/// Devuelve `true` si cambió el huésped de metilación (hay que rehacer el análisis).
 pub(crate) fn enzymes_page(
     ui: &mut egui::Ui,
-    sequence: &Sequence,
+    sequence: &mut Sequence,
     view: &mut SeqViewState,
     derived: &DocumentDerived,
-) {
+) -> bool {
     if !analysis_available(sequence, derived) {
         ui.weak(tr!(
             "There is no restriction analysis for this sequence.",
             "No hay análisis de restricción para esta secuencia."
         ));
-        return;
+        return false;
     }
 
     let enzymes = &*ENZYMES;
+
+    let mut host_changed = false;
+    let mut user_sets = settings::current().enzyme_sets;
+    let mut select_clicked = false;
+    let mut delete_set = false;
+    let mut save_name = None;
+    let mut export_set = false;
+    let mut import_set = false;
+    let notice_id = ui.scope_id().with("enzyme_set_notice");
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr!("Host methylation", "Metilación del huésped"));
+        egui::ComboBox::from_id_salt("methylation_host")
+            .width(190.0)
+            .selected_text(sequence.methylation.label())
+            .show_ui(ui, |ui| {
+                for host in Host::ALL {
+                    host_changed |= ui
+                        .selectable_value(&mut sequence.methylation, host, host.label())
+                        .changed();
+                }
+            });
+
+        let known: Option<String> = view
+            .enzyme_set
+            .as_deref()
+            .filter(|id| BUILTIN_SETS.contains(id) || user_sets.iter().any(|set| set.name == *id))
+            .map(str::to_owned);
+        egui::ComboBox::from_id_salt("enzyme_set")
+            .width(140.0)
+            .selected_text(
+                known
+                    .as_deref()
+                    .map_or(tr!("All enzymes", "Todas las enzimas"), set_label),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut view.enzyme_set,
+                    None,
+                    tr!("All enzymes", "Todas las enzimas"),
+                );
+                for id in BUILTIN_SETS {
+                    ui.selectable_value(&mut view.enzyme_set, Some(id.to_owned()), set_label(id));
+                }
+                for set in &user_sets {
+                    ui.selectable_value(&mut view.enzyme_set, Some(set.name.clone()), &set.name);
+                }
+            });
+        select_clicked = ui
+            .button(tr!("Select for digest", "Seleccionar para digestión"))
+            .clicked();
+        let name_id = ui.scope_id().with("enzyme_set_name");
+        let mut name: String = ui
+            .data_mut(|data| data.get_temp(name_id))
+            .unwrap_or_default();
+        ui.add(
+            egui::TextEdit::singleline(&mut name)
+                .hint_text(tr!("Set name…", "Nombre del conjunto…"))
+                .desired_width(110.0),
+        );
+        ui.data_mut(|data| data.insert_temp(name_id, name.clone()));
+        let name = name.trim();
+        // shortcut: a full list (32) refuses new names silently, add a message when sets get managed elsewhere.
+        let can_save = !name.is_empty()
+            && !name.starts_with("builtin:")
+            && !view.selected.is_empty()
+            && (user_sets.len() < settings::MAX_ENZYME_SETS
+                || user_sets.iter().any(|set| set.name == name));
+        if ui
+            .add_enabled(
+                can_save,
+                egui::Button::new(tr!(
+                    "Save selection as set…",
+                    "Guardar selección como conjunto…"
+                )),
+            )
+            .clicked()
+        {
+            save_name = Some(name.to_owned());
+        }
+        let user_chosen = known
+            .as_deref()
+            .is_some_and(|id| !BUILTIN_SETS.contains(&id));
+        delete_set = ui
+            .add_enabled(
+                user_chosen,
+                egui::Button::new(tr!("Delete set", "Borrar conjunto")),
+            )
+            .clicked();
+        export_set = ui
+            .add_enabled(
+                known.is_some(),
+                egui::Button::new(tr!("Export set…", "Exportar conjunto…")),
+            )
+            .clicked();
+        import_set = ui
+            .button(tr!("Import set…", "Importar conjunto…"))
+            .clicked();
+    });
+    if let Some(notice) = ui.data(|data| data.get_temp::<(bool, String)>(notice_id)) {
+        let p = palette(ui);
+        ui.label(egui::RichText::new(notice.1).small().color(if notice.0 {
+            p.warning
+        } else {
+            p.fg_muted
+        }));
+    }
+    ui.label(
+        egui::RichText::new(trf!(
+            "Blocked sites stay on the map, greyed. {} enzymes have data (Promega; Roberts et al. 2010, NAR 38:D234); enzymes not listed are not modelled.",
+            "Los sitios bloqueados siguen en el mapa, en gris. {} enzimas tienen datos (Promega; Roberts et al. 2010, NAR 38:D234); los no listados no se modelan.",
+            methylation::shipped_len()
+        ))
+        .small()
+        .color(palette(ui).fg_muted),
+    );
 
     let n = sequence.len();
 
@@ -170,9 +323,64 @@ pub(crate) fn enzymes_page(
         .filter(|&index| {
             let count = derived.digest.counts.get(index).copied().unwrap_or(0);
 
-            (view.show_all_enzymes || count > 0) && matches_query(&enzymes[index], &query)
+            (view.show_all_enzymes || count > 0)
+                && matches_query(&enzymes[index], &query)
+                && in_set(
+                    view.enzyme_set.as_deref(),
+                    &user_sets,
+                    index,
+                    &derived.digest.counts,
+                )
         })
         .collect();
+
+    if select_clicked {
+        view.selected = rows.clone();
+    }
+    if export_set && let Some(id) = view.enzyme_set.as_deref() {
+        let set = EnzymeSet {
+            name: set_label(id).to_owned(),
+            enzymes: (0..enzymes.len())
+                .filter(|&i| in_set(Some(id), &user_sets, i, &derived.digest.counts))
+                .map(|i| enzymes[i].name.to_owned())
+                .collect(),
+        };
+        let notice = export_set_file(&set);
+        ui.data_mut(|data| data.insert_temp(notice_id, notice));
+    }
+    if import_set {
+        let notice = match import_set_file(&mut user_sets) {
+            Some((name, notice)) => {
+                if name.is_some() {
+                    store_sets(&user_sets);
+                    view.enzyme_set = name;
+                }
+                notice
+            }
+            None => ui
+                .data(|data| data.get_temp::<(bool, String)>(notice_id))
+                .unwrap_or_default(),
+        };
+        ui.data_mut(|data| data.insert_temp(notice_id, notice));
+    }
+    if delete_set && let Some(name) = view.enzyme_set.take() {
+        user_sets.retain(|set| set.name != name);
+        store_sets(&user_sets);
+    }
+    if let Some(name) = save_name {
+        let enzymes = view
+            .selected
+            .iter()
+            .map(|&i| enzymes[i].name.to_owned())
+            .collect();
+        user_sets.retain(|set| set.name != name);
+        user_sets.push(EnzymeSet {
+            name: name.clone(),
+            enzymes,
+        });
+        store_sets(&user_sets);
+        view.enzyme_set = Some(name);
+    }
 
     rows.sort_by_key(|&index| {
         (
@@ -213,6 +421,7 @@ pub(crate) fn enzymes_page(
                         tr!("Site", "Sitio"),
                         tr!("Ends", "Extremos"),
                         tr!("Cuts", "Cortes"),
+                        tr!("Methylation", "Metilación"),
                         tr!("Positions", "Posiciones"),
                     ] {
                         ui.label(egui::RichText::new(title).family(crate::ui::fonts::bold()));
@@ -239,7 +448,44 @@ pub(crate) fn enzymes_page(
 
                         ui.monospace(&enzyme.site);
                         ui.label(enzyme.ends());
-                        ui.label(sites.len().to_string());
+                        let host = sequence.methylation;
+                        let blocks: Vec<_> = sites
+                            .iter()
+                            .map(|site| derived.digest.block(site, host))
+                            .collect();
+                        let blocked = blocks
+                            .iter()
+                            .filter(|b| matches!(b, Some((_, Effect::Blocked))))
+                            .count();
+                        if blocked == 0 {
+                            ui.label(sites.len().to_string());
+                        } else {
+                            ui.label(trf!(
+                                "{} ({} blocked)",
+                                "{} ({} bloqueados)",
+                                sites.len() - blocked,
+                                blocked
+                            ));
+                        }
+
+                        if !methylation::knows(enzyme.name) {
+                            ui.weak(tr!("not modelled", "no modelado"));
+                        } else if let Some((m, _)) =
+                            blocks.iter().flatten().find(|(_, e)| *e == Effect::Blocked)
+                        {
+                            ui.label(trf!(
+                                "{} blocked by {}",
+                                "{} bloqueados por {}",
+                                blocked,
+                                m.label()
+                            ));
+                        } else if let Some(text) =
+                            methylation::reason(blocks.iter().flatten().next().copied())
+                        {
+                            ui.label(text);
+                        } else {
+                            ui.label("—");
+                        }
 
                         let positions = if sites.is_empty() {
                             "—".to_owned()
@@ -277,6 +523,137 @@ pub(crate) fn enzymes_page(
     if let Some(span) = pick {
         view.select_span(span, n);
         view.caret = None;
+    }
+
+    host_changed
+}
+
+/// Texto plano: un comentario con el nombre y una enzima por línea.
+fn set_to_text(set: &EnzymeSet) -> String {
+    let mut text = format!("# GenoTools enzyme set: {}\n", set.name);
+    for name in &set.enzymes {
+        text.push_str(name);
+        text.push('\n');
+    }
+    text
+}
+
+/// Devuelve (conocidas con la grafía del catálogo, sin duplicar y en orden; desconocidas).
+fn parse_set_text(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut known, mut unknown) = (Vec::<String>::new(), Vec::<String>::new());
+    let lines = text.lines().map(str::trim).filter(|l| !l.starts_with('#'));
+    for token in lines.flat_map(|l| l.split(|c: char| c == ',' || c.is_whitespace())) {
+        if token.is_empty() {
+            continue;
+        }
+        let (list, name) = match ENZYMES.iter().find(|e| e.name.eq_ignore_ascii_case(token)) {
+            Some(e) => (&mut known, e.name),
+            None => (&mut unknown, token),
+        };
+        if !list.iter().any(|n| n == name) {
+            list.push(name.to_owned());
+        }
+    }
+    (known, unknown)
+}
+
+/// Escribe el conjunto en un archivo elegido; devuelve (es_aviso, mensaje).
+fn export_set_file(set: &EnzymeSet) -> (bool, String) {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Text", &["txt"])
+        .set_file_name(format!("{}.txt", set.name.replace(['/', '\\', ':'], "_")))
+        .save_file()
+    else {
+        return Default::default();
+    };
+    match std::fs::write(&path, set_to_text(set)) {
+        Ok(()) => (
+            false,
+            trf!("Set saved to {}", "Conjunto guardado en {}", path.display()),
+        ),
+        Err(e) => (
+            true,
+            trf!(
+                "Could not write {}: {}",
+                "No se pudo escribir {}: {}",
+                path.display(),
+                e
+            ),
+        ),
+    }
+}
+
+/// `None` si se cancela el diálogo; si no, (nombre del conjunto creado, (es_aviso, mensaje)).
+fn import_set_file(user_sets: &mut Vec<EnzymeSet>) -> Option<(Option<String>, (bool, String))> {
+    let path = rfd::FileDialog::new()
+        .add_filter("Text", &["txt"])
+        .pick_file()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            let msg = trf!(
+                "Could not read {}: {}",
+                "No se pudo leer {}: {}",
+                path.display(),
+                e
+            );
+            return Some((None, (true, msg)));
+        }
+    };
+    let name = path
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().trim().to_owned());
+    let (enzymes, unknown) = parse_set_text(&text);
+    Some(apply_import(user_sets, name, enzymes, unknown))
+}
+
+fn apply_import(
+    user_sets: &mut Vec<EnzymeSet>,
+    name: String,
+    enzymes: Vec<String>,
+    unknown: Vec<String>,
+) -> (Option<String>, (bool, String)) {
+    let full = user_sets.len() >= settings::MAX_ENZYME_SETS
+        && !user_sets.iter().any(|set| set.name == name);
+    if name.is_empty() || name.starts_with("builtin:") || full || enzymes.is_empty() {
+        let msg = tr!(
+            "Nothing imported: the file needs a usable name, at least one known enzyme and room for a new set.",
+            "No se importó nada: el archivo necesita un nombre válido, alguna enzima conocida y hueco para un conjunto nuevo."
+        );
+        return (None, (true, msg.to_owned()));
+    }
+    let count = enzymes.len();
+    user_sets.retain(|set| set.name != name);
+    user_sets.push(EnzymeSet {
+        name: name.clone(),
+        enzymes,
+    });
+    let msg = if unknown.is_empty() {
+        trf!(
+            "Imported {} enzymes into \"{}\".",
+            "Importadas {} enzimas en «{}».",
+            count,
+            name
+        )
+    } else {
+        trf!(
+            "Imported {} enzymes into \"{}\"; unknown names skipped: {}.",
+            "Importadas {} enzimas en «{}»; nombres desconocidos omitidos: {}.",
+            count,
+            name,
+            unknown.join(", ")
+        )
+    };
+    (Some(name), (!unknown.is_empty(), msg))
+}
+
+fn store_sets(sets: &[EnzymeSet]) {
+    let mut current = settings::current();
+    current.enzyme_sets = sets.to_vec();
+    let current = current.sanitized();
+    settings::set_current(current.clone());
+    if let Err(error) = settings::save(&current) {
+        eprintln!("{error}");
     }
 }
 
@@ -392,6 +769,29 @@ pub(crate) fn digest_page(
             }
         }
     });
+
+    let all_blocked = {
+        let chosen = |s: &&Site| view.selected.contains(&s.enzyme);
+        derived.digest.sites.iter().filter(chosen).count() > 0
+            && derived
+                .digest
+                .cuts(sequence.methylation)
+                .filter(chosen)
+                .count()
+                == 0
+    };
+    if all_blocked {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            tr!(
+                "Every site of the chosen enzymes is blocked by the host methylation, so nothing is cut.",
+                "Todos los sitios de los enzimas elegidos están bloqueados por la metilación del huésped, así que no se corta nada."
+            ),
+        );
+        if !has_pcr_lanes {
+            return;
+        }
+    }
 
     let lanes = gel_lanes(sequence, view, derived);
 
@@ -536,7 +936,8 @@ pub(crate) fn gel_lanes(
     let n = sequence.len();
     let circular = sequence.topology == Topology::Circular;
 
-    let mut lanes = build_lanes(sequence, &selected, &derived.digest.sites);
+    let sites: Vec<Site> = derived.digest.cuts(sequence.methylation).cloned().collect();
+    let mut lanes = build_lanes(sequence, &selected, &sites);
 
     if view.show_uncut {
         let mut lane = make_lane(
@@ -849,6 +1250,7 @@ mod tests {
 
     fn render(document: &mut Document) -> egui::FullOutput {
         let context = egui::Context::default();
+        crate::ui::fonts::setup(&context);
 
         let mut output = context.run_ui(egui::RawInput::default(), |context| {
             egui::CentralPanel::default().show(context, |ui| {
@@ -956,5 +1358,222 @@ mod tests {
                 context.data(|data| data.get_temp(egui::Id::NULL.with("gel_rect")));
             assert_eq!(stored.map(|rect| rect.is_some()), Some(whole));
         }
+    }
+
+    #[test]
+    fn all_sites_blocked_reports_instead_of_fragments() {
+        use crate::analysis::methylation::{Host, Table, set_test_table};
+        set_test_table(
+            Table::from_json(r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#)
+                .unwrap(),
+        );
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AAGATCGATAAAAAAA".to_owned();
+        sequence.methylation = Host::EcoliDamDcm;
+        let mut document = Document::from_data(DocumentData::new(sequence));
+        document.derived.digest =
+            crate::analysis::restriction::Digest::analyse(&document.data.sequence);
+        document.view.selected = vec![ENZYMES.iter().position(|e| e.name == "ClaI").unwrap()];
+        let text = visible_text(&render(&mut document));
+        assert!(text.contains("blocked by the host methylation"), "{text:?}");
+        assert!(!text.contains("Fragment sizes"), "{text:?}");
+        document.data.sequence.methylation = Host::None;
+        let text = visible_text(&render(&mut document));
+        assert!(text.contains("Fragment sizes"), "{text:?}");
+    }
+
+    fn enzymes_text(host: crate::analysis::methylation::Host, enzyme: &str) -> String {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AAGATCGATAAAAAAA".to_owned();
+        sequence.methylation = host;
+        let mut document = Document::from_data(DocumentData::new(sequence));
+        document.derived.digest =
+            crate::analysis::restriction::Digest::analyse(&document.data.sequence);
+        document.view.enzyme_query = enzyme.to_owned();
+        let context = egui::Context::default();
+        crate::ui::fonts::setup(&context);
+        let mut output = context.run_ui(egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                enzymes_page(
+                    ui,
+                    &mut document.data.sequence,
+                    &mut document.view,
+                    &document.derived,
+                );
+            });
+        });
+        output.textures_delta.clear();
+        visible_text(&output)
+    }
+
+    #[test]
+    fn enzymes_page_marks_a_blocked_site_with_its_methylase() {
+        use crate::analysis::methylation::{Host, Table, set_test_table};
+        set_test_table(
+            Table::from_json(r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#)
+                .unwrap(),
+        );
+        let text = enzymes_text(Host::EcoliDamDcm, "ClaI");
+        assert!(text.contains("1 blocked by Dam"), "{text:?}");
+        assert!(text.contains("0 (1 blocked)"), "{text:?}");
+        let text = enzymes_text(Host::None, "ClaI");
+        assert!(!text.contains("blocked"), "{text:?}");
+    }
+
+    #[test]
+    fn methylation_strings_are_translated() {
+        use crate::analysis::methylation::{Host, Table, set_test_table};
+        set_test_table(
+            Table::from_json(r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#)
+                .unwrap(),
+        );
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let text = enzymes_text(Host::EcoliDamDcm, "ClaI");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert!(text.contains("bloqueado"), "{text:?}");
+        assert!(!text.contains("blocked by"), "{text:?}");
+    }
+
+    #[test]
+    fn enzymes_page_says_not_modelled_for_an_enzyme_without_data() {
+        use crate::analysis::methylation::{Host, Table, set_test_table};
+        set_test_table(Table::from_json(r#"{"entries":[]}"#).unwrap());
+        let text = enzymes_text(Host::EcoliDamDcm, "ClaI");
+        assert!(text.contains("not modelled"), "{text:?}");
+    }
+
+    #[test]
+    fn host_selector_changes_the_document_and_requests_analysis() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AAGATCGATAAAAAAA".to_owned();
+        let derived = DocumentDerived::new(&sequence);
+        let view = SeqViewState::new(&sequence);
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(700.0, 500.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (sequence, view, derived, requested): &mut (_, _, _, bool)| {
+                    *requested |= enzymes_page(ui, sequence, view, derived);
+                },
+                (sequence, view, derived, false),
+            );
+        harness.run();
+        assert_eq!(harness.state().0.methylation, Host::None);
+        harness.get_by_value(Host::None.label()).click();
+        harness.run();
+        harness.get_by_label(Host::EcoliDamDcm.label()).click();
+        harness.run();
+        assert_eq!(harness.state().0.methylation, Host::EcoliDamDcm);
+        assert!(harness.state().3);
+    }
+
+    fn set_page_harness(
+        sequence: Sequence,
+        view: SeqViewState,
+    ) -> egui_kittest::Harness<'static, (Sequence, SeqViewState, DocumentDerived)> {
+        let mut derived = DocumentDerived::new(&sequence);
+        derived.digest = crate::analysis::restriction::Digest::analyse(&sequence);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1100.0, 500.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (sequence, view, derived): &mut (_, _, _)| {
+                    enzymes_page(ui, sequence, view, derived);
+                },
+                (sequence, view, derived),
+            );
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn builtin_single_cutter_set_filters_the_table() {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        // ClaI corta una vez; GATC (DpnII, MboI...) corta dos.
+        sequence.residues = "AAATCGATAAGATCAAGATCAAAA".to_owned();
+        let mut view = SeqViewState::new(&sequence);
+        let mut derived = DocumentDerived::new(&sequence);
+        derived.digest = crate::analysis::restriction::Digest::analyse(&sequence);
+        let counts = &derived.digest.counts;
+        let index = |name: &str| ENZYMES.iter().position(|e| e.name == name).unwrap();
+        assert_eq!(counts[index("ClaI")], 1);
+        assert!(counts[index("MboI")] >= 2);
+        assert!(in_set(Some("builtin:single"), &[], index("ClaI"), counts));
+        assert!(!in_set(Some("builtin:single"), &[], index("MboI"), counts));
+
+        view.enzyme_set = Some("builtin:single".to_owned());
+        let harness = set_page_harness(sequence, view);
+        let text = visible_text_of(&harness);
+        assert!(text.contains("ClaI") && !text.contains("MboI"), "{text:?}");
+    }
+
+    fn visible_text_of(
+        harness: &egui_kittest::Harness<'static, (Sequence, SeqViewState, DocumentDerived)>,
+    ) -> String {
+        use egui_kittest::kittest::NodeT;
+        harness
+            .root()
+            .children_recursive()
+            .filter_map(|node| {
+                node.accesskit_node()
+                    .value()
+                    .or(node.accesskit_node().label())
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
+    #[test]
+    fn user_set_selects_its_enzymes_for_the_digest() {
+        use egui_kittest::kittest::Queryable;
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AAATCGATAAGATCAAGATCAAAA".to_owned();
+        let mut current = settings::current();
+        current.enzyme_sets = vec![EnzymeSet {
+            name: "mine".to_owned(),
+            enzymes: vec!["ClaI".to_owned()],
+        }];
+        settings::set_current(current);
+        let mut view = SeqViewState::new(&sequence);
+        view.enzyme_set = Some("mine".to_owned());
+        let mut harness = set_page_harness(sequence, view);
+        harness.get_by_label("Select for digest").click();
+        harness.run();
+        let clai = ENZYMES.iter().position(|e| e.name == "ClaI").unwrap();
+        assert_eq!(harness.state().1.selected, vec![clai]);
+    }
+
+    #[test]
+    fn set_text_round_trips() {
+        let set = EnzymeSet {
+            name: "mine".to_owned(),
+            enzymes: vec!["EcoRI".to_owned(), "BamHI".to_owned()],
+        };
+        let text = set_to_text(&set);
+        assert!(text.starts_with("# GenoTools enzyme set: mine\n"));
+        assert_eq!(parse_set_text(&text), (set.enzymes, vec![]));
+    }
+
+    #[test]
+    fn set_import_reports_unknown_names_and_keeps_the_rest() {
+        let (known, unknown) = parse_set_text("ecori, Nope\nBAMHI EcoRI\nzzz");
+        assert_eq!(known, vec!["EcoRI", "BamHI"]);
+        assert_eq!(unknown, vec!["Nope", "zzz"]);
+        let mut sets = Vec::new();
+        let (name, (warn, msg)) = apply_import(&mut sets, "imp".to_owned(), known, unknown);
+        assert_eq!(name.as_deref(), Some("imp"));
+        assert!(warn && msg.contains("Nope, zzz"));
+        assert_eq!(sets[0].enzymes, vec!["EcoRI", "BamHI"]);
+    }
+
+    #[test]
+    fn set_import_ignores_comments_and_blank_lines() {
+        let (known, unknown) = parse_set_text("# c\n\n  EcoRI  \n   # x\n\nHindIII\n");
+        assert_eq!(known, vec!["EcoRI", "HindIII"]);
+        assert!(unknown.is_empty());
     }
 }

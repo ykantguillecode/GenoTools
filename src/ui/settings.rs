@@ -36,6 +36,15 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// Conjunto de enzimas con nombre, definido por el usuario.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnzymeSet {
+    pub name: String,
+    pub enzymes: Vec<String>,
+}
+
+pub(crate) const MAX_ENZYME_SETS: usize = 32;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -53,6 +62,7 @@ pub struct Settings {
     pub genetic_code: u8,
     pub primer_design: DesignOptions,
     pub reaction: TmParams,
+    pub enzyme_sets: Vec<EnzymeSet>,
 }
 
 impl Default for Settings {
@@ -72,6 +82,7 @@ impl Default for Settings {
             genetic_code: 1,
             primer_design: DesignOptions::default(),
             reaction: TmParams::default(),
+            enzyme_sets: Vec::new(),
         }
     }
 }
@@ -143,6 +154,18 @@ impl Settings {
         .all(|value| *value > 0.0)
         {
             self.reaction = default.reaction;
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        self.enzyme_sets
+            .retain(|set| !set.name.trim().is_empty() && seen.insert(set.name.clone()));
+        self.enzyme_sets.truncate(MAX_ENZYME_SETS);
+        for set in &mut self.enzyme_sets {
+            set.enzymes.retain(|name| {
+                crate::analysis::restriction::ENZYMES
+                    .iter()
+                    .any(|e| e.name == name)
+            });
         }
 
         self
@@ -398,5 +421,51 @@ mod tests {
 
         assert_eq!(load_from(&path), (settings, None));
         assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn enzyme_sets_round_trip_through_the_file() {
+        let path = test_path("enzyme-sets");
+        let settings = Settings {
+            enzyme_sets: vec![EnzymeSet {
+                name: "mine".to_owned(),
+                enzymes: vec!["EcoRI".to_owned(), "ClaI".to_owned()],
+            }],
+            ..Settings::default()
+        };
+        save_to(&path, &settings).unwrap();
+        assert_eq!(load_from(&path), (settings, None));
+        // Un archivo anterior, sin el campo, sigue cargando.
+        std::fs::write(&path, r#"{"show_orfs": false}"#).unwrap();
+        let (old, warning) = load_from(&path);
+        assert!(old.enzyme_sets.is_empty() && !old.show_orfs && warning.is_none());
+    }
+
+    #[test]
+    fn sanitized_drops_unknown_enzyme_names_and_unnamed_sets() {
+        let set = |name: &str, enzymes: &[&str]| EnzymeSet {
+            name: name.to_owned(),
+            enzymes: enzymes.iter().map(|e| (*e).to_owned()).collect(),
+        };
+        let settings = Settings {
+            enzyme_sets: vec![
+                set("a", &["EcoRI", "NoSuchEnzyme"]),
+                set("  ", &["EcoRI"]),
+                set("a", &["ClaI"]),
+                set("b", &[]),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(
+            settings.enzyme_sets,
+            vec![set("a", &["EcoRI"]), set("b", &[])]
+        );
+        let many = Settings {
+            enzyme_sets: (0..40).map(|i| set(&format!("s{i}"), &[])).collect(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(many.enzyme_sets.len(), MAX_ENZYME_SETS);
     }
 }

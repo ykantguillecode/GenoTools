@@ -96,6 +96,7 @@ fn finish(rec: Record) -> Result<Sequence, ParseError> {
     };
 
     Ok(Sequence {
+        methylation: Default::default(),
         name: if rec.name.is_empty() {
             tr!("Untitled", "Sin título").into()
         } else {

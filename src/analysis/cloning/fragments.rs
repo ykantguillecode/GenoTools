@@ -1,3 +1,4 @@
+use crate::analysis::methylation::Effect;
 use crate::analysis::restriction::{Digest, ENZYMES};
 use crate::model::{Feature, Sequence, Topology, keeps_feature};
 
@@ -15,10 +16,30 @@ pub fn ds_fragments(seq: &Sequence, enzymes: &[usize]) -> (Vec<DsFragment>, Vec<
     let circular = seq.topology == Topology::Circular;
     let mut warnings = Vec::new();
 
-    let mut cuts: Vec<Cut> = Digest::analyse(seq)
+    let digest = Digest::analyse(seq);
+    let mut cuts: Vec<Cut> = digest
         .sites
         .iter()
         .filter(|s| enzymes.contains(&s.enzyme))
+        .filter(|s| {
+            let Some((m, effect)) = digest.block(s, seq.methylation) else {
+                return true;
+            };
+            let (enzyme, methylase, pos) = (ENZYMES[s.enzyme].name, m.label(), s.start + 1);
+            if effect == Effect::Blocked {
+                warnings.push(trf!(
+                    "{enzyme} site at {pos} is blocked by {methylase} methylation and does not cut",
+                    "El sitio de {enzyme} en {pos} está bloqueado por la metilación {methylase} y no corta"
+                ));
+                false
+            } else {
+                warnings.push(trf!(
+                    "{enzyme} site at {pos} is impaired by {methylase} methylation: it may cut poorly",
+                    "El sitio de {enzyme} en {pos} está dañado por la metilación {methylase}: puede cortar mal"
+                ));
+                true
+            }
+        })
         .map(|s| {
             (
                 s.top_cut % n.max(1),
@@ -311,5 +332,45 @@ mod tests {
                 .all(|x| x.features.iter().all(|g| g.name != "across-cut"))
         );
         assert!(w.iter().any(|m| m.contains("across-cut")), "{w:?}");
+    }
+
+    fn dam_table() {
+        crate::analysis::methylation::set_test_table(
+            crate::analysis::methylation::Table::from_json(
+                r#"{"entries":[
+                  {"enzyme":"ClaI","dam":"blocked","source":"test"},
+                  {"enzyme":"XbaI","dam":"impaired","source":"test"}]}"#,
+            )
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn dam_blocked_site_does_not_cut() {
+        dam_table();
+        let mut s = dna("m", "AAGATCGATAAAAAAA", true);
+        assert_eq!(ds_fragments(&s, &[idx("ClaI")]).0.len(), 1);
+        s.methylation = crate::analysis::methylation::Host::EcoliDamDcm;
+        let (f, w) = ds_fragments(&s, &[idx("ClaI")]);
+        assert!(f.is_empty(), "{f:?}");
+        assert!(
+            w.iter()
+                .any(|m| m.contains("ClaI") && m.contains("Dam") && m.contains("blocked")),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn impaired_site_still_cuts_with_a_warning() {
+        dam_table();
+        let mut s = dna("m", "AATCTAGATCAAAAAAAA", true);
+        s.methylation = crate::analysis::methylation::Host::EcoliDamDcm;
+        let (f, w) = ds_fragments(&s, &[idx("XbaI")]);
+        assert_eq!(f.len(), 1);
+        assert!(
+            w.iter()
+                .any(|m| m.contains("XbaI") && m.contains("Dam") && m.contains("impaired")),
+            "{w:?}"
+        );
     }
 }

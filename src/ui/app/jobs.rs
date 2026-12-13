@@ -1142,6 +1142,7 @@ impl GenoTools {
                 let name =
                     self.available_document_name(&trf!("{name} extract", "{name} (extracto)"));
                 let sequence = Sequence {
+                    methylation: Default::default(),
                     name: name.clone(),
                     description: trf!("Extracted from {source_name}", "Extraído de {source_name}"),
                     kind,

@@ -260,6 +260,7 @@ pub fn product_document(
     name: String,
 ) -> DocumentData {
     let sequence = Sequence {
+        methylation: Default::default(),
         name,
         description: tr!(
             "Restriction-ligation cloning product",
@@ -434,5 +435,40 @@ mod tests {
             &i.residues[10..25]
         );
         assert_eq!(d.provenance, Some(Provenance::Cloning(p)));
+    }
+
+    fn clai_clone(host: crate::analysis::methylation::Host) -> CloneResult {
+        crate::analysis::methylation::set_test_table(
+            crate::analysis::methylation::Table::from_json(
+                r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#,
+            )
+            .unwrap(),
+        );
+        let mut ins = insert("ATCGAT", "ATCGAT");
+        // GATCGAT: the Dam GATC now overlaps the left ClaI site.
+        ins.residues.insert(0, 'G');
+        ins.methylation = host;
+        let mut vec = vector();
+        vec.residues.replace_range(10..16, "ATCGAT");
+        restriction_clone(&vec, &[idx("ClaI")], &ins, &[idx("ClaI")])
+    }
+
+    #[test]
+    fn clai_insert_is_not_cloned_in_a_dam_host() {
+        let r = clai_clone(crate::analysis::methylation::Host::EcoliDamDcm);
+        assert!(r.candidates.is_empty(), "{:?}", r.warnings);
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("ClaI") && w.contains("Dam")),
+            "{:?}",
+            r.warnings
+        );
+    }
+
+    #[test]
+    fn same_insert_is_cloned_with_no_host_methylation() {
+        let r = clai_clone(crate::analysis::methylation::Host::None);
+        assert!(!r.candidates.is_empty(), "{:?}", r.warnings);
     }
 }
