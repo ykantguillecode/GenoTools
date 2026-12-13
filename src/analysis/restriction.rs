@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use crate::analysis::iupac::mask;
 use crate::analysis::iupac::revcomp;
+use crate::analysis::methylation::{self, Effect, Host, Methylase, methylated};
 
 const MAX_SITE: usize = 32;
 
@@ -186,6 +187,7 @@ pub static ENZYMES: LazyLock<Vec<Enzyme>> = LazyLock::new(|| {
 
 /// Posiciones de corte como límites entre bases: c = corte entre la base c-1 y la c (base 0).
 /// En 1-based equivale a "corta tras la base c".
+#[derive(Clone)]
 pub struct Site {
     pub enzyme: usize,
     pub start: usize,
@@ -209,6 +211,8 @@ impl Site {
 pub struct Digest {
     pub sites: Vec<Site>,
     pub counts: Vec<usize>, // por índice de enzima
+    /// Máscara de metilación por base (`methylation::methylated`); vacía si no hay ADN.
+    pub methyl: Vec<u8>,
 }
 
 impl Digest {
@@ -217,11 +221,13 @@ impl Digest {
         let mut d = Digest {
             sites: Vec::new(),
             counts: vec![0; enzymes.len()],
+            methyl: Vec::new(),
         };
         if seq.kind == SeqKind::Protein || seq.is_empty() {
             return d;
         }
 
+        d.methyl = methylated(seq);
         let n = seq.len();
         let circular = seq.topology == Topology::Circular;
         let mut masks: Vec<u8> = seq.residues.bytes().map(mask).collect();
@@ -246,6 +252,37 @@ impl Digest {
             d.counts[s.enzyme] += 1;
         }
         d
+    }
+
+    /// Metilasa y efecto más grave del huésped sobre el sitio; `None` si no hay efecto conocido.
+    pub fn block(&self, site: &Site, host: Host) -> Option<(Methylase, Effect)> {
+        let name = ENZYMES[site.enzyme].name;
+        let mut found = None;
+        for m in Methylase::ALL.into_iter().filter(|&m| host.has(m)) {
+            let touched = site.span().ranges(self.methyl.len()).into_iter().any(|r| {
+                self.methyl
+                    .get(r)
+                    .is_some_and(|s| s.iter().any(|b| b & m.bit() != 0))
+            });
+            if !touched {
+                continue;
+            }
+            match methylation::effect(name, m) {
+                Some(Effect::Blocked) => return Some((m, Effect::Blocked)),
+                Some(Effect::Impaired) => found = Some((m, Effect::Impaired)),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    pub fn blocked(&self, site: &Site, host: Host) -> bool {
+        matches!(self.block(site, host), Some((_, Effect::Blocked)))
+    }
+
+    /// Sitios que realmente cortan en ese huésped (los bloqueados no; los dañados sí).
+    pub fn cuts<'a>(&'a self, host: Host) -> impl Iterator<Item = &'a Site> + 'a {
+        self.sites.iter().filter(move |s| !self.blocked(s, host))
     }
 }
 

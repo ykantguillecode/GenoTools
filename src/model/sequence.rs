@@ -193,6 +193,10 @@ pub struct Sequence {
     /// No forman parte del contenido persistente.
     #[serde(skip)]
     pub warnings: Vec<String>,
+
+    /// Metilación del huésped (propiedad de la molécula); `None` = no modelada.
+    #[serde(default)]
+    pub methylation: crate::analysis::methylation::Host,
 }
 
 impl Sequence {
@@ -213,6 +217,7 @@ impl Sequence {
             residues: String::new(),
             features: Vec::new(),
             warnings: Vec::new(),
+            methylation: Default::default(),
         }
     }
 
@@ -235,6 +240,7 @@ impl Sequence {
             && self.topology == other.topology
             && self.residues == other.residues
             && self.features == other.features
+            && self.methylation == other.methylation
     }
 }
 

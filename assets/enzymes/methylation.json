@@ -1,0 +1,195 @@
+{
+ "note": "Read from Promega's published table (CfoI and SgfI are not in the enzyme catalogue). Plain 's' (sensitive) is omitted: the page does not say blocked or impaired. s(ol) maps to impaired, i to unaffected. Cite Roberts et al., Nucleic Acids Res. 2010;38:D234.",
+ "entries": [
+  {
+   "enzyme": "ApaI",
+   "dam": "unaffected",
+   "dcm": "impaired",
+   "cpg": "impaired",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "BamHI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "BclI",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "BglI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "impaired",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "BglII",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "ClaI",
+   "dam": "impaired",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "DdeI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "EcoRI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "impaired",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "HaeIII",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "HhaI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "HindIII",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "HpaII",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "KpnI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "MboI",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "MluI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "MspI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "NheI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "impaired",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "NotI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "PstI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "PvuI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "SacI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "SacII",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "SalI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "ScaI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "SmaI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "SphI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "TaqI",
+   "dam": "impaired",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "XbaI",
+   "dam": "impaired",
+   "dcm": "unaffected",
+   "cpg": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  },
+  {
+   "enzyme": "XhoI",
+   "dam": "unaffected",
+   "dcm": "unaffected",
+   "source": "https://be.promega.com/resources/guides/nucleic-acid-analysis/restriction-enzyme-resource/restriction-enzyme-resource-tables/restriction-enzyme-methylation-sensitivity (Promega, legend: s = sensitive, i = insensitive, s(ol) = sensitive when the site overlaps the methylated sequence; plain s left out as blocked-vs-impaired is not stated), accessed 2026-12-12"
+  }
+ ]
+}

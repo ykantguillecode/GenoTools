@@ -820,6 +820,7 @@ pub(crate) fn product_document(
     let fragment_count = provenance.fragments.len();
 
     let sequence = Sequence {
+        methylation: Default::default(),
         name,
 
         description: if assembly.circular {

@@ -143,6 +143,7 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
             use crate::model::Topology;
             Ok(vec![ImportedSequence {
                 sequence: Sequence {
+                    methylation: Default::default(),
                     name: path
                         .file_stem()
                         .and_then(|s| s.to_str())

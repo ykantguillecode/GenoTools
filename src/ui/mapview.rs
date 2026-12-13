@@ -12,6 +12,7 @@ use eframe::egui::{
 
 use crate::analysis::iupac;
 use crate::analysis::layout::HIDDEN;
+use crate::analysis::methylation::{self, Effect, Methylase};
 use crate::analysis::restriction::ENZYMES;
 use crate::analysis::search::Marks;
 use crate::model::{SeqKind, Sequence, Span, Strand, Topology};
@@ -931,6 +932,12 @@ fn show_linear(
 
         let selected = selection == Some(site.span());
 
+        let look = label_look(
+            derived.digest.block(site, seq.methylation),
+            accent,
+            p.fg_muted,
+        );
+
         let color = if selected {
             painter.rect_filled(
                 text_rect.expand2(vec2(4.0, 1.0)),
@@ -946,7 +953,7 @@ fn show_linear(
                 panel_bg,
             );
 
-            accent
+            look.0
         };
 
         painter.text(
@@ -956,6 +963,15 @@ fn show_linear(
             font.clone(),
             color,
         );
+
+        if let Some(reason) = look.1 {
+            ui.interact(
+                text_rect,
+                ui.scope_id().with(("site_reason", label.site)),
+                Sense::hover(),
+            )
+            .on_hover_text(reason);
+        }
 
         label_rects.push((text_rect, label.site));
     }
@@ -1470,6 +1486,12 @@ fn show_circular(
 
             let selected = selection == Some(site.span());
 
+            let look = label_look(
+                derived.digest.block(site, seq.methylation),
+                accent,
+                p.fg_muted,
+            );
+
             let size = painter
                 .layout_no_wrap(label.text.clone(), font.clone(), text_color)
                 .size();
@@ -1505,7 +1527,7 @@ fn show_circular(
 
                 Color32::WHITE
             } else {
-                accent
+                look.0
             };
 
             painter.text(
@@ -1519,6 +1541,15 @@ fn show_circular(
                 font.clone(),
                 color,
             );
+
+            if let Some(reason) = look.1 {
+                ui.interact(
+                    text_rect,
+                    ui.scope_id().with(("site_reason", label.site)),
+                    Sense::hover(),
+                )
+                .on_hover_text(reason);
+            }
 
             labels[index].rect = text_rect;
         }
@@ -1548,6 +1579,20 @@ fn show_circular(
     );
 }
 
+/// Colour del rótulo de un sitio y motivo (hover): bloqueado en gris, dañado atenuado.
+fn label_look(
+    block: Option<(Methylase, Effect)>,
+    accent: Color32,
+    muted: Color32,
+) -> (Color32, Option<String>) {
+    let color = match block {
+        Some((_, Effect::Blocked)) => muted,
+        Some((_, Effect::Impaired)) => accent.gamma_multiply(0.55),
+        _ => accent,
+    };
+    (color, methylation::reason(block))
+}
+
 fn map_label() -> &'static str {
     tr!(
         "Sequence map (drag to pan, scroll to zoom)",
@@ -1566,6 +1611,18 @@ mod tests {
         let site = pt(center, 80.0, ang(25_000, 100_000));
         let near = |dy: f32| near_angle(center, site + vec2(0.0, dy), 25_000, 100_000);
         assert!(near(0.0) && near(3.5) && !near(6.0));
+    }
+
+    #[test]
+    fn blocked_site_label_is_greyed() {
+        let (accent, muted) = (Color32::RED, Color32::GRAY);
+        let look = |b| label_look(b, accent, muted);
+        assert_eq!(look(None), (accent, None));
+        let (c, why) = look(Some((Methylase::Dam, Effect::Blocked)));
+        assert_eq!(c, muted);
+        assert!(why.unwrap().contains("Dam"));
+        let (c, why) = look(Some((Methylase::Dcm, Effect::Impaired)));
+        assert!(c != accent && c != muted && why.is_some());
     }
 }
 

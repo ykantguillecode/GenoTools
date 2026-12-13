@@ -671,6 +671,7 @@ pub fn product_document(
         tr!("clone", "clon")
     };
     let sequence = Sequence {
+        methylation: Default::default(),
         name,
         description: trf!(
             "Gateway {} {}",

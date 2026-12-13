@@ -405,6 +405,7 @@ impl Document {
             .collect();
 
         let sequence = Sequence {
+            methylation: Default::default(),
             name,
             description: self.data.sequence.description.clone(),
             kind: self.data.sequence.kind,
@@ -737,6 +738,8 @@ impl Document {
             common_features_panel_open: self.view.feature_ui.common.panel_open,
 
             common_features_on_map: self.view.feature_ui.common.show_on_map,
+
+            enzyme_set: self.view.enzyme_set.clone(),
         }
     }
 
@@ -783,6 +786,7 @@ impl Document {
         self.view.gel_panel_open = workspace.gel_panel_open;
         self.view.feature_ui.common.panel_open = workspace.common_features_panel_open;
         self.view.feature_ui.common.show_on_map = workspace.common_features_on_map;
+        self.view.enzyme_set = workspace.enzyme_set.clone();
 
         self.rebuild();
     }
@@ -947,6 +951,8 @@ pub struct SeqViewState {
 
     pub(crate) enzyme_query: String,
     pub(crate) show_all_enzymes: bool,
+    /// Conjunto que filtra la tabla de enzimas: id integrado o nombre de usuario.
+    pub(crate) enzyme_set: Option<String>,
 
     pub(crate) ladder: Ladder,
     pub(crate) agarose: Agarose,
@@ -1026,6 +1032,7 @@ impl SeqViewState {
 
             enzyme_query: String::new(),
             show_all_enzymes: false,
+            enzyme_set: None,
 
             ladder: Ladder::default(),
             agarose: Agarose::default(),
@@ -1223,6 +1230,7 @@ fn empty_digest() -> Digest {
     Digest {
         sites: Vec::new(),
         counts: vec![0; ENZYMES.len()],
+        methyl: Vec::new(),
     }
 }
 
@@ -1372,6 +1380,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
 
     let mut command = None;
     let mut new_document = None;
+    let mut host_changed = false;
 
     {
         let Document {
@@ -1428,7 +1437,8 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                     }
 
                     DocTab::Enzymes => {
-                        digest_ui::enzymes_page(ui, &data.sequence, view, derived);
+                        host_changed =
+                            digest_ui::enzymes_page(ui, &mut data.sequence, view, derived);
                     }
 
                     DocTab::Digest => {
@@ -1486,6 +1496,11 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                 }
             }
         }
+    }
+
+    if host_changed {
+        document.pending = None;
+        document.rebuild();
     }
 
     if document.view.pcr_page_open {

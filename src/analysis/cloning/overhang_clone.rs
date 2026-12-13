@@ -306,6 +306,7 @@ pub fn product_document(
     name: String,
 ) -> DocumentData {
     let sequence = Sequence {
+        methylation: Default::default(),
         name,
         description: trf!("{} product", "Producto de {}", chem.label()),
         kind: SeqKind::Dna,

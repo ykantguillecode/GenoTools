@@ -323,6 +323,17 @@ Depends on Phases 1-4 producing real provenance chains.
 
 ## Phase 6 — Methylation and enzyme sets (M)
 
+> **Status (2026-12-13): done in reduced form** — see `docs/phase6-methylation-spec.md`. Shipped: per-document
+> host (`Sequence.methylation`: none / *E. coli* dam+dcm+ / CpG; default none = not modelled), blocked sites
+> dropped from digest/gel/cloning with a warning, impaired sites flagged, greyed map labels with reason,
+> "Methylation" column, built-in + user enzyme sets (settings), plain-text set import/export.
+> **Data caveat:** `assets/enzymes/methylation.json` holds 29 entries read from Promega's published table
+> (the vendor page of the other main source returned HTTP 403). That table never says "blocked", so plain `s`
+> is omitted and only `s(ol)` -> impaired / `i` -> unaffected are modelled: **no enzyme is actually blocked in
+> the real app until a source that says so is added**; blocking is covered by fixture-table tests.
+> **Deferred**: REBASE import (licence unverified), `enzymes.json` catalogue, suppliers/isoschizomers,
+> `selected: Vec<usize>` -> names migration, "Manage sets…" window, host in GenBank/FASTA export.
+
 Closes `feature-gaps.md` G12.
 
 - **Goal**: stop recommending a digest that will not cut, and let users work with the enzymes their
