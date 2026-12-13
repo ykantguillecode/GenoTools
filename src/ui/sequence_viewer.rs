@@ -304,9 +304,13 @@ pub(crate) fn draw_features(
 
             let rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
 
-            let left_tip = feature.strand == Strand::Reverse && start == feature.start();
+            let left_tip = feature.strand == Strand::Reverse
+                && start == range.start
+                && Some(range.start) == feature.head(seq.len());
 
-            let right_tip = feature.strand == Strand::Forward && end == feature.end();
+            let right_tip = feature.strand == Strand::Forward
+                && end == range.end
+                && Some(range.end) == feature.head(seq.len());
 
             painter.add(Shape::convex_polygon(
                 arrow_points(rect, left_tip, right_tip),

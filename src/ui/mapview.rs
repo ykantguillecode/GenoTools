@@ -24,15 +24,15 @@ use crate::ui::feature_menu::selection_feature_ranges;
 use crate::ui::map_panels::{show_gc_panel, show_gel_panel, show_pcr_panel};
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
 
-/// Id temporal con el rectángulo del mapa en pantalla, para «Guardar mapa como PNG…».
+/// Id temporal con el rectángulo del mapa en pantalla, para «Guardar mapa como…» (PNG).
 pub(crate) fn map_rect_id() -> egui::Id {
     egui::Id::NULL.with("map_rect")
 }
 
 /// `written` es `None` si el mapa no se veía entero y no se intentó escribir.
-pub(crate) fn map_save_message(
+pub(crate) fn map_save_message<E: std::fmt::Display>(
     path: &std::path::Path,
-    written: Option<Result<(), image::ImageError>>,
+    written: Option<Result<(), E>>,
 ) -> Result<String, String> {
     match written {
         Some(Ok(())) => Ok(trf!(
@@ -52,8 +52,8 @@ pub(crate) fn map_save_message(
     }
 }
 
-const BAND_W: f32 = 14.0;
-const BAND_GAP: f32 = 3.0;
+pub(crate) const BAND_W: f32 = 14.0;
+pub(crate) const BAND_GAP: f32 = 3.0;
 const MAX_LABELS: usize = 120;
 const MIN_SPAN_BP: f32 = 30.0;
 const SEQ_ROW: f32 = 18.0;
@@ -91,7 +91,17 @@ pub(crate) fn show(
         common_features::panel(ui, view, derived);
     }
 
-    // Main map view - draws in remaining central space
+    draw(ui, seq, view, derived, marks);
+}
+
+/// Main map view: circular or linear map in the remaining central space.
+pub(crate) fn draw(
+    ui: &mut egui::Ui,
+    seq: &Sequence,
+    view: &mut SeqViewState,
+    derived: &DocumentDerived,
+    marks: &Marks,
+) {
     if seq.topology == Topology::Circular && view.zoom <= 1.0 {
         show_circular(ui, seq, view, derived, marks);
     } else {
@@ -656,7 +666,7 @@ fn show_linear(
                 let point = Pos2::new;
 
                 let points = match feature.strand {
-                    Strand::Forward if range.end == feature.end() => {
+                    Strand::Forward if Some(range.end) == feature.head(seq.len()) => {
                         vec![
                             point(x0, y0),
                             point(x1 - tip, y0),
@@ -666,7 +676,7 @@ fn show_linear(
                         ]
                     }
 
-                    Strand::Reverse if range.start == feature.start() => {
+                    Strand::Reverse if Some(range.start) == feature.head(seq.len()) => {
                         vec![
                             point(x0 + tip, y0),
                             point(x1, y0),
@@ -1290,9 +1300,11 @@ fn show_circular(
 
             let tip = (BAND_W / middle_radius).min((end - start) * 0.6);
 
-            let forward_head = feature.strand == Strand::Forward && range.end == feature.end();
+            let forward_head =
+                feature.strand == Strand::Forward && Some(range.end) == feature.head(n);
 
-            let reverse_head = feature.strand == Strand::Reverse && range.start == feature.start();
+            let reverse_head =
+                feature.strand == Strand::Reverse && Some(range.start) == feature.head(n);
 
             let (body_start, body_end) = if forward_head {
                 (start, end - tip)
@@ -1634,11 +1646,15 @@ mod save_tests {
     fn map_save_messages_follow_the_language() {
         let path = std::path::Path::new("/tmp/m.png");
         assert_eq!(
-            map_save_message(path, Some(Ok(()))),
+            map_save_message::<std::io::Error>(path, Some(Ok(()))),
             Ok("Map saved to /tmp/m.png".to_owned())
         );
         assert_eq!(
-            map_save_message(path, None),
+            map_save_message::<std::io::Error>(path, Some(Err(std::io::Error::other("boom")))),
+            Err("Could not save the map: boom".to_owned())
+        );
+        assert_eq!(
+            map_save_message::<std::io::Error>(path, None),
             Err(
                 "The whole map must be visible to save it. Enlarge the window and try again."
                     .to_owned()
@@ -1647,11 +1663,11 @@ mod save_tests {
 
         crate::i18n::set_lang(crate::i18n::Lang::Es);
         assert_eq!(
-            map_save_message(path, Some(Ok(()))),
+            map_save_message::<std::io::Error>(path, Some(Ok(()))),
             Ok("Mapa guardado en /tmp/m.png".to_owned())
         );
         assert_eq!(
-            map_save_message(path, None),
+            map_save_message::<std::io::Error>(path, None),
             Err("El mapa tiene que verse entero para guardarlo. Amplía la ventana y vuelve a intentarlo.".to_owned())
         );
         crate::i18n::set_lang(crate::i18n::Lang::En);

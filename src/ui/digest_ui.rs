@@ -45,7 +45,16 @@ pub(crate) fn save_png(ctx: &egui::Context, rect: Rect, default_name: &str, mess
     } else {
         path
     };
+    screenshot_png(ctx, rect, path, message);
+}
 
+/// Guarda `rect` (lo que hay en pantalla) como PNG en `path`, sin pedir nombre.
+pub(crate) fn screenshot_png(
+    ctx: &egui::Context,
+    rect: Rect,
+    path: std::path::PathBuf,
+    message: SaveMessage,
+) {
     let ctx = ctx.clone();
     let pixels_per_point = ctx.pixels_per_point();
     let callback = egui::ScreenshotCallback::new({

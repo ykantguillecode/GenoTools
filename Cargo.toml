@@ -28,3 +28,4 @@ opt-level = 2
 
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["eframe", "snapshot", "wgpu"] }
+usvg = { version = "=0.45.1", default-features = false }
