@@ -491,6 +491,89 @@ fn genbank_export_warning_no_longer_mentions_tails() {
     assert!(warning("a.fa").contains("5′ tails"));
 }
 
+fn feature_document(name: &str) -> Document {
+    let mut document = test_document(name);
+    document.data.sequence.residues = "ATGCGTACGTTAGC".to_owned();
+    document.data.sequence.features.push(crate::model::Feature {
+        name: "feat".to_owned(),
+        kind: "misc_feature".to_owned(),
+        strand: crate::model::Strand::Forward,
+        ranges: vec![2..9],
+        qualifiers: vec![],
+    });
+    document
+}
+
+#[test]
+fn open_accepts_embl_and_gff3() {
+    let directory = temp_dir("open-embl-gff3");
+    let sequence = feature_document("Feat").data.sequence;
+    let embl = directory.join("a.embl");
+    let gff3 = directory.join("b.gff3");
+    std::fs::write(&embl, crate::export::to_embl(&sequence).unwrap()).unwrap();
+    std::fs::write(&gff3, crate::export::to_gff3(&sequence)).unwrap();
+
+    for path in [embl, gff3] {
+        let mut app = GenoTools::for_tests();
+        app.tabs.clear();
+        app.open_sequence(path.clone());
+        let Some(Tab::Sequence(document)) = app.tabs.first() else {
+            panic!("{} must open", path.display());
+        };
+        assert!(
+            !document.data.sequence.features.is_empty(),
+            "{}",
+            path.display()
+        );
+    }
+    for extension in ["embl", "gff3", "gff", "ape"] {
+        assert!(formats::openable_extensions().contains(&extension));
+    }
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn export_warning_names_embl_and_gff3() {
+    let tab = Tab::sequence(test_document("Working"));
+    let warning = |name: &str| GenoTools::export_warning(Some(&tab), Path::new(name)).unwrap();
+
+    assert!(warning("a.embl").contains("EMBL"));
+    assert!(warning("a.embl").contains("comments and references"));
+    assert!(warning("a.gff3").contains("GFF3"));
+    assert!(warning("a.gff").contains("insertion-site annotations"));
+}
+
+#[test]
+fn embl_export_writes_primer_bind_features() {
+    let directory = temp_dir("embl-primers");
+    let path = directory.join("p.embl");
+    let mut document = feature_document("P");
+    document.data.primers.push(crate::model::primer::Primer {
+        name: "P1".to_owned(),
+        sequence: "GCGTAC".to_owned(),
+        tail_len: 0,
+        color: None,
+    });
+
+    let mut app = GenoTools::for_tests();
+    app.tabs.clear();
+    app.tabs.push(Tab::sequence(document));
+    app.active = 0;
+
+    assert!(matches!(
+        app.perform_export(0, path.clone()),
+        ExportOutcome::Exported
+    ));
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("primer_bind")
+    );
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
 #[test]
 fn export_writes_sequence_without_clearing_dirty_state() {
     let directory = temp_dir("export-not-save");
@@ -1636,13 +1719,19 @@ fn save_and_reload_keeps_the_lineage_end_to_end() {
     };
 
     assert_eq!(fresh.ancestors.len(), 1);
-    assert_eq!(leaf.data.parents[0].uid, fresh.ancestors.keys().next().cloned());
+    assert_eq!(
+        leaf.data.parents[0].uid,
+        fresh.ancestors.keys().next().cloned()
+    );
 }
 
 /// Devuelve el índice de pestaña y el uid de la plantilla.
 fn history_chain(app: &mut GenoTools) -> (usize, String) {
     open_doc(app, "tpl", "AAAACCCCGGGG");
-    app.adopt_product(product("amp", "ACACACACAC", pcr(("tpl", "AAAACCCCGGGG"))), None);
+    app.adopt_product(
+        product("amp", "ACACACACAC", pcr(("tpl", "AAAACCCCGGGG"))),
+        None,
+    );
     let index = app
         .tabs
         .iter()
@@ -1700,7 +1789,11 @@ fn trimming_to_depth_one_marks_the_boundary_and_drops_the_blobs() {
     open_doc(&mut app, "vec", vec);
     app.adopt_product(product("amp", "ACACACACAC", pcr(("tpl", tpl))), None);
     app.adopt_product(
-        product("cl", "GGGGGGGGGGGG", cloning(("vec", vec), ("amp", "ACACACACAC"), None)),
+        product(
+            "cl",
+            "GGGGGGGGGGGG",
+            cloning(("vec", vec), ("amp", "ACACACACAC"), None),
+        ),
         None,
     );
     open_doc(&mut app, "part", part);

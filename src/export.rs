@@ -16,9 +16,20 @@ use std::path::Path;
 
 use crate::analysis::anneal::{MatchOptions, find_matches};
 use crate::formats::genbank::{feature_name, location_string};
-use crate::formats::{FASTA_EXTENSIONS, GENBANK_EXTENSIONS, lowercase_extension};
+use crate::formats::gff3;
+use crate::formats::{
+    EMBL_EXTENSIONS, FASTA_EXTENSIONS, GENBANK_EXTENSIONS, GFF3_EXTENSIONS, lowercase_extension,
+};
 use crate::model::primer::Primer;
-use crate::model::{Feature, SeqKind, Sequence, Topology, single_range};
+use crate::model::{Feature, SeqKind, Sequence, Strand, Topology, single_range};
+
+/// Filtros del diálogo de exportación; GenBank primero (selección por defecto).
+pub(crate) const EXPORT_FILTERS: &[(&str, &[&str])] = &[
+    ("GenBank", &["gb", "gbk"]),
+    ("EMBL", &["embl"]),
+    ("GFF3", &["gff3", "gff"]),
+    ("FASTA", &["fa", "fasta"]),
+];
 
 pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
     let extension = lowercase_extension(path);
@@ -28,13 +39,17 @@ pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
 
         e if GENBANK_EXTENSIONS.contains(&e) => to_genbank(sequence),
 
+        e if EMBL_EXTENSIONS.contains(&e) => to_embl(sequence)?,
+
+        e if GFF3_EXTENSIONS.contains(&e) => to_gff3(sequence),
+
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 trf!(
-                    "Unrecognized export format: “{}”. Use GenBank or FASTA.",
+                    "Unrecognized export format: “{}”. Use GenBank, EMBL, GFF3 or FASTA.",
                     "Formato de exportación no reconocido: \
-                         «{}». Utiliza GenBank o FASTA.",
+                         «{}». Utiliza GenBank, EMBL, GFF3 o FASTA.",
                     extension
                 ),
             ));
@@ -125,22 +140,194 @@ pub fn to_fasta(sequence: &Sequence) -> String {
     output
 }
 
-pub fn to_genbank(sequence: &Sequence) -> String {
-    let mut output = String::new();
-
+/// Nombre de registro común a GenBank, EMBL y GFF3: sin espacios ni `;`.
+fn record_name(sequence: &Sequence) -> String {
     let name = sequence
         .name
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join("_");
+        .join("_")
+        .replace(';', "_");
 
-    let name: String = name.chars().take(16).collect();
-
-    let name = if name.is_empty() {
+    if name.is_empty() {
         "unnamed".to_owned()
     } else {
         name
+    }
+}
+
+/// GFF3 con la secuencia tras `##FASTA`. Pierde sitios de inserción (rangos vacíos).
+pub fn to_gff3(sequence: &Sequence) -> String {
+    let id = record_name(sequence);
+    let seqid = gff3::escape(&id, false);
+    let n = sequence.len();
+    let circular = sequence.topology == Topology::Circular;
+    let mut output = format!("##gff-version 3\n##sequence-region {seqid} 1 {n}\n");
+    if circular {
+        output.push_str(&format!(
+            "{seqid}\tGenoTools\tregion\t1\t{n}\t.\t+\t.\tID={};Is_circular=true\n",
+            gff3::escape(&id, true)
+        ));
+    }
+
+    for (index, feature) in sequence.features.iter().enumerate() {
+        // Un par `[a..n, 0..b]` en circular es una sola línea con end = n + b.
+        let mut units: Vec<(usize, usize)> = Vec::new();
+        let mut previous_end = None;
+        for range in feature.ranges.iter().filter(|r| !r.is_empty()) {
+            match units.last_mut() {
+                Some(last) if circular && previous_end == Some(n) && range.start == 0 => {
+                    last.1 = n + range.end;
+                }
+                _ => units.push((range.start + 1, range.end)),
+            }
+            previous_end = Some(range.end);
+        }
+        if units.is_empty() {
+            continue;
+        }
+
+        let mut attributes = format!("ID=f{}", index + 1);
+        if !feature.name.is_empty() {
+            attributes.push_str(&format!(";Name={}", gff3::escape(&feature.name, true)));
+        }
+        let mut keys: Vec<&str> = Vec::new();
+        for (key, _) in &feature.qualifiers {
+            if !keys.contains(&key.as_str()) {
+                keys.push(key);
+            }
+        }
+        for key in keys {
+            let values: Vec<String> = feature
+                .qualifiers
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| gff3::escape(v, true))
+                .collect();
+            attributes.push_str(&format!(
+                ";{}={}",
+                gff3::escape(key, true),
+                values.join(",")
+            ));
+        }
+
+        // Fase en orden de lectura: la hebra reversa recorre las líneas al revés.
+        let mut phases = vec![".".to_owned(); units.len()];
+        if feature.kind == "CDS" {
+            let skip = crate::analysis::codons::codon_skip(feature);
+            let order: Vec<usize> = if feature.strand == Strand::Reverse {
+                (0..units.len()).rev().collect()
+            } else {
+                (0..units.len()).collect()
+            };
+            let mut consumed = 0;
+            for i in order {
+                phases[i] = ((3 - (consumed + 3 - skip) % 3) % 3).to_string();
+                consumed += units[i].1 + 1 - units[i].0;
+            }
+        }
+
+        let kind = if feature.kind.is_empty() {
+            "misc_feature".to_owned()
+        } else {
+            gff3::escape(&feature.kind, false)
+        };
+        let strand = if feature.strand == Strand::Reverse {
+            '-'
+        } else {
+            '+'
+        };
+        for ((start, end), phase) in units.iter().zip(&phases) {
+            output.push_str(&format!(
+                "{seqid}\tGenoTools\t{kind}\t{start}\t{end}\t.\t{strand}\t{phase}\t{attributes}\n"
+            ));
+        }
+    }
+
+    let mut fasta = sequence.clone();
+    fasta.name = id;
+    fasta.topology = Topology::Linear;
+    output.push_str("##FASTA\n");
+    output.push_str(&to_fasta(&fasta));
+    output
+}
+
+pub fn to_embl(sequence: &Sequence) -> io::Result<String> {
+    if sequence.kind == SeqKind::Protein {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            tr!(
+                "EMBL cannot store protein sequences.",
+                "EMBL no puede guardar secuencias de proteína."
+            ),
+        ));
+    }
+
+    let molecule = if sequence.kind == SeqKind::Rna {
+        "RNA"
+    } else {
+        "DNA"
     };
+    let topology = match sequence.topology {
+        Topology::Circular => "circular",
+        Topology::Linear => "linear",
+    };
+    let n = sequence.len();
+    let mut output = format!(
+        "ID   {}; SV 1; {topology}; unassigned {molecule}; STD; SYN; {n} BP.\nXX\n",
+        record_name(sequence)
+    );
+
+    let description = sequence.description.trim();
+    output.push_str(
+        &wrap_words(
+            "DE   ",
+            5,
+            if description.is_empty() {
+                &sequence.name
+            } else {
+                description
+            },
+            79,
+        )
+        .replace("\n     ", "\nDE   "),
+    );
+    output.push_str("XX\nFH   Key             Location/Qualifiers\nFH\n");
+
+    for feature in sequence.features.iter().filter(|f| !f.ranges.is_empty()) {
+        for line in feature_annotation(feature, sequence).lines() {
+            output.push_str("FT");
+            output.push_str(&line[2..]);
+            output.push('\n');
+        }
+    }
+    output.push_str("XX\n");
+
+    let lower = sequence.residues.to_ascii_lowercase();
+    let count = |set: &[u8]| lower.bytes().filter(|b| set.contains(b)).count();
+    let (a, c, g, t) = (count(b"a"), count(b"c"), count(b"g"), count(b"tu"));
+    output.push_str(&format!(
+        "SQ   Sequence {n} BP; {a} A; {c} C; {g} G; {t} T; {} other;\n",
+        n - a - c - g - t
+    ));
+
+    for (index, line) in lower.as_bytes().chunks(60).enumerate() {
+        let blocks: Vec<&str> = line
+            .chunks(10)
+            .map(|b| std::str::from_utf8(b).unwrap_or(""))
+            .collect();
+        let end = index * 60 + line.len();
+        output.push_str(&format!("     {:<65}{:>10}\n", blocks.join(" "), end));
+    }
+    output.push_str("//\n");
+
+    Ok(output)
+}
+
+pub fn to_genbank(sequence: &Sequence) -> String {
+    let mut output = String::new();
+
+    let name: String = record_name(sequence).chars().take(16).collect();
 
     let (unit, molecule) = match sequence.kind {
         SeqKind::Dna => ("bp", "DNA"),
@@ -355,6 +542,29 @@ mod tests {
     }
 
     #[test]
+    fn every_export_filter_extension_is_writable() {
+        let mut sequence = dna("AAAACCCCGGGGTTTT", Topology::Linear);
+        sequence.name = "t".to_owned();
+        sequence.features.push(Feature {
+            name: "f".to_owned(),
+            kind: "misc_feature".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![2..8],
+            qualifiers: vec![],
+        });
+        let dir = std::env::temp_dir().join(format!("genotools_filters_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, extensions) in EXPORT_FILTERS {
+            for extension in *extensions {
+                let path = dir.join(format!("x.{extension}"));
+                write_path(&sequence, &path).unwrap_or_else(|e| panic!("{name}.{extension}: {e}"));
+                assert!(path.exists());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn primers_become_primer_bind_features() {
         let template = dna("AAAACCCCGGGGTTTT", Topology::Linear);
         let exported = with_primer_features(&template, &[primer("P1", "ccCCGG", 2)]);
@@ -548,6 +758,91 @@ mod tests {
         let back = formats::genbank::parse(&text).unwrap();
 
         assert_eq!(back[0].features[0].ranges, crate::model::single_range(0..0));
+    }
+
+    const RT_GB: &str = "LOCUS       my plasmid; x      60 bp    DNA     circular SYN 07-MAR-2017
+DEFINITION  Round trip fixture.
+FEATURES             Location/Qualifiers
+     CDS             join(3..8,12..15)
+                     /gene=\"fw\"
+                     /note=\"say \"\"hi\"\"\"
+                     /pseudo
+     CDS             complement(join(20..25,30..35))
+                     /label=rev
+                     /note=\"a long value that has to be wrapped over several lines because it exceeds the width of the qualifier column\"
+     misc_feature    join(55..60,1..4)
+                     /label=wrapfw
+     misc_feature    complement(join(57..60,1..2))
+                     /label=wraprv
+     variation       60^1
+                     /label=ins
+ORIGIN
+        1 atgcgtacgt acgtaaacgt cgatcgatgc atgcatgcgg ttaacgatcg atcgtagcta
+//
+";
+
+    #[test]
+    fn genbank_embl_genbank_round_trip() {
+        let first = formats::genbank::parse(RT_GB).unwrap().remove(0);
+        assert_eq!(first.features.len(), 5);
+        let embl_text = to_embl(&first).unwrap();
+        let from_embl = formats::embl::parse(&embl_text).unwrap().remove(0);
+        assert!(from_embl.warnings.is_empty(), "{:?}", from_embl.warnings);
+        let second = formats::genbank::parse(&to_genbank(&from_embl))
+            .unwrap()
+            .remove(0);
+
+        assert_eq!(second.residues, first.residues);
+        assert_eq!(second.topology, first.topology);
+        assert_eq!(second.features, first.features);
+        assert_eq!(from_embl.description, first.description);
+        assert_eq!(from_embl.name, record_name(&first));
+        let short: String = record_name(&first).chars().take(16).collect();
+        assert_eq!(second.name, short);
+    }
+
+    #[test]
+    fn embl_sequence_lines_have_counts() {
+        let mut sequence = sample();
+        sequence.residues = "acgt".repeat(20);
+        let text = to_embl(&sequence).unwrap();
+        assert!(text.contains("SQ   Sequence 80 BP; 20 A; 20 C; 20 G; 20 T; 0 other;\n"));
+        let lines: Vec<&str> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("SQ"))
+            .skip(1)
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("     acgtacgtac gtacgtacgt"));
+        assert_eq!(lines[0].len(), 80);
+        assert!(lines[0].ends_with(" 60"));
+        assert!(lines[1].trim_end().ends_with(" 80"));
+        assert_eq!(lines[1].len(), 80);
+        assert_eq!(lines[2], "//");
+    }
+
+    #[test]
+    fn embl_rejects_protein() {
+        let mut sequence = sample();
+        sequence.kind = SeqKind::Protein;
+        let error = to_embl(&sequence).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn embl_ft_lines_start_at_column_22() {
+        let mut sequence = sample();
+        sequence.features[0].qualifiers = vec![("note".into(), "n".into())];
+        let text = to_embl(&sequence).unwrap();
+        let ft: Vec<&str> = text.lines().filter(|l| l.starts_with("FT")).collect();
+        assert!(ft[0].starts_with("FT   CDS             "), "{}", ft[0]);
+        assert_eq!(ft[0].find("complement"), Some(21));
+        assert!(
+            ft.iter()
+                .any(|l| l.starts_with("FT                   /label=\"gen1\"")
+                    || l.starts_with("FT                   /note=\"n\""))
+        );
+        assert!(text.contains("FH   Key             Location/Qualifiers\nFH\n"));
     }
 
     #[test]

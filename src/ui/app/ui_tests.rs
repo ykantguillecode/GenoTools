@@ -670,6 +670,19 @@ fn project_file_row_activates_with_keyboard() {
 }
 
 #[test]
+fn gff3_export_warning_is_visible() {
+    let mut app = app_with_document(DocTab::Sequence);
+    let path = PathBuf::from("/tmp/x.gff3");
+    let warning = GenoTools::export_warning(app.tabs.first(), &path).unwrap();
+    app.pending_export = Some((0, path, warning));
+
+    let mut harness = snapshot_harness(app, egui::Theme::Light);
+    harness.run();
+
+    harness.get_by_label_contains("GFF3");
+}
+
+#[test]
 fn export_warning_closes_with_escape() {
     let mut app = app_with_document(DocTab::Sequence);
     app.pending_export = Some((0, PathBuf::from("/tmp/export.gb"), "aviso".to_owned()));

@@ -359,10 +359,8 @@ impl GenoTools {
                 return ExportOutcome::Cancelled;
             };
 
-            let genbank =
-                formats::GENBANK_EXTENSIONS.contains(&formats::lowercase_extension(&path).as_str());
             let with_primers;
-            let sequence = if genbank {
+            let sequence = if !is_fasta(&path) {
                 with_primers =
                     export::with_primer_features(&document.data.sequence, &document.data.primers);
                 &with_primers
@@ -383,23 +381,19 @@ impl GenoTools {
                 }
                 self.error = None;
 
-                self.notice = Some(
-                    if formats::GENBANK_EXTENSIONS
-                        .contains(&formats::lowercase_extension(&path).as_str())
-                    {
-                        trf!(
-                            "Sequence exported to {}. Primers are written as primer_bind features; PCR conditions and the working state are not saved.",
-                            "Secuencia exportada a {}. Los primers se escriben como features primer_bind; no se guardan las condiciones de PCR ni el estado de trabajo.",
-                            path.display(),
-                        )
-                    } else {
-                        trf!(
-                            "Sequence exported to {}. This does not save primers, PCR conditions or the working state.",
-                            "Secuencia exportada a {}. Esta operación no guarda primers, condiciones de PCR ni el estado de trabajo.",
-                            path.display(),
-                        )
-                    },
-                );
+                self.notice = Some(if !is_fasta(&path) {
+                    trf!(
+                        "Sequence exported to {}. Primers are written as primer_bind features; PCR conditions and the working state are not saved.",
+                        "Secuencia exportada a {}. Los primers se escriben como features primer_bind; no se guardan las condiciones de PCR ni el estado de trabajo.",
+                        path.display(),
+                    )
+                } else {
+                    trf!(
+                        "Sequence exported to {}. This does not save primers, PCR conditions or the working state.",
+                        "Secuencia exportada a {}. Esta operación no guarda primers, condiciones de PCR ni el estado de trabajo.",
+                        path.display(),
+                    )
+                });
 
                 ExportOutcome::Exported
             }
@@ -527,6 +521,10 @@ impl GenoTools {
         let extension = formats::lowercase_extension(path);
         let format = if formats::FASTA_EXTENSIONS.contains(&extension.as_str()) {
             "FASTA"
+        } else if formats::EMBL_EXTENSIONS.contains(&extension.as_str()) {
+            "EMBL"
+        } else if formats::GFF3_EXTENSIONS.contains(&extension.as_str()) {
+            "GFF3"
         } else {
             "GenBank"
         };
@@ -551,6 +549,28 @@ impl GenoTools {
             )
             .to_owned(),
         ];
+        match format {
+            "EMBL" => {
+                lost.push(tr!("comments and references", "comentarios y referencias").to_owned())
+            }
+            "GFF3" => {
+                lost.push(
+                    tr!(
+                        "score and source columns (written as placeholders)",
+                        "columnas score y source (se escriben vacías)"
+                    )
+                    .to_owned(),
+                );
+                lost.push(
+                    tr!(
+                        "insertion-site annotations",
+                        "anotaciones de sitio de inserción"
+                    )
+                    .to_owned(),
+                );
+            }
+            _ => {}
+        }
         let preserved = if format == "FASTA" {
             lost.push(tr!("annotations", "anotaciones").to_owned());
             tr!("the sequence", "la secuencia")
@@ -570,9 +590,10 @@ impl GenoTools {
     pub(super) fn export_dialog(&self, document: &Document) -> Option<PathBuf> {
         let mut dialog = rfd::FileDialog::new()
             .set_title(tr!("Export sequence", "Exportar secuencia"))
-            .set_file_name(format!("{}.gb", document.data.sequence.name,))
-            .add_filter("GenBank", &["gb", "gbk"])
-            .add_filter("FASTA", &["fa", "fasta"]);
+            .set_file_name(format!("{}.gb", document.data.sequence.name,));
+        for (name, extensions) in export::EXPORT_FILTERS {
+            dialog = dialog.add_filter(*name, extensions);
+        }
 
         let directory = document
             .storage
@@ -778,4 +799,8 @@ impl GenoTools {
             Some(Choice::Recover) | None => {}
         }
     }
+}
+
+fn is_fasta(path: &Path) -> bool {
+    formats::FASTA_EXTENSIONS.contains(&formats::lowercase_extension(path).as_str())
 }

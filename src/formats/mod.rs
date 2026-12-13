@@ -1,8 +1,10 @@
 pub mod abi;
 pub mod dna;
+pub mod embl;
 pub mod fasta;
 pub mod fastq;
 pub mod genbank;
+pub mod gff3;
 
 use crate::model::Sequence;
 use crate::model::primer::Primer;
@@ -66,11 +68,20 @@ impl From<std::io::Error> for ParseError {
 }
 
 pub(crate) const FASTA_EXTENSIONS: &[&str] = &["fa", "fasta", "fna", "faa", "fas"];
-pub(crate) const GENBANK_EXTENSIONS: &[&str] = &["gb", "gbk", "genbank", "gbff"];
+pub(crate) const GENBANK_EXTENSIONS: &[&str] = &["gb", "gbk", "genbank", "gbff", "ape"];
+pub(crate) const EMBL_EXTENSIONS: &[&str] = &["embl"];
+pub(crate) const GFF3_EXTENSIONS: &[&str] = &["gff3", "gff"];
 
 /// Extensions accepted by Open and drag-and-drop.
 pub(crate) fn openable_extensions() -> Vec<&'static str> {
-    [FASTA_EXTENSIONS, GENBANK_EXTENSIONS, &["dna", "ab1", "abi"]].concat()
+    [
+        FASTA_EXTENSIONS,
+        GENBANK_EXTENSIONS,
+        EMBL_EXTENSIONS,
+        GFF3_EXTENSIONS,
+        &["dna", "ab1", "abi"],
+    ]
+    .concat()
 }
 
 pub(crate) fn lowercase_extension(path: &Path) -> String {
@@ -107,9 +118,19 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
                     .collect()
             })
         }
-        e if GENBANK_EXTENSIONS.contains(&e) => {
+        e if GENBANK_EXTENSIONS.contains(&e)
+            || EMBL_EXTENSIONS.contains(&e)
+            || GFF3_EXTENSIONS.contains(&e) =>
+        {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
-            genbank::parse(&text).map(|sequences| {
+            let parsed = if EMBL_EXTENSIONS.contains(&e) {
+                embl::parse(&text)
+            } else if GFF3_EXTENSIONS.contains(&e) {
+                gff3::parse(&text)
+            } else {
+                genbank::parse(&text)
+            };
+            parsed.map(|sequences| {
                 sequences
                     .into_iter()
                     .map(|sequence| ImportedSequence {
@@ -171,15 +192,42 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
 mod tests {
     use super::*;
 
+    fn packet(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut result = vec![kind];
+        result.extend((payload.len() as u32).to_be_bytes());
+        result.extend(payload);
+        result
+    }
+
     #[test]
     fn dna_import_uses_file_stem_as_name() {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/construct 273 HA-NLS-control DARPin-SPOP.dna"
-        ));
-        let imported = read_imported_path(path).unwrap();
+        let dir = std::env::temp_dir().join(format!("genotools_dna_stem_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("my construct.dna");
+        let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
+        bytes.extend(packet(0x00, b"\x01ACGT"));
+        std::fs::write(&path, bytes).unwrap();
+        let imported = read_imported_path(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        let imported = imported.unwrap();
         let seq = &imported[0].sequence;
-        assert_eq!(seq.name, "construct 273 HA-NLS-control DARPin-SPOP");
+        assert_eq!(seq.name, "my construct");
         assert!(!seq.warnings.iter().any(|w| w.contains("Untitled")));
+    }
+
+    #[test]
+    fn ape_extension_opens_as_genbank() {
+        assert!(openable_extensions().contains(&"ape"));
+        let dir = std::env::temp_dir().join(format!("genotools_ape_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.ape");
+        std::fs::write(
+            &path,
+            "LOCUS       pApe   8 bp    DNA     linear SYN 01-JAN-2000\nORIGIN\n        1 acgtacgt\n//\n",
+        )
+        .unwrap();
+        let r = read_imported_path(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(r.unwrap()[0].sequence.name, "pApe");
     }
 }
