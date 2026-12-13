@@ -3,23 +3,23 @@ use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
 use std::ops::Range;
 
 #[derive(PartialEq)]
-enum Section {
+pub(super) enum Section {
     Header,
     Features,
     Origin,
 }
 
-struct Builder {
-    locus_line: usize,
-    name: String,
-    declared_len: Option<usize>,
-    kind: SeqKind,
-    topology: Topology,
-    definition: String,
-    in_definition: bool,
-    section: Section,
-    feature_lines: Vec<(usize, String)>,
-    residues: String,
+pub(super) struct Builder {
+    pub(super) locus_line: usize,
+    pub(super) name: String,
+    pub(super) declared_len: Option<usize>,
+    pub(super) kind: SeqKind,
+    pub(super) topology: Topology,
+    pub(super) definition: String,
+    pub(super) in_definition: bool,
+    pub(super) section: Section,
+    pub(super) feature_lines: Vec<(usize, String)>,
+    pub(super) residues: String,
 }
 
 pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
@@ -141,21 +141,31 @@ fn parse_locus(line: &str, n: usize) -> Result<Builder, ParseError> {
         SeqKind::Dna
     };
 
-    Ok(Builder {
-        locus_line: n,
-        name: (*name).to_owned(),
-        declared_len,
-        kind,
-        topology,
-        definition: String::new(),
-        in_definition: false,
-        section: Section::Header,
-        feature_lines: Vec::new(),
-        residues: String::new(),
-    })
+    let mut b = Builder::new(n, (*name).to_owned());
+    b.declared_len = declared_len;
+    b.kind = kind;
+    b.topology = topology;
+    Ok(b)
 }
 
-fn finish(b: Builder) -> Result<Sequence, ParseError> {
+impl Builder {
+    pub(super) fn new(line: usize, name: String) -> Builder {
+        Builder {
+            locus_line: line,
+            name,
+            declared_len: None,
+            kind: SeqKind::Dna,
+            topology: Topology::Linear,
+            definition: String::new(),
+            in_definition: false,
+            section: Section::Header,
+            feature_lines: Vec::new(),
+            residues: String::new(),
+        }
+    }
+}
+
+pub(super) fn finish(b: Builder) -> Result<Sequence, ParseError> {
     if b.residues.is_empty() {
         return Err(ParseError::Format {
             line: b.locus_line,
@@ -172,8 +182,8 @@ fn finish(b: Builder) -> Result<Sequence, ParseError> {
         && d != b.residues.len()
     {
         warnings.push(trf!(
-            "LOCUS declares {d} but the sequence has {}",
-            "LOCUS declara {d} pero la secuencia tiene {}",
+            "declared length {d} differs from sequence length {}",
+            "la longitud declarada {d} difiere de la longitud de la secuencia {}",
             b.residues.len()
         ));
     }
@@ -203,7 +213,7 @@ struct RawFeature {
     qualifiers: Vec<(String, String)>,
 }
 
-fn parse_features(
+pub(super) fn parse_features(
     lines: &[(usize, String)],
     seq_len: usize,
     circular: bool,
@@ -314,18 +324,21 @@ pub(crate) fn feature_name(key: &str, quals: &[(String, String)]) -> String {
 
 pub(crate) fn parse_location(raw: &str) -> Result<(Vec<Range<usize>>, Strand), String> {
     let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    let mut ranges = Vec::new();
-    let mut reverse = false;
-    parse_expr(&s, &mut ranges, &mut reverse, 0)?;
-    if ranges.is_empty() {
+    let mut parts = Vec::new();
+    parse_expr(&s, &mut parts, false, 0)?;
+    if parts.is_empty() {
         return Err(tr!("empty location", "localización vacía").into());
+    }
+    let reverse = parts[0].1;
+    if parts.iter().any(|(_, c)| *c != reverse) {
+        return Err(tr!("mixed-strand location", "localización de hebras mixtas").into());
     }
     let strand = if reverse {
         Strand::Reverse
     } else {
         Strand::Forward
     };
-    Ok((ranges, strand))
+    Ok((parts.into_iter().map(|(r, _)| r).collect(), strand))
 }
 
 /// Devuelve una localización GenBank equivalente a los rangos
@@ -364,24 +377,28 @@ pub(crate) fn location_string(
 
 fn parse_expr(
     s: &str,
-    out: &mut Vec<Range<usize>>,
-    reverse: &mut bool,
+    out: &mut Vec<(Range<usize>, bool)>,
+    comp: bool,
     depth: usize,
 ) -> Result<(), String> {
     if depth > 32 {
         return Err("localización demasiado anidada".into());
     }
     if let Some(inner) = call(s, "complement") {
-        *reverse = true;
-        return parse_expr(inner, out, reverse, depth + 1);
+        return parse_expr(inner, out, true, depth + 1);
     }
     if let Some(inner) = call(s, "join").or_else(|| call(s, "order")) {
+        let start = out.len();
         for part in split_top(inner) {
-            parse_expr(part, out, reverse, depth + 1)?;
+            parse_expr(part, out, comp, depth + 1)?;
+        }
+        // join(complement(a),complement(b)) se guarda como complement(join(b,a)).
+        if !comp && out.len() > start && out[start..].iter().all(|(_, c)| *c) {
+            out[start..].reverse();
         }
         return Ok(());
     }
-    out.push(parse_span(s)?);
+    out.push((parse_span(s)?, comp));
     Ok(())
 }
 
@@ -536,6 +553,38 @@ ORIGIN
         for location in ["5^6", "0^1"] {
             let (ranges, strand) = parse_location(location).unwrap();
             assert_eq!(location_string(&ranges, strand, None), location);
+        }
+    }
+
+    #[test]
+    fn join_of_complements_keeps_reading_order() {
+        let (r1, s1) = parse_location("join(complement(1..6),complement(10..15))").unwrap();
+        let (r2, s2) = parse_location("complement(join(10..15,1..6))").unwrap();
+        assert_eq!((&r1, s1), (&r2, s2));
+        assert_eq!(s1, Strand::Reverse);
+        let mut seq = parse(SAMPLE).unwrap().remove(0);
+        let mut f = seq.features[0].clone();
+        f.ranges = r1;
+        f.strand = s1;
+        let a = crate::ui::feature_menu::feature_sequence(&seq, &f);
+        f.ranges = r2;
+        assert_eq!(a, crate::ui::feature_menu::feature_sequence(&seq, &f));
+        seq.features.clear();
+    }
+
+    #[test]
+    fn mixed_strand_join_is_skipped_with_warning() {
+        assert!(parse_location("join(1..3,complement(5..8))").is_err());
+        let gb = "LOCUS       t   10 bp    DNA     linear SYN 07-MAR-2017\nFEATURES             Location/Qualifiers\n     gene            join(1..3,complement(5..8))\nORIGIN\n        1 atgcgtacgt\n//\n";
+        let r = &parse(gb).unwrap()[0];
+        assert!(r.features.is_empty());
+        assert!(!r.warnings.is_empty());
+    }
+
+    #[test]
+    fn truncated_genbank_never_panics() {
+        for i in (0..=SAMPLE.len()).filter(|&i| SAMPLE.is_char_boundary(i)) {
+            let _ = parse(&SAMPLE[..i]);
         }
     }
 }

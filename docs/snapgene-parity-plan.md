@@ -366,6 +366,11 @@ Closes `feature-gaps.md` G12.
 
 ## Phase 7 — Formats: import and export (L)
 
+**Status: done** — EMBL read/write, GFF3 read/write (embedded `##FASTA`), GenBank location fixes, `.ape` opened
+as GenBank; export dialog filters from `export::EXPORT_FILTERS`. **Deferred**: SnapGene `.dna` write (reader
+ignores cookie/XML details, no verifiable sample), SBOL, vendor binaries, GFF3 merge-into-document, AC line in
+EMBL export, strict-reader checks. Details: `docs/phase7-formats-spec.md`.
+
 - **Goal**: read what collaborators send; write what other tools read.
 - **User flow**: unchanged (Open / Export) with more filters; unknown formats get a named error rather
   than a parse failure.

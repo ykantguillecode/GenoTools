@@ -29,4 +29,4 @@ Las tareas de código van en secuencia, nunca en paralelo (memoria limitada y to
 
 ## Documentos del plan
 
-`docs/snapgene-parity-plan.md` (hoja de ruta) y `docs/phase{1,2,3,4,5,6}-*-spec.md`. Fases 0-6 hechas. Siguiente: fase 7 (formatos) u 8 (exportar mapas SVG/PDF).
+`docs/snapgene-parity-plan.md` (hoja de ruta) y `docs/phase{1,2,3,4,5,6,7}-*-spec.md`. Fases 0-7 hechas. Siguiente: fase 8 (exportar mapas SVG/PDF) o fase 9 (traducción y codones).
