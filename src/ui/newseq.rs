@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke, StrokeKind};
 
 use crate::model::SeqKind;
-use crate::ui::home::HomeAction;
+use crate::ui::commands::{Command, HomeAction};
 use crate::ui::icons;
 use crate::ui::layout::activated;
 
@@ -56,7 +56,7 @@ pub fn show(ui: &mut egui::Ui, action: &mut HomeAction) {
             "¿Prefieres abrir un archivo?"
         ));
         if ui.link(tr!("Open", "Abrir")).clicked() {
-            *action = HomeAction::OpenFile;
+            *action = HomeAction::Command(Command::OpenFile);
         }
     });
 }

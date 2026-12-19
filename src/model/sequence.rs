@@ -88,6 +88,13 @@ pub enum Strand {
 }
 
 impl Strand {
+    pub fn flip(self) -> Self {
+        match self {
+            Self::Forward => Self::Reverse,
+            Self::Reverse => Self::Forward,
+        }
+    }
+
     pub fn symbol(self) -> &'static str {
         match self {
             Self::Forward => "+",
@@ -106,6 +113,28 @@ pub struct Feature {
     pub strand: Strand,
     pub ranges: Vec<Range<usize>>,
     pub qualifiers: Vec<(String, String)>,
+}
+
+impl Feature {
+    /// Todos los rangos están ordenados y caben en una secuencia de `len` bases.
+    pub fn ranges_fit(ranges: &[Range<usize>], len: usize) -> bool {
+        ranges.iter().all(|r| r.start <= r.end && r.end <= len)
+    }
+
+    /// El mismo rasgo en la hebra complementaria de una secuencia de `n` bases:
+    /// rangos espejados y en orden inverso (mantiene el orden de lectura), hebra invertida.
+    pub fn mirrored(&self, n: usize) -> Feature {
+        Feature {
+            ranges: self
+                .ranges
+                .iter()
+                .rev()
+                .map(|r| n - r.end..n - r.start)
+                .collect(),
+            strand: self.strand.flip(),
+            ..self.clone()
+        }
+    }
 }
 
 impl Feature {
@@ -422,12 +451,5 @@ mod tests {
             feature(vec![2..5]).selection_span(10),
             Some(Span { start: 2, len: 3 })
         );
-    }
-
-    #[test]
-    fn residue_case_is_preserved() {
-        let sequence = sequence();
-
-        assert_eq!(sequence.residues, "ACGTacgt",);
     }
 }

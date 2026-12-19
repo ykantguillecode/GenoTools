@@ -7,21 +7,23 @@ use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame;
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, vec2};
 
-use crate::analysis::restriction::ENZYMES;
+use crate::analysis::genetic_code::CODES;
+use crate::analysis::restriction::{ENZYMES, cut_label};
 use crate::analysis::search::Marks;
 use crate::model::{DocumentData, Feature, SeqKind, Sequence};
 use crate::ui::chromatogram_viewer::ChromatogramViewer;
 use crate::ui::colors::display_color;
+use crate::ui::colors::{base_color, charge_color, hydropathy_color};
 use crate::ui::edit_input::{self, EditCmd};
 use crate::ui::feature_draw::{INSERTION_REACH, feature_hit, feature_tip};
 use crate::ui::feature_menu;
 use crate::ui::layout::MINIMAP_H;
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
-    GROUP_SIZE, Metrics, PrimerLayout, SequenceBlock, draw_features, draw_primers_with_mismatches,
-    draw_ruler, draw_strands, primer_lane_counts,
+    GROUP_SIZE, Metrics, PrimerLayout, SequenceBlock, draw_features, draw_frames,
+    draw_primers_with_mismatches, draw_ruler, draw_strands, primer_lane_counts,
 };
-use crate::ui::seqview::{DocumentDerived, SeqViewState};
+use crate::ui::seqview::{BaseColors, DocumentDerived, SeqViewState};
 use crate::ui::shortcuts;
 
 /// Feature on the lane under `position`, shared by click, hover and menu.
@@ -165,11 +167,7 @@ pub(crate) fn show(
 
     let seq = sequence.as_ref();
 
-    let unit = if seq.kind == SeqKind::Protein {
-        "aa"
-    } else {
-        tr!("bp", "pb")
-    };
+    let unit = seq.kind.unit();
 
     ui.horizontal_wrapped(|ui| {
         ui.weak(trf!(
@@ -328,7 +326,15 @@ pub(crate) fn show(
         .map(|viewer| viewer.total_height() + 4.0)
         .unwrap_or(0.0);
 
-    let bpl = groups * 10;
+    let frames: Vec<i8> = if double {
+        view.frames.frames().to_vec()
+    } else {
+        Vec::new()
+    };
+
+    let frames_h = frames.len() as f32 * row_h;
+
+    let bpl = groups * GROUP_SIZE;
 
     // `top_cuts` is sorted, so the rows come out sorted for the binary searches.
     let mut enz_blocks: Vec<usize> = top_cuts
@@ -343,15 +349,7 @@ pub(crate) fn show(
         row_h,
         lane_h,
 
-        block_h: ruler_h
-            + chromatogram_h
-            + forward_h
-            + n_rows as f32 * row_h
-            + 4.0
-            + reverse_h
-            + 2.0
-            + derived.n_lanes as f32 * lane_h
-            + 14.0,
+        block_h: 0.0,
 
         gutter,
         ruler_h,
@@ -369,12 +367,29 @@ pub(crate) fn show(
         forward_h,
         reverse_h,
         chromatogram_h,
-    };
+        frames,
+        frames_h,
+    }
+    .finish();
 
     let total_height = metrics.block_top(metrics.n_blocks());
 
     let p = palette(ui);
     let tick_color = p.warning; // Restriction sites use warning (semantic: annotation/attention)
+    let scheme = view.base_colors;
+    let letter_colors = (scheme != BaseColors::Off
+        && BaseColors::for_kind(seq.kind).contains(&scheme))
+    .then(|| {
+        let p = &p;
+        move |letter: u8| {
+            let letter = letter.to_ascii_uppercase();
+            match scheme {
+                BaseColors::Hydrophobicity => hydropathy_color(letter, p),
+                BaseColors::Charge => charge_color(letter, p),
+                _ => base_color(letter, p),
+            }
+        }
+    });
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -627,7 +642,31 @@ pub(crate) fn show(
                     weak,
                 );
 
-                draw_strands(painter, seq, &block, &font, text_color, weak);
+                draw_strands(
+                    painter,
+                    seq,
+                    &block,
+                    &font,
+                    text_color,
+                    weak,
+                    letter_colors
+                        .as_ref()
+                        .map(|f| f as &dyn Fn(u8) -> egui::Color32),
+                );
+
+                if !metrics.frames.is_empty() {
+                    draw_frames(
+                        painter,
+                        seq,
+                        &block,
+                        &CODES[view.code_idx.min(CODES.len() - 1)],
+                        &metrics.frames,
+                        top + metrics.frames_top(block_index),
+                        &font,
+                        weak,
+                        p.danger,
+                    );
+                }
 
                 if enz_on {
                     let x_at = |cut: usize| {
@@ -651,11 +690,7 @@ pub(crate) fn show(
                     let mut row_end = [f32::MIN; 2];
 
                     for &(cut, enzyme) in &top_cuts[lo..hi] {
-                        let label = format!(
-                            "{} ({})",
-                            enzymes[enzyme].name,
-                            if cut == 0 { seq.len() } else { cut },
-                        );
+                        let label = cut_label(&enzymes[enzyme].name, cut, seq.len());
 
                         let x = x_at(cut);
 
@@ -775,19 +810,10 @@ pub(crate) fn show(
                         ui.ctx().request_repaint();
                     }
 
-                    let action = if wraps {
-                        tr!(
-                            "\nClick to go to the start of the site. \
-                             Circular selection is not available yet.",
-                            "\nClic para ir al inicio del sitio. \
-                             La selección circular aún no está habilitada."
-                        )
-                    } else {
-                        tr!(
-                            "\nClick to select the site.",
-                            "\nClic para seleccionar el sitio."
-                        )
-                    };
+                    let action = tr!(
+                        "\nClick to select the site.",
+                        "\nClic para seleccionar el sitio."
+                    );
 
                     let _ = response.on_hover_text(format!(
                         "{}{}",
@@ -817,7 +843,7 @@ mod tests {
         for at in [5, 20, 40] {
             seq.features.push(Feature {
                 ranges: crate::model::single_range(at..at),
-                ..feature_menu::selection_feature(0, 0)
+                ..feature_menu::selection_feature_ranges(vec![0..1])
             });
         }
         let mut derived = DocumentDerived::new(&seq);
@@ -838,6 +864,8 @@ mod tests {
             forward_h: 0.0,
             reverse_h: 0.0,
             chromatogram_h: 0.0,
+            frames: Vec::new(),
+            frames_h: 0.0,
         };
         let under = |x: f32, row: f32| {
             let row = row as usize;

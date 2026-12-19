@@ -13,6 +13,7 @@ use crate::analysis::sequencing::{
 };
 use crate::formats::abi::{open_abi, read_base_calls};
 use crate::formats::fastq::{FastqReader, FastqRecord, open_fastq};
+use crate::formats::{ABI_EXTENSIONS, FASTQ_EXTENSIONS};
 
 /// Accumulates metrics across multiple FASTQ files.
 pub struct SequencingAccumulator {
@@ -105,14 +106,11 @@ impl SequencingAccumulator {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(SequencingProgress),
     ) -> Result<(), String> {
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
+        let ext = crate::formats::lowercase_extension(path);
 
         match ext.as_str() {
-            "fastq" | "fq" | "gz" => self.process_file(path, cancel, progress),
-            "ab1" | "abi" => self.process_abi_file(path, cancel, progress),
+            e if FASTQ_EXTENSIONS.contains(&e) => self.process_file(path, cancel, progress),
+            e if ABI_EXTENSIONS.contains(&e) => self.process_abi_file(path, cancel, progress),
             _ => Err(trf!(
                 "Unsupported format: .{ext}",
                 "Formato no soportado: .{ext}"
@@ -892,6 +890,7 @@ fn build_paired_consensus(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures::random_dna;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use std::io::Write;
@@ -969,17 +968,6 @@ mod tests {
         let consensus = result?.consensus.ok_or("no consensus")?;
         assert_eq!(consensus.quality, vec![30.0, 30.0, 40.0, 40.0]);
         Ok(())
-    }
-
-    fn random_dna(state: &mut u64, len: usize) -> String {
-        (0..len)
-            .map(|_| {
-                *state ^= *state << 13;
-                *state ^= *state >> 7;
-                *state ^= *state << 17;
-                char::from(b"ACGT"[(*state % 4) as usize])
-            })
-            .collect()
     }
 
     fn analyze_reads(

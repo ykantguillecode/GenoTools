@@ -1,23 +1,16 @@
-use crate::analysis::iupac::revcomp;
+use std::path::PathBuf;
+
+use super::part_ref;
 use crate::analysis::overlap::Orientation;
-use crate::analysis::restriction::ENZYMES;
-use crate::model::provenance::{CloningPartRef, CloningProvenance, JunctionRef, fingerprint};
-use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Topology};
+use crate::model::provenance::{CloningProvenance, JunctionRef};
+use crate::model::{DocumentData, Feature, Sequence, Topology};
 use crate::time::utc_timestamp;
 
-use super::ends::DsFragment;
+use super::ends::{DsFragment, Junction, canonical_fingerprint, enzyme_names, oriented, shifted};
 use super::fragments::ds_fragments;
 use super::ligate::compatible;
 
 pub const MAX_CANDIDATES: usize = 50;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Junction {
-    pub position: usize,
-    pub end: String,
-    pub left_enzyme: Option<&'static str>,
-    pub right_enzyme: Option<&'static str>,
-}
 
 #[derive(Clone, Debug)]
 pub struct Candidate {
@@ -36,50 +29,6 @@ pub struct Candidate {
 pub struct CloneResult {
     pub candidates: Vec<Candidate>,
     pub warnings: Vec<String>,
-}
-
-/// Menor rotación lexicográfica (O(n^2); las construcciones son pequeñas).
-fn min_rotation(s: &str) -> String {
-    let doubled = format!("{s}{s}");
-    (0..s.len())
-        .map(|i| &doubled[i..i + s.len()])
-        .min()
-        .unwrap_or("")
-        .to_owned()
-}
-
-pub(super) fn canonical_fingerprint(top: &str) -> String {
-    fingerprint(&min_rotation(top).min(min_rotation(&revcomp(top))))
-}
-
-/// Rasgos del fragmento en coordenadas de su hebra superior, desplazados `offset`.
-pub(super) fn shifted(f: &DsFragment, offset: usize) -> impl Iterator<Item = Feature> + '_ {
-    f.features.iter().filter_map(move |feat| {
-        let ok = feat
-            .ranges
-            .iter()
-            .all(|r| r.start >= f.top.start && r.end <= f.top.end);
-        ok.then(|| Feature {
-            ranges: feat
-                .ranges
-                .iter()
-                .map(|r| r.start - f.top.start + offset..r.end - f.top.start + offset)
-                .collect(),
-            ..feat.clone()
-        })
-    })
-}
-
-fn fragments_of(seq: &Sequence, enzymes: &[usize]) -> (Vec<DsFragment>, Vec<String>) {
-    ds_fragments(seq, enzymes)
-}
-
-/// El fragmento del inserto en la orientación pedida.
-pub(super) fn oriented(f: &DsFragment, o: Orientation) -> DsFragment {
-    match o {
-        Orientation::Forward => f.clone(),
-        Orientation::Reverse => f.reverse_complement(),
-    }
 }
 
 pub fn restriction_clone(
@@ -104,8 +53,8 @@ fn clone_capped(
     insert_enzymes: &[usize],
     max: usize,
 ) -> CloneResult {
-    let (vf, mut warnings) = fragments_of(vector, vector_enzymes);
-    let (inf, w) = fragments_of(insert, insert_enzymes);
+    let (vf, mut warnings) = ds_fragments(vector, vector_enzymes);
+    let (inf, w) = ds_fragments(insert, insert_enzymes);
     warnings.extend(w);
 
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -182,13 +131,6 @@ fn clone_capped(
     }
 }
 
-pub(super) fn enzyme_names(enzymes: &[usize]) -> Vec<String> {
-    enzymes
-        .iter()
-        .map(|&e| ENZYMES[e].name.to_owned())
-        .collect()
-}
-
 /// Procedencia de un candidato; recalcula los fragmentos para registrar su posición.
 pub fn cloning_provenance(
     vector: &Sequence,
@@ -196,19 +138,13 @@ pub fn cloning_provenance(
     insert: &Sequence,
     insert_enzymes: &[usize],
     c: &Candidate,
+    sources: [Option<PathBuf>; 2],
 ) -> CloningProvenance {
-    let v = &fragments_of(vector, vector_enzymes).0[c.vector_index];
-    let i = &fragments_of(insert, insert_enzymes).0[c.insert_index];
-    let part = |s: &Sequence, f: &DsFragment, enz: &[usize], o| CloningPartRef {
-        name: s.name.clone(),
-        topology: s.topology,
-        length: s.len(),
-        source: None,
-        fingerprint: fingerprint(&s.residues),
-        enzymes: enzyme_names(enz),
-        fragment_start: f.parent_start,
-        fragment_len: f.top.len(),
-        orientation: o,
+    let v = &ds_fragments(vector, vector_enzymes).0[c.vector_index];
+    let i = &ds_fragments(insert, insert_enzymes).0[c.insert_index];
+    let [vector_source, insert_source] = sources;
+    let part = |s: &Sequence, src, f: &DsFragment, enz: &[usize], o| {
+        part_ref(s, src, enzyme_names(enz), (f.parent_start, f.top.len()), o)
     };
     let carried = |f: &DsFragment| {
         f.features
@@ -229,8 +165,20 @@ pub fn cloning_provenance(
     CloningProvenance {
         created_at: utc_timestamp(),
         application: env!("CARGO_PKG_VERSION").to_owned(),
-        vector: part(vector, v, vector_enzymes, Orientation::Forward),
-        inserts: vec![part(insert, i, insert_enzymes, c.insert_orientation)],
+        vector: part(
+            vector,
+            vector_source,
+            v,
+            vector_enzymes,
+            Orientation::Forward,
+        ),
+        inserts: vec![part(
+            insert,
+            insert_source,
+            i,
+            insert_enzymes,
+            c.insert_orientation,
+        )],
         junctions: c
             .junctions
             .iter()
@@ -253,62 +201,29 @@ pub fn cloning_provenance(
 
 /// Documento circular del producto con sus rasgos y su procedencia.
 pub fn product_document(
-    _vector: &Sequence,
-    _insert: &Sequence,
     c: &Candidate,
     provenance: CloningProvenance,
     name: String,
 ) -> DocumentData {
-    let sequence = Sequence {
-        methylation: Default::default(),
-        name,
-        description: tr!(
+    super::product_document(
+        tr!(
             "Restriction-ligation cloning product",
             "Producto de clonación por restricción y ligación"
         )
         .to_owned(),
-        kind: SeqKind::Dna,
-        topology: c.topology,
-        residues: c.residues.clone(),
-        features: c.features.clone(),
-        warnings: Vec::new(),
-    };
-    let mut data = DocumentData::new(sequence);
-    data.provenance = Some(Provenance::Cloning(provenance));
-    data
+        c.topology,
+        &c.residues,
+        &c.features,
+        provenance,
+        name,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Strand;
-    use std::ops::Range;
-
-    fn dna(name: &str, residues: &str, circular: bool) -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.name = name.to_owned();
-        s.residues = residues.to_owned();
-        s.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-        s
-    }
-
-    fn feat(name: &str, range: Range<usize>) -> Feature {
-        Feature {
-            name: name.to_owned(),
-            kind: "misc_feature".to_owned(),
-            strand: Strand::Forward,
-            ranges: vec![range],
-            qualifiers: Vec::new(),
-        }
-    }
-
-    fn idx(name: &str) -> usize {
-        ENZYMES.iter().position(|e| e.name == name).unwrap()
-    }
+    use crate::analysis::fixtures::{dna, feat, idx};
+    use crate::model::Provenance;
 
     fn vector() -> Sequence {
         let mut s = String::from("GGGGGGGGGG") + "GAATTC" + "AAAAAAAAAA" + "GGATCC";
@@ -333,6 +248,24 @@ mod tests {
     fn sites(s: &str, site: &str) -> usize {
         let wrapped = format!("{s}{}", &s[..site.len() - 1]);
         wrapped.matches(site).count()
+    }
+
+    #[test]
+    fn provenance_json_is_pinned() {
+        let (v, i) = (vector(), insert("GAATTC", "GGATCC"));
+        let r = restriction_clone(&v, &both(), &i, &both());
+        let p = cloning_provenance(
+            &v,
+            &both(),
+            &i,
+            &both(),
+            &r.candidates[0],
+            [Some("/v.gb".into()), Some("/i.gb".into())],
+        );
+        assert_eq!(
+            crate::analysis::fixtures::provenance_json(&p),
+            r#"{"created_at":"T","application":"V","vector":{"name":"vec","topology":"Circular","length":60,"source":"/v.gb","fingerprint":"b24ccfc431d816a8","enzymes":["EcoRI","BamHI"],"fragment_start":27,"fragment_len":44,"orientation":"forward"},"inserts":[{"name":"ins","topology":"Linear","length":40,"source":"/i.gb","fingerprint":"aa0ab37b4092b758","enzymes":["EcoRI","BamHI"],"fragment_start":1,"fragment_len":33,"orientation":"forward"}],"junctions":[{"position":44,"end":"5' AATT","enzymes":"EcoRI/EcoRI"},{"position":0,"end":"5' GATC","enzymes":"BamHI/BamHI"}],"product_len":77,"topology":"Circular","dropped_features":["across-cut"]}"#
+        );
     }
 
     #[test]
@@ -402,7 +335,6 @@ mod tests {
             "{:?}",
             r.warnings
         );
-        assert_eq!(MAX_CANDIDATES, 50);
     }
 
     #[test]
@@ -410,10 +342,10 @@ mod tests {
         let (v, i) = (vector(), insert("GAATTC", "GGATCC"));
         let r = restriction_clone(&v, &both(), &i, &both());
         let c = &r.candidates[0];
-        let p = cloning_provenance(&v, &both(), &i, &both(), c);
+        let p = cloning_provenance(&v, &both(), &i, &both(), c, [None, None]);
         assert_eq!(p.vector.enzymes, ["EcoRI", "BamHI"]);
         assert_eq!(p.dropped_features, ["across-cut"]);
-        let d = product_document(&v, &i, c, p.clone(), "prod".into());
+        let d = product_document(c, p.clone(), "prod".into());
         let names: Vec<_> = d
             .sequence
             .features
@@ -438,7 +370,7 @@ mod tests {
     }
 
     fn clai_clone(host: crate::analysis::methylation::Host) -> CloneResult {
-        crate::analysis::methylation::set_test_table(
+        let _table = crate::analysis::methylation::set_test_table(
             crate::analysis::methylation::Table::from_json(
                 r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#,
             )

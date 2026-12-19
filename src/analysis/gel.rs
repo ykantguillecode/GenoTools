@@ -17,16 +17,18 @@ pub enum Ladder {
     GeneRuler1kb,
     GeneRuler100Plus,
     OneKbPlus,
+    GeneRuler1kbPlus,
 }
 
 impl Ladder {
-    pub const ALL: [Ladder; 6] = [
+    pub const ALL: [Ladder; 7] = [
         Ladder::OneKb,
         Ladder::HundredBp,
         Ladder::LambdaHindIII,
         Ladder::GeneRuler1kb,
         Ladder::GeneRuler100Plus,
         Ladder::OneKbPlus,
+        Ladder::GeneRuler1kbPlus,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,6 +39,7 @@ impl Ladder {
             Ladder::GeneRuler1kb => "GeneRuler 1 kb",
             Ladder::GeneRuler100Plus => "GeneRuler 100 bp Plus",
             Ladder::OneKbPlus => tr!("1 Kb Plus (20 bands)", "1 Kb Plus (20 bandas)"),
+            Ladder::GeneRuler1kbPlus => "GeneRuler 1 kb Plus",
         }
     }
 
@@ -58,6 +61,10 @@ impl Ladder {
                 12000, 11000, 10000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1650, 1000,
                 850, 650, 500, 400, 300, 200, 100,
             ],
+            // fuente: Thermo Fisher MAN0013047 Rev. D.00 (26-jul-2019), cat. SM1331/SM1332, https://documents.thermofisher.com/TFS-Assets/LSG/manuals/MAN0013047_GeneRuler_1kb_Plus_DNALadder_250ug_UG.pdf, consultado 2026-12-18
+            Ladder::GeneRuler1kbPlus => &[
+                20000, 10000, 7000, 5000, 4000, 3000, 2000, 1500, 1000, 700, 500, 400, 300, 200, 75,
+            ],
         }
     }
 
@@ -71,6 +78,7 @@ impl Ladder {
             Ladder::GeneRuler1kb => bright(matches!(size, 6000 | 3000 | 1000)),
             Ladder::GeneRuler100Plus => bright(size == 1000 || size == 500),
             Ladder::OneKbPlus => bright(size == 1650),
+            Ladder::GeneRuler1kbPlus => bright(matches!(size, 5000 | 1500 | 500)),
         }
     }
 }
@@ -277,6 +285,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ladder_bands_strictly_decrease() {
+        for ladder in [
+            Ladder::OneKb,
+            Ladder::HundredBp,
+            Ladder::LambdaHindIII,
+            Ladder::GeneRuler1kb,
+            Ladder::GeneRuler100Plus,
+            Ladder::OneKbPlus,
+            Ladder::GeneRuler1kbPlus,
+        ] {
+            assert!(
+                ladder.bands().windows(2).all(|w| w[0] > w[1]),
+                "{}",
+                ladder.label()
+            );
+        }
+    }
+
+    #[test]
     fn ladders_are_sorted_and_complete() {
         for l in Ladder::ALL {
             assert!(l.bands().windows(2).all(|w| w[0] > w[1]), "{}", l.label());
@@ -284,6 +311,22 @@ mod tests {
         assert_eq!(Ladder::GeneRuler1kb.bands().len(), 14);
         assert_eq!(Ladder::GeneRuler100Plus.bands().len(), 14);
         assert_eq!(Ladder::OneKbPlus.bands().len(), 20);
+    }
+
+    #[test]
+    fn gene_ruler_1kb_plus_matches_thermo_manual() {
+        let l = Ladder::GeneRuler1kbPlus;
+        assert_eq!(
+            l.bands(),
+            &[
+                20000, 10000, 7000, 5000, 4000, 3000, 2000, 1500, 1000, 700, 500, 400, 300, 200, 75
+            ]
+        );
+        for &b in l.bands() {
+            let bright = matches!(b, 5000 | 1500 | 500);
+            assert_eq!(l.intensity(b) == 1.0, bright, "{b}");
+        }
+        assert_eq!(l.label(), "GeneRuler 1 kb Plus");
     }
 
     #[test]

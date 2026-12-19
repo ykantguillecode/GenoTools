@@ -2,11 +2,9 @@
 
 use eframe::egui;
 
-use crate::ui::commands::{self, Command, MenuEntry};
-use crate::ui::home::HomeAction;
+use crate::ui::commands::{self, Command, HomeAction, MenuEntry, MenuState};
 use crate::ui::layout::{TOOL_BUTTON, TOOLBAR_H, svg_button};
 use crate::ui::theme::{palette, spacing};
-use crate::ui::titlebar::MenuState;
 
 pub fn show(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) {
     let p = palette(ui);

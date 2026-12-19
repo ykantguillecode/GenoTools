@@ -1,19 +1,21 @@
 //! Ensamblaje Golden Gate: un enzima Tipo IIS por reacción; cada parte aporta el fragmento
 //! cuyos dos sitios quedan fuera (sitio directo a la izquierda, inverso a la derecha).
 
+use std::path::PathBuf;
+
+use super::part_ref;
 use crate::analysis::iupac::revcomp;
 use crate::analysis::overlap::Orientation;
 use crate::analysis::restriction::ENZYMES;
-use crate::model::provenance::{
-    CloningPartRef, CloningProvenance, GOLDEN_GATE, JunctionRef, fingerprint,
-};
-use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Topology};
+use crate::model::provenance::{CloningPartRef, CloningProvenance, GOLDEN_GATE, JunctionRef};
+use crate::model::{DocumentData, Feature, Sequence, Topology};
 use crate::time::utc_timestamp;
 
-use super::ends::{DsFragment, End};
+use super::ends::{
+    DsFragment, End, Junction, canonical_fingerprint, enzyme_names, oriented, shifted,
+};
 use super::fragments::ds_fragments;
 use super::ligate::compatible;
-use super::restriction_clone::{Junction, canonical_fingerprint, enzyme_names, oriented, shifted};
 
 pub const MAX_PARTS: usize = 9; // vector + 8 insertos
 const MAX_ORDERS: usize = 8;
@@ -321,6 +323,7 @@ pub fn golden_gate_provenance(
     parts: &[&Sequence],
     enzyme: usize,
     p: &Product,
+    sources: &[Option<PathBuf>],
 ) -> Option<CloningProvenance> {
     let names = enzyme_names(&[enzyme]);
     let mut dropped = Vec::new();
@@ -337,17 +340,13 @@ pub fn golden_gate_provenance(
                     .filter(|x| !kept.contains(&x.name.as_str()))
                     .map(|x| x.name.clone()),
             );
-            Some(CloningPartRef {
-                name: s.name.clone(),
-                topology: s.topology,
-                length: s.len(),
-                source: None,
-                fingerprint: fingerprint(&s.residues),
-                enzymes: names.clone(),
-                fragment_start: f.parent_start,
-                fragment_len: f.top.len(),
-                orientation: o,
-            })
+            Some(part_ref(
+                s,
+                sources.get(i).cloned().flatten(),
+                names.clone(),
+                (f.parent_start, f.top.len()),
+                o,
+            ))
         })
         .collect::<Option<_>>()?;
     let mut refs = refs.into_iter();
@@ -378,56 +377,26 @@ pub fn golden_gate_provenance(
 
 /// Documento circular del producto con sus rasgos y su procedencia.
 pub fn product_document(p: &Product, provenance: CloningProvenance, name: String) -> DocumentData {
-    let sequence = Sequence {
-        methylation: Default::default(),
-        name,
-        description: tr!(
+    super::product_document(
+        tr!(
             "Golden Gate cloning product",
             "Producto de clonación Golden Gate"
         )
         .to_owned(),
-        kind: SeqKind::Dna,
-        topology: Topology::Circular,
-        residues: p.residues.clone(),
-        features: p.features.clone(),
-        warnings: Vec::new(),
-    };
-    let mut data = DocumentData::new(sequence);
-    data.provenance = Some(Provenance::Cloning(provenance));
-    data
+        Topology::Circular,
+        &p.residues,
+        &p.features,
+        provenance,
+        name,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures::{dna, feat, idx};
     use crate::analysis::restriction::Digest;
-    use crate::model::{SeqKind, Strand, Topology};
-
-    fn dna(name: &str, residues: &str, circular: bool) -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.name = name.to_owned();
-        s.residues = residues.to_owned();
-        s.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-        s
-    }
-
-    fn feat(name: &str, range: std::ops::Range<usize>) -> Feature {
-        Feature {
-            name: name.to_owned(),
-            kind: "misc_feature".to_owned(),
-            strand: Strand::Forward,
-            ranges: vec![range],
-            qualifiers: Vec::new(),
-        }
-    }
-
-    fn idx(name: &str) -> usize {
-        ENZYMES.iter().position(|e| e.name == name).unwrap()
-    }
+    use crate::model::{Provenance, Topology};
 
     const BSAI: &str = "GGTCTC";
     const BSAI_RC: &str = "GAGACC";
@@ -477,6 +446,21 @@ mod tests {
     fn sites_left(product: &Product) -> usize {
         let p = dna("p", &product.residues, true);
         Digest::analyse(&p).counts[idx("BsaI")]
+    }
+
+    #[test]
+    fn provenance_json_is_pinned() {
+        let parts = [vector("AATG", "CGCT"), i1(), i2()];
+        let refs: Vec<_> = parts.iter().collect();
+        let p = run(&refs).product.unwrap();
+        let sources: Vec<_> = (0..3)
+            .map(|i| Some(std::path::PathBuf::from(format!("/p{i}.gb"))))
+            .collect();
+        let prov = golden_gate_provenance(&refs, idx("BsaI"), &p, &sources).unwrap();
+        assert_eq!(
+            crate::analysis::fixtures::provenance_json(&prov),
+            r#"{"created_at":"T","application":"V","vector":{"name":"vec","topology":"Circular","length":58,"source":"/p0.gb","fingerprint":"0ace52fe9147ea6b","enzymes":["BsaI"],"fragment_start":0,"fragment_len":34,"orientation":"forward"},"inserts":[{"name":"i1","topology":"Linear","length":38,"source":"/p1.gb","fingerprint":"87eaa285341d2666","enzymes":["BsaI"],"fragment_start":9,"fragment_len":16,"orientation":"forward"},{"name":"i2","topology":"Linear","length":41,"source":"/p2.gb","fingerprint":"ad8c9535ac97d411","enzymes":["BsaI"],"fragment_start":9,"fragment_len":19,"orientation":"forward"}],"junctions":[{"position":34,"end":"5' AGCG","enzymes":"BsaI/BsaI"},{"position":50,"end":"5' AAGC","enzymes":"BsaI/BsaI"},{"position":0,"end":"5' CATT","enzymes":"BsaI/BsaI"}],"product_len":69,"topology":"Circular","dropped_features":["across-cut"],"protocol":"golden_gate"}"#
+        );
     }
 
     #[test]
@@ -691,7 +675,7 @@ mod tests {
         let parts = [vector("AATG", "CGCT"), i1(), i2()];
         let refs: Vec<_> = parts.iter().collect();
         let p = run(&refs).product.unwrap();
-        let prov = golden_gate_provenance(&refs, idx("BsaI"), &p).unwrap();
+        let prov = golden_gate_provenance(&refs, idx("BsaI"), &p, &[]).unwrap();
         assert_eq!(prov.protocol.as_deref(), Some(GOLDEN_GATE));
         assert_eq!(prov.vector.name, "vec");
         assert_eq!(prov.vector.enzymes, ["BsaI"]);
@@ -705,7 +689,7 @@ mod tests {
 
     #[test]
     fn blocked_type_iis_site_is_reported_not_used() {
-        crate::analysis::methylation::set_test_table(
+        let _table = crate::analysis::methylation::set_test_table(
             crate::analysis::methylation::Table::from_json(
                 r#"{"entries":[{"enzyme":"BsaI","dcm":"blocked","source":"test"}]}"#,
             )

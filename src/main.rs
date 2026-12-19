@@ -2,6 +2,7 @@
 mod i18n;
 
 mod analysis;
+mod config;
 mod export;
 mod features;
 mod formats;

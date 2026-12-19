@@ -908,6 +908,7 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
                 &font,
                 ui.visuals().text_color(),
                 ui.visuals().weak_text_color(),
+                None,
             );
 
             draw_primers_with_mismatches(

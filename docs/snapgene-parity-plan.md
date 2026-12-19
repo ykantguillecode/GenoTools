@@ -102,9 +102,9 @@ All verified in code:
 | TA & GC cloning | nothing | A/T and G/C single-base ends, both orientations | S |
 | TOPO (TA / directional / blunt) | nothing | three variants, CACC requirement on the forward primer | M |
 | Design primers | `analysis/primer_design.rs`, dimers/hairpins shipped (G1) | primers *for a cloning procedure* | S (after Phase 1) |
-| Anneal two oligos | nothing (grep: no `anneal_oligos`) | duplex-from-two-oligos document, with overhangs | S |
-| Codon modification from codon usage | nothing (grep: no `codon_usage`) | table import, rare/non-preferred replacement | M |
-| Silent mutagenesis to add/remove sites | nothing | site search within synonymous codon space | M |
+| Anneal two oligos | done (phase 12; overhangs marked as features) | duplex-from-two-oligos document, with overhangs | S |
+| Codon modification from codon usage | done (phase 9, tables in settings) | table import, rare/non-preferred replacement | M |
+| Silent mutagenesis to add/remove sites | done (phase 9, local window) | site search within synonymous codon space | M |
 | Predefined + custom enzyme sets | filter is cut-count only (`EnzymeFilter`, `ui/seqview.rs:46`) | supplier/cutter sets, user sets, persistence | M |
 | Detailed enzyme information | name, site, ends (`Enzyme::ends`) | suppliers, isoschizomers, buffers, incubation, star activity | S-M |
 | Methylation sensitivity | nothing | Dam/Dcm/CpG overlay + blocked-digest warnings | M |
@@ -114,14 +114,14 @@ All verified in code:
 | Gel simulation | `analysis/gel.rs`, 6 ladders, 4 agaroses, PCR lanes | more markers; supercoiled mobility deliberately refused (batch F2) | S |
 | Create and edit features | edit and delete | create from selection, custom feature types, ribosomal slippage, translation numbering | M |
 | Automatic annotation | `features/matcher.rs` + 53 entries | library size | S, ongoing |
-| Whole-sequence / 1-3-6 frame translation | features and ORFs only | frame views, fusion frame check | M |
-| Make protein from DNA | translation shown, no protein document | "extract as protein document" | S |
-| Reverse translate from protein | nothing | random / degenerate / usage-table modes | M |
+| Whole-sequence / 1-3-6 frame translation | done (phase 9; fusion frame check not) | frame views, fusion frame check | M |
+| Make protein from DNA | done (phase 9) | "extract as protein document" | S |
+| Reverse translate from protein | done (phase 9) | random / degenerate / usage-table modes | M |
 | Contig assembly (CAP3) | pairs only (`accumulator.rs:577`) | ≥ 3 reads (G5) | M |
 | Alignment algorithms | own pairwise + progressive MSA | Clustal Omega / MAFFT / MUSCLE / T-Coffee need external binaries | out of scope |
 | Codon-aware alignment | nucleotide or protein only | G14 | M |
 | Large sequence support (1 Gbp) | whole-sequence clone per edit, all-enzyme scan per rebuild | windowed derived state, lazy digest | XL |
-| Colour-code sequences | theme colours, feature colours | per-base/per-residue colouring schemes | S |
+| Colour-code sequences | done (phase 12: nucleotide, hydrophobicity, charge) | per-base/per-residue colouring schemes | S |
 | ssDNA / ssRNA / oligo secondary structure | oligo ΔG only (`analysis/oligo.rs`, G1) | folding + structure view | L |
 | Graphical history of a product | one-generation `Provenance`, no view | document graph + view + trim | L |
 | History colours | nothing | per-base recency tint | S (after history) |
@@ -396,7 +396,7 @@ EMBL export, strict-reader checks. Details: `docs/phase7-formats-spec.md`.
 
 ## Phase 8 — Map export: SVG and PDF (M)
 
-> **Status (2026-12-13): SVG done, PDF deferred** — see `docs/phase8-map-export-spec.md`. Built by converting
+> **Status: SVG and PDF done (PDF with svg2pdf from the same SVG, see `docs/phase8-pdf-spec.md`)** — SVG details in `docs/phase8-map-export-spec.md`. Built by converting
 > the epaint shapes the map already draws (`ui/svg_writer.rs`, `ui/map_export.rs`) instead of the planned
 > `MapLayout` split: the map code mixes drawing with input and measures text through egui, so a display list
 > would not remove the egui dependency and would duplicate ~900 lines. Output: whole map at zoom 1, always the
@@ -405,8 +405,8 @@ EMBL export, strict-reader checks. Details: `docs/phase7-formats-spec.md`.
 > `primer_bind` features. "Save map as…" offers SVG and PNG (PNG keeps the screenshot path).
 > Also fixed: arrow heads of features crossing the origin (`Feature::head`). Known leftover: the visibility
 > cull in `sequence_viewer.rs` (~l.277) still uses `feature.start()/end()` for wrapping features.
-> **PDF (T59) deferred:** low value (browsers/Inkscape print SVG to PDF) and it needs the Helvetica AFM widths
-> from a primary source. To get a PDF today: open the SVG in a browser or Inkscape and print to PDF.
+> **PDF:** the old T59 (own Helvetica writer) was replaced by `svg2pdf` converting the SVG above, with Inter and Hack
+> embedded as subsets. "Save map as…" now offers SVG, PDF and PNG.
 
 PNG shipped in G3 via a screenshot of the live widget; vector export cannot reuse that.
 
@@ -428,6 +428,15 @@ PNG shipped in G3 via a screenshot of the live widget; vector export cannot reus
   users to print to PDF for those); embedded fonts; CMYK.
 
 ## Phase 9 — Translation, reverse translation and codon tools (M)
+
+> **Status (2026-12-18): done in reduced form** — see `docs/phase9-translation-spec.md`. Shipped: 1/3/6 reading
+> frames drawn in the sequence view (display panel; not persisted in `.grsx`), Actions → "Make protein document",
+> "Reverse translate…" (most frequent / random / degenerate; L, R, S warn), "Modify codons…" (rare only / all to top)
+> and silent site add/remove (windows of up to 3 codons, local check only), all edits through `History`.
+> **Deviations:** codon usage tables are stored in `settings.json` (`codon_tables`, max 8, tolerant importer for
+> Kazusa/TSV/CSV/JSON), not `codon_usage/<name>.json`; no tables are shipped. **Deferred:** computing a table from
+> the user's CDS, protein document from a reverse-strand selection, frames on protein documents.
+> Known limit resolved in Phase 11: `draw_frames` now translates only the visible window.
 
 Closes G10 and the two remaining PCR-and-Mutagenesis items.
 
@@ -458,6 +467,15 @@ Closes G10 and the two remaining PCR-and-Mutagenesis items.
 
 ## Phase 10 — ssDNA / ssRNA secondary structure (L)
 
+> **Status (2026-12-18): done in reduced form** — see `docs/phase10-structure-spec.md`. Shipped: `analysis/fold.rs`
+> (Zuker MFE, same energy model as `oligo.rs::hairpin`, i32 0.01 kcal/mol, 1 M Na+, temperature adjustable),
+> alternatives by helix exclusion (max 10, 5 kcal/mol window, only up to 600 nt: 1000 nt took 23 s in release),
+> background job with cancel (3000 nt MFE = 18.6 s release), "Structure" tab (hidden until used) with arc diagram,
+> dot-bracket and an always-visible "estimate" label. DNA only; a selection or the whole sequence is folded.
+> **Unverified data:** DNA bulge / internal-loop tables and the 0.3·|A−B| asymmetry are verified against SantaLucia & Hicks 2004
+> (Table 4, Eq. 12); the DNA multiloop stays `UNVERIFIED` (the paper says multiloops are its least verified parameters), flagged in code and UI. **Blocked (T76):** RNA is refused
+> with a named reason until the owner supplies a published RNA parameter set. No salt correction, no pseudoknots.
+
 - **Goal**: fold a single-stranded sequence or an oligo and show the structure.
 - **User flow**: on an RNA or single-stranded DNA document under 3000 nt (SnapGene's own limit), a
   "Structure" tab listing the top structures by free energy, with a dot-plot or arc diagram and a
@@ -475,10 +493,36 @@ Closes G10 and the two remaining PCR-and-Mutagenesis items.
   complementary pair folds open at ΔG 0. Folding is refused above 3000 nt with a named limit.
 - **Risks**: the one phase where materially wrong thermodynamics is likely and users will compare
   against ViennaRNA/mfold. Label every number an estimate and publish the parameter set, as G1 did.
+- **Status**: done, reduced form. RNA is folded with a reduced Turner 2004 model (NNDB, 37 °C only, G·U pairs allowed; see `docs/phase10-rna-spec.md`). RNA multiloop a and c are verified against the NNDB table (average-asymmetry and strain terms omitted); 1x1/1x2 internal loops use the generic value; no terminal mismatches, dangling ends or special loops. RNA at 600 nt with alternatives took 13.4 s (release), so the alternatives limit is per species: 600 nt DNA, 400 nt RNA (cubic-scaling estimate, ~4 s, not re-measured).
 - **Left out**: pseudoknots, multibranch-loop optimisation beyond a linear penalty, partition function
   and base-pair probabilities (so no confidence colouring), DNA:RNA hybrids, ViennaRNA parity.
 
 ## Phase 11 — Large sequences (XL)
+
+> **Status (2026-12-18): done in reduced form** — see `docs/phase11-large-sequences-spec.md` ("Medidas antes/después").
+> Shipped: `frame_letters` computed per visible window (T81), status bar GC/selection without copying the span
+> (T82), ORF prediction and restriction analysis off above `AUTO_DIGEST_LIMIT` = 1 Mbp, with the limit named in the
+> display panel and the Enzymes page (T85). Release, no-GPU harness (lower bound), 20 Mbp / 0-10 000 features:
+>
+> | Metric | Before | After |
+> |---|---|---|
+> | 6 frames, 1 frame draw | 459-634 ms | 2.8-3.4 ms |
+> | select all, 1 frame | 29-31 ms | 10-19 ms |
+> | scroll frame (median) | 3.1-3.6 ms | 3.1-3.6 ms |
+> | is_dirty | 1.4-1.6 ms | unchanged |
+> | edit 1 base + frame | 24-43 ms | unchanged |
+> | find 8 nt | 138 ms | unchanged (UI thread) |
+>
+> At 50 Mbp: 6 frames 1.63 s -> 7 ms, select all 60-68 ms -> 27-34 ms, scroll median 7-8 ms.
+> **f32 ceiling (analytic estimate, not measured)**: `Metrics::block_top` is f32, exact to 2^24 = 16.7 M px;
+> with ~100 bases per line and `block_h` ~80 px (assumed) that is ~21 Mbp at 1 px precision, ~9 Mbp with 6 frames;
+> 50 Mbp (40 M px) is already in 4 px steps. Not fixed.
+> **Cut, and why**: digest/ORF windowing (the digest is simply off above 1 Mbp: `rebuild` at 1 Mbp takes
+> 13-34 ms, so no window cache was needed); the feature interval index (10 000 features cost < 4 ms per frame);
+> `display_sequence` stays a clone, not a view (the edit + frame at 20 Mbp is 24-48 ms and at 50 Mbp 106-137 ms,
+> acceptable); T83 (cached `is_dirty`) and T84 (`rebuild_display` without reassigning) dropped on the data:
+> `is_dirty` 1.6 ms at 20 Mbp, edit + frame 43 ms. Target stays well under 100 Mbp: the measured limits are the
+> f32 coordinates and the 8 nt search on the UI thread (353 ms at 50 Mbp).
 
 - **Goal**: open and browse a chromosome without the app becoming unusable.
 - **User flow**: unchanged; what changes is that it does not freeze. Operations that cannot scale
@@ -503,6 +547,21 @@ Closes G10 and the two remaining PCR-and-Mutagenesis items.
 - **Left out**: SnapGene's 4 GB / 1 Gbp ceilings; memory-mapped storage; multi-threaded digest.
 
 ## Phase 12 — Small items without a phase of their own (S each)
+
+> **Status (2026-12-18): done except gel markers** — see `docs/phase12-small-items-spec.md`.
+> Shipped: anneal two oligos (`analysis/cloning/anneal_oligos.rs`, dialog, overhangs as `misc_feature`s: documents store
+> both strands as one sequence), primer search (`Mode::Primer`, button only when the document has primers), custom feature
+> types (Settings → Feature types, in `settings.json`, max 32, names <= 15 chars), colour schemes for bases/residues
+> (Display panel, not persisted), CI matrix Linux/Windows/macOS with the wgpu snapshot tests in a separate non-blocking
+> Linux job (**not yet run on GitHub**: the old CI failed at the Test step, cause unverified).
+> **Gel markers: unchanged.** No manufacturer band sizes could be verified (NEB returned 403), and the six existing
+> ladders cite no source. To add one, the owner supplies the datasheet URL/catalogue number; each ladder then gets a
+> `// fuente: <fabricante> <catálogo>, <URL>, consultado <fecha>` comment. `ladder_bands_strictly_decrease` guards the data.
+> **Snapshots:** the 9 that fail on this machine (`common_features` x3, `gc_panel` x2, `new_sequence` dark, `primers_tab`
+> x2, `search_compact` light) depend on the machine/wgpu adapter. Not regenerated. Owner command:
+> `UPDATE_SNAPSHOTS=1 nice cargo test -j2 ui::app::ui_tests -- --test-threads=2`. Snapshots regenerated on purpose in
+> phases 9-12 because the UI changed: `display_panel_compact_light_600x400`, `settings_general_light_900x600`,
+> `settings_primers_dark_900x600`, `settings_primers_es_light_600x400`.
 
 Each is independent, needs no Phase 0-5 work, and can be picked up between larger phases.
 
@@ -532,7 +591,7 @@ Each is independent, needs no Phase 0-5 work, and can be picked up between large
 2. Binary import formats (Phase 7): are there real sample files for any of Clone Manager, Vector NTI,
    MacVector? Without samples those three are dropped.
 3. Spliced cDNA-to-genome alignment: wanted at all? It is L-sized and used by few cloning workflows.
-4. Phase 11 (large sequences): is anyone opening more than a few Mbp? If not, leave it unscheduled.
+4. Phase 11 (large sequences): answered by the measurements. Browsing, selecting and 6-frame view are fluid up to 50 Mbp (frames < 10 ms in the no-GPU harness), so it did not need the full refactor. What remains: digest/ORF off above 1 Mbp, f32 position precision from ~20 Mbp, 8 nt search on the UI thread (353 ms at 50 Mbp). Still open for the owner: does anyone need digest or ORFs on a chromosome? If so, that is the windowed-job work that was left out.
 
 ## Deliberately not planned
 
@@ -556,3 +615,12 @@ Each is independent, needs no Phase 0-5 work, and can be picked up between large
 3. **Phase 1, the ends model and restriction-ligation** — the first complete cloning flow, the owner's
    own phase 6, and the thing that turns the existing digest and PCR engines into a workflow instead
    of two read-only analyses.
+
+## Revisión final de paridad (2026-12-18)
+
+Informe completo en `docs/snapgene-parity-review.md`. Mejoras aplicadas tras la revisión: atajos de edición fuera de la
+pestaña Secuencia, Ctrl+1..6 para las vistas, menú Ayuda (atajos y Acerca de), isoesquizómeros calculados, "Verificar
+contra esta construcción" en la comparación de lecturas, avisos de los límites de la búsqueda de proteína y del Newick,
+y primers automáticos para la clonación por restricción. Siguen fuera, con su motivo en el informe: marcadores de gel,
+multibucle de ADN sin verificar y multibucle de ARN sin asimetría ni strain (ARN en modelo reducido), proveedores/bloqueo real por metilación, importadores binarios, PDF/impresión,
+collections, colores de historial, cDNA a cromosoma y accesibilidad de los lienzos.

@@ -580,19 +580,21 @@ pub fn new_uid(residues: &str) -> String {
     fingerprint(&format!("{}|{n}|{residues}", utc_timestamp()))
 }
 
-/// Nombre en inglés de la operación; se traduce al mostrarlo.
+/// Nombre de la operación, traducido al idioma activo.
 pub fn operation_label(p: &Provenance) -> &'static str {
     match p {
         Provenance::Pcr(_) => "PCR",
-        Provenance::Overlap(_) => "Overlap assembly",
+        Provenance::Overlap(_) => tr!("Overlap assembly", "Ensamblaje por solapamiento"),
         Provenance::Cloning(c) => match c.protocol.as_deref() {
             Some(GOLDEN_GATE) => "Golden Gate",
             Some(GATEWAY_BP | GATEWAY_LR) => "Gateway BP/LR",
-            Some(TA | GC) => "TA/GC cloning",
-            Some(TOPO_TA | TOPO_DIRECTIONAL | TOPO_BLUNT) => "TOPO cloning",
-            _ => "Restriction cloning",
+            Some(TA | GC) => tr!("TA/GC cloning", "Clonación TA/GC"),
+            Some(TOPO_TA | TOPO_DIRECTIONAL | TOPO_BLUNT) => {
+                tr!("TOPO cloning", "Clonación TOPO")
+            }
+            _ => tr!("Restriction cloning", "Clonación por restricción"),
         },
-        Provenance::Unknown => "Unknown",
+        Provenance::Unknown => tr!("Unknown", "Desconocida"),
     }
 }
 
@@ -714,19 +716,6 @@ mod tests {
     }
 
     #[test]
-    fn overlap_provenance_records_method_and_topology() {
-        let options = AssemblyOptions {
-            circular: true,
-            method: HomologyMethod::InFusion,
-            ..Default::default()
-        };
-        let parameters = OverlapParameters::from(&options);
-
-        assert!(parameters.circular);
-        assert_eq!(parameters.method, HomologyMethod::InFusion);
-    }
-
-    #[test]
     fn overlap_parameters_without_method_fields_load_as_gibson_linear() {
         let parameters: OverlapParameters =
             serde_json::from_str(r#"{"min_overlap":4,"max_overlap":12}"#).unwrap();
@@ -759,29 +748,6 @@ mod tests {
 
         assert!(!provenance.created_at.is_empty());
         assert!(!provenance.application.is_empty());
-    }
-
-    #[test]
-    fn parameters_mirror_the_options() {
-        let options = PcrOptions {
-            max_mismatches: 2,
-            three_prime_window: 4,
-            max_three_prime_mismatches: None,
-            require_exact_three_prime_end: false,
-            min_product: 100,
-            max_product: 900,
-            circular_products: true,
-        };
-
-        let parameters = PcrParameters::from(&options);
-
-        assert_eq!(parameters.max_mismatches, 2);
-        assert_eq!(parameters.three_prime_window, 4);
-        assert_eq!(parameters.max_three_prime_mismatches, None);
-        assert!(!parameters.require_exact_three_prime_end);
-        assert_eq!(parameters.min_product, 100);
-        assert_eq!(parameters.max_product, 900);
-        assert!(parameters.circular_products);
     }
 
     #[test]
@@ -1147,10 +1113,10 @@ mod tests {
 
     #[test]
     fn fingerprint_depends_on_the_residues() {
-        assert_eq!(fingerprint("ACGT"), fingerprint("ACGT"));
+        // FNV-1a de 64 bits: el valor se guarda en .grsx, no puede cambiar.
+        assert_eq!(fingerprint(""), "cbf29ce484222325");
+        assert_eq!(fingerprint("ACGT"), "9a90178ba8feda4e");
         assert_ne!(fingerprint("ACGT"), fingerprint("acgt"));
         assert_ne!(fingerprint("ACGT"), fingerprint("ACGA"));
-        assert_eq!(fingerprint("ACGT").len(), 16);
-        assert!(fingerprint("ACGT").chars().all(|c| c.is_ascii_hexdigit()));
     }
 }

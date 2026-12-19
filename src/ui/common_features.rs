@@ -356,7 +356,7 @@ pub(crate) fn browser(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqVi
                 ui.colored_label(ui.visuals().warn_fg_color, notice);
             }
             for warning in library.warnings() {
-                ui.colored_label(ui.visuals().warn_fg_color, warning);
+                ui.colored_label(ui.visuals().warn_fg_color, warning.to_string());
             }
 
             let filter_key = BrowserFilterKey {

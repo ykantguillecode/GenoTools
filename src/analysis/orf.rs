@@ -1,9 +1,20 @@
 use crate::analysis::genetic_code::GeneticCode;
+use crate::analysis::translate::{base_code, codon_from_codes};
 use crate::model::{Feature, SeqKind, Sequence, Strand, Topology};
 use std::ops::Range;
 
 /// ATG con la codificación T=0, C=1, A=2, G=3 (índice = 16*b1 + 4*b2 + b3).
 const ATG: usize = 35;
+
+/// Claves de los qualifiers que escribe la predicción de ORFs (y que la interfaz lee).
+pub mod qualifier {
+    pub const FRAME: &str = "frame";
+    pub const START_SIGNAL: &str = "start_signal";
+    pub const CHANCE_E: &str = "chance_e";
+    pub const VERDICT: &str = "orf_verdict";
+    /// Los que la ficha de una feature muestra como filas propias (ver `feature_menu`).
+    pub const DETAIL: [&str; 4] = [FRAME, START_SIGNAL, CHANCE_E, VERDICT];
+}
 
 pub struct OrfOptions<'a> {
     pub min_aa: usize,
@@ -87,7 +98,7 @@ impl Orf {
         let partial = self.is_partial();
         let mut qualifiers = vec![
             ("note".to_owned(), format!("ORF {number}")),
-            ("frame".to_owned(), format!("{:+}", self.frame)),
+            (qualifier::FRAME.to_owned(), format!("{:+}", self.frame)),
             ("detected".to_owned(), "GenoTools".to_owned()),
         ];
         if partial {
@@ -127,13 +138,7 @@ pub fn drop_annotated(orfs: Vec<Orf>, features: &[Feature], n: usize) -> Vec<Orf
 }
 
 fn code(b: u8) -> u8 {
-    match b.to_ascii_uppercase() {
-        b'T' | b'U' => 0,
-        b'C' => 1,
-        b'A' => 2,
-        b'G' => 3,
-        _ => 255, // cualquier otro símbolo rompe el codón
-    }
+    base_code(b).unwrap_or(255) // cualquier otro símbolo rompe el codón
 }
 
 #[derive(Clone)]
@@ -172,7 +177,7 @@ fn scan(codes: &[u8], circular: bool, o: &OrfOptions) -> Vec<Raw> {
                 i += 3;
                 continue;
             }
-            let idx = c[0] as usize * 16 + c[1] as usize * 4 + c[2] as usize;
+            let idx = codon_from_codes(c[0], c[1], c[2]);
 
             if o.code.is_stop(idx) {
                 if !starts.is_empty() {
@@ -255,9 +260,7 @@ fn translate(codes: &[u8], raw: &Raw, o: &OrfOptions) -> String {
                 return 'M';
             }
             let p = raw.start + 3 * k;
-            let idx = codes[p % n] as usize * 16
-                + codes[(p + 1) % n] as usize * 4
-                + codes[(p + 2) % n] as usize;
+            let idx = codon_from_codes(codes[p % n], codes[(p + 1) % n], codes[(p + 2) % n]);
             o.code.aa(idx)
         })
         .collect()
@@ -352,18 +355,8 @@ fn keep_longest(orfs: Vec<Orf>, n: usize) -> Vec<Orf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures;
     use crate::analysis::genetic_code::CODES;
-
-    fn seq(residues: &str, circular: bool) -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.residues = residues.to_owned();
-        s.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-        s
-    }
 
     fn opts(min_aa: usize, code_id: u8, truncated: bool) -> OrfOptions<'static> {
         OrfOptions {
@@ -376,7 +369,7 @@ mod tests {
 
     #[test]
     fn forward_orf_and_min_length() {
-        let s = seq("ATGAAATAG", false);
+        let s = fixtures::dna("t", "ATGAAATAG", false);
         let o = find_orfs(&s, &opts(2, 1, false));
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].ranges, crate::model::single_range(0..9));
@@ -388,7 +381,7 @@ mod tests {
 
     #[test]
     fn reverse_orf() {
-        let o = find_orfs(&seq("CTATTTCAT", false), &opts(2, 1, false));
+        let o = find_orfs(&fixtures::dna("t", "CTATTTCAT", false), &opts(2, 1, false));
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].strand, Strand::Reverse);
         assert_eq!(o[0].ranges, crate::model::single_range(0..9));
@@ -397,17 +390,23 @@ mod tests {
 
     #[test]
     fn circular_orf_crosses_origin() {
-        let c = find_orfs(&seq("AAATAGTTATG", true), &opts(2, 1, false));
+        let c = find_orfs(&fixtures::dna("t", "AAATAGTTATG", true), &opts(2, 1, false));
         assert!(c.iter().any(|o| o.strand == Strand::Forward
             && o.ranges == vec![8..11, 0..6]
             && o.protein == "MK"));
-        assert!(find_orfs(&seq("AAATAGTTATG", false), &opts(2, 1, false)).is_empty());
+        assert!(
+            find_orfs(
+                &fixtures::dna("t", "AAATAGTTATG", false),
+                &opts(2, 1, false)
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn genetic_code_changes_stops() {
         // AGA es parada en la tabla 2 (mitocondria de vertebrados) y Arg en la estándar.
-        let s = seq("ATGAAAAGA", false);
+        let s = fixtures::dna("t", "ATGAAAAGA", false);
         let m = find_orfs(&s, &opts(2, 2, false));
         assert!(
             m.iter()
@@ -419,7 +418,7 @@ mod tests {
 
     #[test]
     fn truncated_three_prime() {
-        let s = seq("ATGAAAAAA", false);
+        let s = fixtures::dna("t", "ATGAAAAAA", false);
         assert!(find_orfs(&s, &opts(2, 1, false)).is_empty());
         let t = find_orfs(&s, &opts(2, 1, true));
         assert!(t.iter().any(|o| o.strand == Strand::Forward
@@ -432,7 +431,7 @@ mod tests {
 
     #[test]
     fn truncated_five_prime() {
-        let s = seq("AAATTTTAA", false);
+        let s = fixtures::dna("t", "AAATTTTAA", false);
         assert!(find_orfs(&s, &opts(2, 1, false)).is_empty());
         let t = find_orfs(&s, &opts(2, 1, true));
         assert!(t.iter().any(|o| o.strand == Strand::Forward
@@ -444,7 +443,10 @@ mod tests {
 
     #[test]
     fn nested_starts_keep_longest() {
-        let o = find_orfs(&seq("ATGATGAAATAA", false), &opts(1, 1, false));
+        let o = find_orfs(
+            &fixtures::dna("t", "ATGATGAAATAA", false),
+            &opts(1, 1, false),
+        );
         let fwd: Vec<_> = o.iter().filter(|o| o.strand == Strand::Forward).collect();
         assert_eq!(fwd.len(), 1);
         assert_eq!(fwd[0].ranges, crate::model::single_range(0..12));
@@ -453,12 +455,12 @@ mod tests {
 
     #[test]
     fn ambiguous_bases_break_codons() {
-        assert!(find_orfs(&seq("ATGANATAG", false), &opts(1, 1, false)).is_empty());
+        assert!(find_orfs(&fixtures::dna("t", "ATGANATAG", false), &opts(1, 1, false)).is_empty());
     }
 
     #[test]
     fn annotated_orfs_are_not_duplicated() {
-        let s = seq("ATGAAATAG", false);
+        let s = fixtures::dna("t", "ATGAAATAG", false);
         let found = || find_orfs(&s, &opts(2, 1, false));
         let cds = |r: Range<usize>| Feature {
             name: "x".into(),

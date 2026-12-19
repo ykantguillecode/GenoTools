@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+
+use super::part_ref;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -5,10 +8,8 @@ use serde::Deserialize;
 
 use crate::analysis::iupac::revcomp;
 use crate::analysis::overlap::Orientation;
-use crate::model::provenance::{
-    CloningPartRef, CloningProvenance, GATEWAY_BP, GATEWAY_LR, JunctionRef, fingerprint,
-};
-use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology};
+use crate::model::provenance::{CloningProvenance, GATEWAY_BP, GATEWAY_LR, JunctionRef};
+use crate::model::{DocumentData, Feature, Sequence, Strand, Topology};
 use crate::time::utc_timestamp;
 
 /// Longitud mínima del núcleo compartido por dos sitios que recombinan.
@@ -253,13 +254,7 @@ fn reverse_seq(s: &Sequence) -> Sequence {
     let n = s.residues.len();
     let mut out = s.clone();
     out.residues = revcomp(&s.residues);
-    for f in &mut out.features {
-        f.ranges = f.ranges.iter().map(|r| n - r.end..n - r.start).collect();
-        f.strand = match f.strand {
-            Strand::Forward => Strand::Reverse,
-            Strand::Reverse => Strand::Forward,
-        };
-    }
+    out.features = s.features.iter().map(|f| f.mirrored(n)).collect();
     out
 }
 
@@ -617,19 +612,10 @@ pub fn gateway_provenance(
     insert: &Sequence,
     r: Reaction,
     p: &GatewayProduct,
+    sources: [Option<PathBuf>; 2],
 ) -> CloningProvenance {
     // shortcut: fragment_start/len record the whole partner, not the segment kept; refine if the report needs it.
-    let part = |s: &Sequence, o| CloningPartRef {
-        name: s.name.clone(),
-        topology: s.topology,
-        length: s.len(),
-        source: None,
-        fingerprint: fingerprint(&s.residues),
-        enzymes: Vec::new(),
-        fragment_start: 0,
-        fragment_len: s.len(),
-        orientation: o,
-    };
+    let [vector_source, insert_source] = sources;
     let dropped = [vector, insert]
         .iter()
         .flat_map(|s| s.features.iter())
@@ -639,8 +625,20 @@ pub fn gateway_provenance(
     CloningProvenance {
         created_at: utc_timestamp(),
         application: env!("CARGO_PKG_VERSION").to_owned(),
-        vector: part(vector, Orientation::Forward),
-        inserts: vec![part(insert, p.insert_orientation)],
+        vector: part_ref(
+            vector,
+            vector_source,
+            Vec::new(),
+            (0, vector.len()),
+            Orientation::Forward,
+        ),
+        inserts: vec![part_ref(
+            insert,
+            insert_source,
+            Vec::new(),
+            (0, insert.len()),
+            p.insert_orientation,
+        )],
         junctions: p
             .features
             .iter()
@@ -670,30 +668,26 @@ pub fn product_document(
     } else {
         tr!("clone", "clon")
     };
-    let sequence = Sequence {
-        methylation: Default::default(),
+    let description = trf!(
+        "Gateway {} {}",
+        "Gateway {} {}",
+        if r == Reaction::Bp { "BP" } else { "LR" },
+        what
+    );
+    super::product_document(
+        description,
+        p.topology,
+        &p.residues,
+        &p.features,
+        prov,
         name,
-        description: trf!(
-            "Gateway {} {}",
-            "Gateway {} {}",
-            if r == Reaction::Bp { "BP" } else { "LR" },
-            what
-        ),
-        kind: SeqKind::Dna,
-        topology: p.topology,
-        residues: p.residues.clone(),
-        features: p.features.clone(),
-        warnings: Vec::new(),
-    };
-    let mut data = DocumentData::new(sequence);
-    data.provenance = Some(Provenance::Cloning(prov));
-    data
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{SeqKind, Topology};
+    use crate::model::{Provenance, SeqKind, Topology};
 
     // Synthetic cores for the tests only: NOT real att sequences. Never copy them into att_sites.json.
     const PLACEHOLDER_CORE_1: &str = "TCAGGATCCAGTCAT";
@@ -730,6 +724,22 @@ mod tests {
             sequence: sequence.to_owned(),
             source: "synthetic test entry".to_owned(),
         }
+    }
+
+    #[test]
+    fn provenance_json_is_pinned() {
+        let r = gateway(&pdonr(), &pcr());
+        let p = gateway_provenance(
+            &pdonr(),
+            &pcr(),
+            Reaction::Bp,
+            &r.products[0],
+            [Some("/v.gb".into()), Some("/i.gb".into())],
+        );
+        assert_eq!(
+            crate::analysis::fixtures::provenance_json(&p),
+            r#"{"created_at":"T","application":"V","vector":{"name":"pDONR","topology":"Circular","length":96,"source":"/v.gb","fingerprint":"a7ddfea528a98296","enzymes":[],"fragment_start":0,"fragment_len":96,"orientation":"forward"},"inserts":[{"name":"pcr","topology":"Linear","length":83,"source":"/i.gb","fingerprint":"2885d571059a89a1","enzymes":[],"fragment_start":0,"fragment_len":83,"orientation":"forward"}],"junctions":[{"position":25,"end":"gene","enzymes":"-/-"},{"position":76,"end":"ori","enzymes":"-/-"},{"position":0,"end":"attL1","enzymes":"-/-"},{"position":46,"end":"attL2","enzymes":"-/-"}],"product_len":101,"topology":"Circular","dropped_features":["attP1","ccdB","attP2","attB1","attB2"],"protocol":"gateway_bp"}"#
+        );
     }
 
     #[test]
@@ -778,9 +788,9 @@ mod tests {
         let r = hit[0].range.clone();
         assert_eq!(revcomp(&rev.residues[r]), site);
         // el JSON incluido va vacío hasta que haya una fuente citada: sin tabla, sin sitios
-        if bundled_table().is_empty() {
-            assert!(att_sites(&fwd).is_empty());
-        }
+        // (si se añade la tabla, este assert debe cambiar a propósito)
+        assert!(bundled_table().is_empty());
+        assert!(att_sites(&fwd).is_empty());
     }
 
     #[test]
@@ -1008,11 +1018,22 @@ mod tests {
             &p.residues[l1.end - B1R.len()..l2.start + B2L.len()],
             format!("{B1R}{INSERT}{B2L}")
         );
-        let prov = gateway_provenance(&pdonr(), &pcr(), Reaction::Bp, p);
+        let prov = gateway_provenance(&pdonr(), &pcr(), Reaction::Bp, p, [None, None]);
         assert_eq!(prov.protocol.as_deref(), Some(GATEWAY_BP));
         assert_eq!(prov.inserts[0].orientation, Orientation::Forward);
         let d = product_document(Reaction::Bp, p, prov.clone(), "x".into());
         assert_eq!(d.provenance, Some(Provenance::Cloning(prov)));
+    }
+
+    #[test]
+    fn a_reversed_partner_keeps_the_reading_order_of_split_features() {
+        let mut s = dna("x", "AAAACCCCGG", true);
+        let mut f = feat("wrap", 8..10, Strand::Forward);
+        f.ranges.push(0..2);
+        s.features = vec![f];
+        let r = reverse_seq(&s);
+        assert_eq!(r.features[0].ranges, vec![8..10, 0..2]);
+        assert_eq!(r.features[0].strand, Strand::Reverse);
     }
 
     #[test]
@@ -1066,9 +1087,15 @@ mod tests {
         assert_eq!(&by.residues[at(by, "ccdB")], "CCDB".repeat(4));
         assert_eq!(
             Reaction::Lr.protocol(),
-            gateway_provenance(&destination(), &entry_clone(), Reaction::Lr, clone)
-                .protocol
-                .unwrap()
+            gateway_provenance(
+                &destination(),
+                &entry_clone(),
+                Reaction::Lr,
+                clone,
+                [None, None]
+            )
+            .protocol
+            .unwrap()
         );
     }
 

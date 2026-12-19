@@ -34,6 +34,13 @@ pub const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Ke
 pub const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
 pub const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
 
+pub const VIEW_MAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
+pub const VIEW_SEQUENCE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
+pub const VIEW_FEATURES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3);
+pub const VIEW_ENZYMES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num4);
+pub const VIEW_PRIMERS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num5);
+pub const VIEW_STRUCTURE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num6);
+
 pub const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 
 /// Hay un diálogo modal delante: el teclado es suyo.

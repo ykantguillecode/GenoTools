@@ -1,14 +1,14 @@
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
 
+pub(crate) const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+
 pub fn setup(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
     fonts.font_data.insert(
         "Inter".to_owned(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../../assets/fonts/Inter-Regular.ttf"
-        ))),
+        Arc::new(FontData::from_static(INTER_REGULAR)),
     );
     fonts.font_data.insert(
         "Inter-Bold".to_owned(),

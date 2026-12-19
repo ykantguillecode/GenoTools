@@ -16,6 +16,9 @@ pub struct LoadedSession {
     pub active_document: Option<usize>,
 
     pub ancestors: Vec<AncestorBlob>,
+
+    /// Ancestros ausentes o corruptos que se descartaron al cargar.
+    pub dropped_ancestors: usize,
 }
 
 #[derive(Debug)]
@@ -143,8 +146,8 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
         documents.push(stored);
     }
 
-    // Un ancestro ausente o corrupto no impide abrir la sesión.
-    let ancestors = manifest
+    // Un ancestro ausente o corrupto no impide abrir la sesión: se descarta y se cuenta.
+    let ancestors: Vec<AncestorBlob> = manifest
         .ancestors
         .iter()
         .filter_map(|ancestor| {
@@ -165,6 +168,8 @@ pub fn load_session(path: impl Into<PathBuf>) -> Result<LoadedSession, SessionLo
 
     Ok(LoadedSession {
         documents,
+
+        dropped_ancestors: manifest.ancestors.len() - ancestors.len(),
 
         ancestors,
 
@@ -247,8 +252,12 @@ mod tests {
     }
 
     fn temporary_directory() -> PathBuf {
+        static NEXT_DIRECTORY: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+
+        let id = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let directory =
-            std::env::temp_dir().join(format!("genotools-load-test-{}", std::process::id(),));
+            std::env::temp_dir().join(format!("genotools-load-test-{}-{id}", std::process::id()));
 
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -436,6 +445,60 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, SessionLoadError::Document { .. }),);
+
+        let _ = std::fs::remove_file(&path);
+
+        let _ = std::fs::remove_dir(directory);
+    }
+
+    #[test]
+    fn a_corrupt_ancestor_is_dropped_and_counted() {
+        let directory = temporary_directory();
+
+        let path = directory.join("bad-ancestor.grsx");
+
+        let manifest_json = format!(
+            r#"{{
+            "format":"genotools-session",
+            "version":1,
+            "created_at":"2026-01-01T00:00:00Z",
+            "modified_at":"2026-01-01T00:00:00Z",
+            "application":"GenoTools",
+            "documents":[{{"id":"{}","entry":"{}"}}],
+            "active_document":null,
+            "ancestors":[{{"uid":"a","entry":"{}"}}]
+        }}"#,
+            SessionManifest::document_id(0),
+            SessionManifest::document_entry(0),
+            SessionManifest::ancestor_entry(0)
+        );
+
+        let mut writer = SessionWriter::new(std::fs::File::create(&path).unwrap()).unwrap();
+
+        writer.add_text(MANIFEST_ENTRY, &manifest_json).unwrap();
+
+        writer
+            .add_text(
+                &SessionManifest::document_entry(0),
+                &StoredDocument::from_document(&document("Main"))
+                    .to_json()
+                    .unwrap(),
+            )
+            .unwrap();
+
+        writer
+            .add_text(&SessionManifest::ancestor_entry(0), "{ not json")
+            .unwrap();
+
+        writer.finish().unwrap();
+
+        let loaded = load_session(&path).unwrap();
+
+        assert_eq!(loaded.documents.len(), 1);
+
+        assert!(loaded.ancestors.is_empty());
+
+        assert_eq!(loaded.dropped_ancestors, 1);
 
         let _ = std::fs::remove_file(&path);
 

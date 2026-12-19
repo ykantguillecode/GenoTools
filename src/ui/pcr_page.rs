@@ -336,20 +336,20 @@ pub(crate) fn show(
                 return;
             }
 
-            let forward_index = derived
+            let forward_index = view
                 .pcr_state
                 .forward
                 .filter(|&index| index < primer_count)
                 .unwrap_or(0);
 
-            let reverse_index = derived
+            let reverse_index = view
                 .pcr_state
                 .reverse
                 .filter(|&index| index < primer_count)
                 .unwrap_or(if primer_count > 1 { 1 } else { 0 });
 
-            derived.pcr_state.forward = Some(forward_index);
-            derived.pcr_state.reverse = Some(reverse_index);
+            view.pcr_state.forward = Some(forward_index);
+            view.pcr_state.reverse = Some(reverse_index);
 
             ui.add_space(spacing::SP_XS);
 
@@ -377,8 +377,8 @@ pub(crate) fn show(
                                 .selectable_label(forward_index == index, primer_label(primer))
                                 .clicked()
                             {
-                                derived.pcr_state.forward = Some(index);
-                                derived.pcr_state.selected = None;
+                                view.pcr_state.forward = Some(index);
+                                view.pcr_state.selected = None;
                             }
                         }
                     });
@@ -394,8 +394,8 @@ pub(crate) fn show(
                                 .selectable_label(reverse_index == index, primer_label(primer))
                                 .clicked()
                             {
-                                derived.pcr_state.reverse = Some(index);
-                                derived.pcr_state.selected = None;
+                                view.pcr_state.reverse = Some(index);
+                                view.pcr_state.selected = None;
                             }
                         }
                     });
@@ -416,18 +416,18 @@ pub(crate) fn show(
                     tr!("Reaction options", "Opciones de reacción"),
                     "pcr_options_open",
                     false,
-                    |ui| options_ui(ui, &mut derived.pcr_state),
+                    |ui| options_ui(ui, &mut view.pcr_state),
                 );
             } else {
-                options_ui(ui, &mut derived.pcr_state);
+                options_ui(ui, &mut view.pcr_state);
             }
 
-            if derived.pcr_state.options.min_product > derived.pcr_state.options.max_product {
-                derived.pcr_state.options.max_product = derived.pcr_state.options.min_product;
+            if view.pcr_state.options.min_product > view.pcr_state.options.max_product {
+                view.pcr_state.options.max_product = view.pcr_state.options.min_product;
             }
 
-            let forward_index = derived.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
-            let reverse_index = derived.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
+            let forward_index = view.pcr_state.forward.unwrap_or(0).min(primer_count - 1);
+            let reverse_index = view.pcr_state.reverse.unwrap_or(0).min(primer_count - 1);
 
             let results = derived.pcr.results_for_parts(
                 PcrParts {
@@ -435,7 +435,7 @@ pub(crate) fn show(
                     primers: &data.primers,
                     reaction: &data.reaction,
                 },
-                &derived.pcr_state,
+                &view.pcr_state,
                 forward_index,
                 reverse_index,
                 Some(derived.content_revision),
@@ -488,7 +488,7 @@ pub(crate) fn show(
                 )
             ));
 
-            let selected = derived
+            let selected = view
                 .pcr_state
                 .selected
                 .filter(|&index| index < results.products.len())
@@ -500,12 +500,12 @@ pub(crate) fn show(
                 })
                 .or(Some(0));
 
-            derived.pcr_state.selected = selected;
+            view.pcr_state.selected = selected;
 
             let mut visible = Vec::new();
 
             for (index, product) in results.products.iter().enumerate() {
-                if product.accepted() || derived.pcr_state.show_rejected {
+                if product.accepted() || view.pcr_state.show_rejected {
                     visible.push(index);
                 }
             }
@@ -546,12 +546,12 @@ pub(crate) fn show(
 
                                 if ui
                                     .selectable_label(
-                                        derived.pcr_state.selected == Some(index),
+                                        view.pcr_state.selected == Some(index),
                                         format!("{}", index + 1),
                                     )
                                     .clicked()
                                 {
-                                    derived.pcr_state.selected = Some(index);
+                                    view.pcr_state.selected = Some(index);
                                 }
 
                                 ui.monospace(format!("{}", product.forward_site.start + 1));
@@ -567,10 +567,10 @@ pub(crate) fn show(
                                 ui.monospace(format!(
                                     "{}/{}",
                                     product.forward_three_prime_mismatches(
-                                        derived.pcr_state.options.three_prime_window
+                                        view.pcr_state.options.three_prime_window
                                     ),
                                     product.reverse_three_prime_mismatches(
-                                        derived.pcr_state.options.three_prime_window
+                                        view.pcr_state.options.three_prime_window
                                     ),
                                 ));
 
@@ -617,7 +617,7 @@ pub(crate) fn show(
                 ));
             }
 
-            let Some(selected_index) = derived.pcr_state.selected else {
+            let Some(selected_index) = view.pcr_state.selected else {
                 return;
             };
             let Some(product) = results.products.get(selected_index) else {
@@ -632,7 +632,7 @@ pub(crate) fn show(
                 product,
                 &data.primers[forward_index],
                 &data.primers[reverse_index],
-                derived.pcr_state.options.three_prime_window,
+                view.pcr_state.options.three_prime_window,
             );
         });
 
@@ -640,12 +640,12 @@ pub(crate) fn show(
         return None;
     }
 
-    let forward_index = derived
+    let forward_index = view
         .pcr_state
         .forward
         .filter(|&index| index < data.primers.len())
         .unwrap_or(0);
-    let reverse_index = derived
+    let reverse_index = view
         .pcr_state
         .reverse
         .filter(|&index| index < data.primers.len())
@@ -657,7 +657,7 @@ pub(crate) fn show(
             primers: &data.primers,
             reaction: &data.reaction,
         },
-        &derived.pcr_state,
+        &view.pcr_state,
         forward_index,
         reverse_index,
         Some(derived.content_revision),
@@ -667,12 +667,12 @@ pub(crate) fn show(
         return None;
     }
 
-    let selected_index = derived.pcr_state.selected?;
+    let selected_index = view.pcr_state.selected?;
     let product = results.products.get(selected_index)?;
     let mut new_document = None;
 
     let can_open = product.accepted() && product.sequence.is_some();
-    let can_add_lane = can_open && derived.pcr_state.lanes().len() < MAX_PCR_LANES;
+    let can_add_lane = can_open && view.pcr_state.lanes().len() < MAX_PCR_LANES;
 
     let disabled_reason = if !product.accepted() {
         tr!(
@@ -722,7 +722,7 @@ pub(crate) fn show(
                 &data.primers[forward_index],
                 &data.primers[reverse_index],
                 product,
-                &derived.pcr_state.options,
+                &view.pcr_state.options,
             ) {
                 Ok(provenance) => {
                     new_document = product_document(data, product, provenance);
@@ -750,7 +750,7 @@ pub(crate) fn show(
                 format!("PCR {}", product.template_start + 1),
             );
 
-            derived.pending_message = Some(if derived.pcr_state.add_lane(lane) {
+            derived.pending_message = Some(if view.pcr_state.add_lane(lane) {
                 Ok(tr!("PCR lane added to the gel.", "Carril PCR añadido al gel.").to_owned())
             } else {
                 Err(tr!(
@@ -761,7 +761,7 @@ pub(crate) fn show(
             });
         }
 
-        if !derived.pcr_state.lanes().is_empty() && ui.link(view_gel_label()).clicked() {
+        if !view.pcr_state.lanes().is_empty() && ui.link(view_gel_label()).clicked() {
             view.request_tab = Some(DocTab::Digest);
         }
     });
@@ -1089,7 +1089,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
 
         let mut document = Document::from_data(data());
-        document.derived.pcr_state = state();
+        document.view.pcr_state = state();
 
         let mut harness = Harness::builder()
             .with_size(egui::vec2(900.0, 600.0))

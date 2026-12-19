@@ -22,17 +22,13 @@ pub fn show_contents(
         total = format!("{total} · {}", sequence.topology.label());
     }
 
-    let selection = view.selection(sequence.len()).and_then(|span| {
-        sequence
-            .span_residues(span)
-            .map(|selected| (span, selected))
-    });
+    let selection = view.selection(sequence.len());
     let text = match (&selection, view.caret) {
-        (Some((span, selected)), _) => Some(selection_text(sequence, *span, selected, reaction)),
+        (Some(span), _) => Some(selection_text(sequence, *span, reaction)),
         (None, Some(caret)) => Some(trf!("Position {}", "Posición {}", caret + 1)),
         (None, None) => None,
     };
-    let feature = selection.as_ref().and_then(|(span, _)| {
+    let feature = selection.as_ref().and_then(|span| {
         sequence
             .features
             .iter()
@@ -67,7 +63,21 @@ pub fn show_contents(
     });
 }
 
-fn selection_text(sequence: &Sequence, span: Span, selected: &str, reaction: &TmParams) -> String {
+/// G+C del tramo sin copiarlo (con todo seleccionado, copiar N bytes por frame era el coste).
+fn gc_count(sequence: &Sequence, span: Span) -> usize {
+    let bytes = sequence.residues.as_bytes();
+    span.ranges(bytes.len())
+        .into_iter()
+        .map(|r| {
+            bytes[r]
+                .iter()
+                .filter(|base| matches!(base, b'G' | b'C' | b'g' | b'c'))
+                .count()
+        })
+        .sum()
+}
+
+fn selection_text(sequence: &Sequence, span: Span, reaction: &TmParams) -> String {
     let length = span.len;
     let n = sequence.len();
     let location = if span.wraps(n) {
@@ -78,25 +88,24 @@ fn selection_text(sequence: &Sequence, span: Span, selected: &str, reaction: &Tm
     let mut text = format!("{location} ({} {})", length, sequence.kind.unit());
 
     if sequence.kind == SeqKind::Protein {
+        let selected = sequence.span_residues(span).unwrap_or_default();
         text.push_str(&format!(
             " · {:.1} kDa",
-            crate::analysis::codons::protein_kda(selected)
+            crate::analysis::codons::protein_kda(&selected)
         ));
-        if let Some(pi) = crate::analysis::codons::isoelectric_point(selected) {
+        if let Some(pi) = crate::analysis::codons::isoelectric_point(&selected) {
             text.push_str(&format!(" · pI {pi:.2}"));
         }
     } else {
-        let gc = selected
-            .bytes()
-            .filter(|base| matches!(base, b'G' | b'C' | b'g' | b'c'))
-            .count();
+        let gc = gc_count(sequence, span);
 
         text.push_str(&format!(" · GC {:.1}%", gc as f64 * 100.0 / length as f64));
 
         if sequence.kind == SeqKind::Dna
             && (TM_MIN_LEN..=TM_MAX_LEN).contains(&length)
+            && let Some(selected) = sequence.span_residues(span)
             && let Some(thermo) =
-                tm::thermo(selected, reaction).filter(|value| value.tm.is_finite())
+                tm::thermo(&selected, reaction).filter(|value| value.tm.is_finite())
         {
             text.push_str(&format!(" · Tm {:.1} °C", thermo.tm));
             if thermo.self_complementary {
@@ -172,5 +181,36 @@ mod tests {
         let ctx = egui::Context::default();
         assert!(selection_hint(&ctx).starts_with("Clic o arrastra"));
         assert_eq!(crate::ui::display_panel::display_label(), "Visualización");
+    }
+
+    fn dna(residues: &str, topology: crate::model::Topology) -> Sequence {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = residues.to_owned();
+        sequence.topology = topology;
+        sequence
+    }
+
+    #[test]
+    fn gc_count_matches_the_copied_span() {
+        let sequence = dna("ACGTGGCCaattgcGCAT", crate::model::Topology::Circular);
+        for (start, len) in [(0, 18), (3, 6), (14, 8), (17, 18), (10, 1)] {
+            let span = Span { start, len };
+            let copied = sequence.span_residues(span).unwrap();
+            let expected = copied
+                .bytes()
+                .filter(|b| matches!(b, b'G' | b'C' | b'g' | b'c'))
+                .count();
+            assert_eq!(gc_count(&sequence, span), expected, "{start}+{len}");
+        }
+    }
+
+    #[test]
+    fn selection_text_still_reports_tm_for_primers() {
+        let sequence = dna("ATGCGTACGTTAGCCTAGGCATCAAA", crate::model::Topology::Linear);
+        let text = selection_text(&sequence, Span { start: 0, len: 22 }, &TmParams::default());
+        assert!(text.contains("GC ") && text.contains("Tm "), "{text}");
+        let long = dna(&"ACGT".repeat(40), crate::model::Topology::Linear);
+        let text = selection_text(&long, Span { start: 0, len: 160 }, &TmParams::default());
+        assert!(text.contains("GC 50.0%") && !text.contains("Tm "), "{text}");
     }
 }

@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::analysis::iupac;
 
 use super::primer::Primer;
-use super::{DocumentData, Feature, SeqKind, Sequence, Span, Strand, Topology, keeps_feature};
+use super::{DocumentData, Feature, SeqKind, Sequence, Span, Topology, keeps_feature};
 
 const MAX_UNDO: usize = 200;
 
@@ -25,11 +25,6 @@ pub fn sanitize(kind: SeqKind, text: &str) -> String {
         .map(|base| base.to_ascii_uppercase())
         .filter(|&base| valid(base))
         .collect()
-}
-
-/// Complemento inverso respetando RNA.
-pub fn reverse_complement(kind: SeqKind, sequence: &str) -> String {
-    iupac::reverse_complement(sequence, kind == SeqKind::Rna)
 }
 
 /// Reajusta las anotaciones tras sustituir
@@ -119,9 +114,6 @@ struct Edit {
     primers: Option<[Vec<Primer>; 2]>,
     /// Topología [antes, después] cuando la edición la cambia.
     topology: Option<[Topology; 2]>,
-
-    state_before: u64,
-    state_after: u64,
 }
 
 pub struct History {
@@ -133,15 +125,6 @@ pub struct History {
     /// Cambia al editar, deshacer o rehacer.
     /// Puede utilizarse para invalidar análisis.
     pub version: u64,
-
-    /// Identidad del estado de la rama actual.
-    current_state: u64,
-
-    /// Identidad del estado marcado como guardado.
-    saved_state: u64,
-
-    /// Las nuevas ramas reciben identidades nuevas.
-    next_state: u64,
 }
 
 impl Default for History {
@@ -151,10 +134,6 @@ impl Default for History {
             redo: Vec::new(),
 
             version: 0,
-
-            current_state: 0,
-            saved_state: 0,
-            next_state: 1,
         }
     }
 }
@@ -166,31 +145,6 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
-    }
-
-    /// Estado de cambios de la secuencia dentro
-    /// de este historial.
-    ///
-    /// No incluye todavía cambios externos:
-    /// primers, condiciones de PCR, nombre, etc.
-    #[cfg(test)]
-    pub fn is_dirty(&self) -> bool {
-        self.current_state != self.saved_state
-    }
-
-    pub fn mark_saved(&mut self) {
-        self.saved_state = self.current_state;
-    }
-
-    fn allocate_state(&mut self) -> u64 {
-        let state = self.next_state;
-
-        self.next_state = self
-            .next_state
-            .checked_add(1)
-            .expect("Se agotaron las identidades del historial");
-
-        state
     }
 
     fn bump_version(&mut self) {
@@ -217,10 +171,6 @@ impl History {
 
         let features_before = seq.features.clone();
 
-        let state_before = self.current_state;
-
-        let state_after = self.allocate_state();
-
         let removed = replace_raw(seq, start, end, text);
 
         self.undo.push(Edit {
@@ -232,8 +182,6 @@ impl History {
             whole: false,
             primers: None,
             topology: None,
-            state_before,
-            state_after,
         });
 
         if self.undo.len() > MAX_UNDO {
@@ -241,8 +189,6 @@ impl History {
         }
 
         self.redo.clear();
-
-        self.current_state = state_after;
 
         self.bump_version();
 
@@ -259,9 +205,6 @@ impl History {
             return false;
         }
 
-        let state_before = self.current_state;
-        let state_after = self.allocate_state();
-
         self.undo.push(Edit {
             start: 0,
             removed: String::new(),
@@ -271,8 +214,6 @@ impl History {
             whole: false,
             primers: None,
             topology: None,
-            state_before,
-            state_after,
         });
 
         if self.undo.len() > MAX_UNDO {
@@ -280,17 +221,12 @@ impl History {
         }
 
         self.redo.clear();
-        self.current_state = state_after;
         self.bump_version();
 
         true
     }
 
-    fn push_edit(&mut self, mut edit: Edit) {
-        edit.state_before = self.current_state;
-        edit.state_after = self.allocate_state();
-        self.current_state = edit.state_after;
-
+    fn push_edit(&mut self, edit: Edit) {
         self.undo.push(edit);
 
         if self.undo.len() > MAX_UNDO {
@@ -328,8 +264,6 @@ impl History {
             whole: true,
             primers: None,
             topology: None,
-            state_before: 0,
-            state_after: 0,
         });
 
         true
@@ -360,8 +294,6 @@ impl History {
             whole: false,
             primers,
             topology,
-            state_before: 0,
-            state_after: 0,
         });
 
         true
@@ -399,8 +331,6 @@ impl History {
         } else {
             Some(edit.start..edit.start + edit.removed.len())
         };
-
-        self.current_state = edit.state_before;
 
         self.redo.push(edit);
 
@@ -441,8 +371,6 @@ impl History {
             let caret = edit.start + edit.inserted.len();
             Some(caret..caret)
         };
-
-        self.current_state = edit.state_after;
 
         self.undo.push(edit);
 
@@ -510,26 +438,9 @@ pub fn rotated(seq: &Sequence, k: usize) -> (String, Vec<Feature>) {
 /// Complemento inverso de la secuencia y de sus anotaciones.
 pub fn reverse_complemented(seq: &Sequence) -> (String, Vec<Feature>) {
     let n = seq.residues.len();
-    let residues = reverse_complement(seq.kind, &seq.residues);
+    let residues = iupac::reverse_complement(&seq.residues, seq.kind == SeqKind::Rna);
 
-    let features = seq
-        .features
-        .iter()
-        .map(|feature| Feature {
-            // Invertir el orden mantiene [a..n, 0..b] cruzando el origen.
-            ranges: feature
-                .ranges
-                .iter()
-                .rev()
-                .map(|range| n - range.end..n - range.start)
-                .collect(),
-            strand: match feature.strand {
-                Strand::Forward => Strand::Reverse,
-                Strand::Reverse => Strand::Forward,
-            },
-            ..feature.clone()
-        })
-        .collect();
+    let features = seq.features.iter().map(|f| f.mirrored(n)).collect();
 
     (residues, features)
 }
@@ -675,13 +586,9 @@ mod tests {
 
         history.apply(&mut sequence, 4, 8, "");
 
-        assert!(history.is_dirty());
-
         undo(&mut history, &mut sequence);
 
         assert_eq!(sequence, original,);
-
-        assert!(!history.is_dirty());
 
         redo(&mut history, &mut sequence);
 
@@ -697,62 +604,6 @@ mod tests {
         assert_eq!(sanitize(SeqKind::Dna, "ac gt\n1u",), "ACGT",);
 
         assert_eq!(sanitize(SeqKind::Rna, "acgu t",), "ACGU",);
-
-        assert_eq!(reverse_complement(SeqKind::Rna, "AUG",), "CAU",);
-    }
-
-    #[test]
-    fn undo_to_saved_state_is_clean() {
-        let mut sequence = seq();
-        let mut history = History::default();
-
-        history.apply(&mut sequence, 0, 0, "TT");
-
-        history.mark_saved();
-
-        history.apply(&mut sequence, 2, 2, "GG");
-
-        assert!(history.is_dirty());
-
-        undo(&mut history, &mut sequence);
-
-        assert!(!history.is_dirty());
-    }
-
-    #[test]
-    fn redo_to_saved_state_is_clean() {
-        let mut sequence = seq();
-        let mut history = History::default();
-
-        history.apply(&mut sequence, 0, 0, "TT");
-
-        history.mark_saved();
-
-        undo(&mut history, &mut sequence);
-
-        assert!(history.is_dirty());
-
-        redo(&mut history, &mut sequence);
-
-        assert!(!history.is_dirty());
-    }
-
-    #[test]
-    fn new_branch_does_not_reuse_saved_state() {
-        let mut sequence = seq();
-        let mut history = History::default();
-
-        history.apply(&mut sequence, 0, 0, "TT");
-
-        history.mark_saved();
-
-        undo(&mut history, &mut sequence);
-
-        history.apply(&mut sequence, 0, 0, "GG");
-
-        assert!(history.is_dirty());
-
-        assert!(!history.can_redo());
     }
 
     #[test]
@@ -763,8 +614,6 @@ mod tests {
         assert!(!history.apply(&mut sequence, 0, 4, "AAAA",));
 
         assert!(!history.can_undo());
-
-        assert!(!history.is_dirty());
 
         assert_eq!(history.version, 0,);
     }
@@ -910,12 +759,8 @@ mod tests {
         assert!(history.replace_all(&mut data.sequence, residues, features));
         let edited = data.sequence.clone();
         assert_ne!(edited, original);
-        assert!(history.is_dirty());
-
         assert_eq!(history.undo(&mut data), Some(None));
         assert_eq!(data.sequence, original);
-        assert!(!history.is_dirty());
-
         assert_eq!(history.redo(&mut data), Some(None));
         assert_eq!(data.sequence, edited);
     }
@@ -949,8 +794,6 @@ mod tests {
 
         data.primers.push(primer.clone());
         assert!(history.record_meta_change(&data, Vec::new(), data.sequence.topology));
-        assert!(history.is_dirty());
-
         assert_eq!(history.undo(&mut data), Some(None));
         assert!(data.primers.is_empty());
 

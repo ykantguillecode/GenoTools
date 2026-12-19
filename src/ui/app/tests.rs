@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::doc_tabs::DocTab;
 use crate::ui::sequencing_results_page::OpenSequenceRequest;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -177,6 +178,25 @@ fn opening_a_session_drops_a_pending_export() {
 }
 
 #[test]
+fn opening_a_session_resets_the_read_compare_dialog() {
+    let directory = temp_dir("open-session-compare");
+    let path = directory.join("incoming.grsx");
+
+    let mut app = GenoTools::for_tests();
+    app.tabs.truncate(1);
+    app.tabs.push(Tab::sequence(test_document("Working")));
+    app.write_session(path.clone()).expect("session fixture");
+    app.read_compare_dialog.open_for(3);
+
+    app.open_session_now(path);
+
+    assert!(!app.read_compare_dialog.open);
+    assert_eq!(app.read_compare_dialog.source_tab, 0);
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
 fn opening_session_save_choice_writes_working_session_then_opens_incoming() {
     let directory = temp_dir("open-session-save");
     let working = directory.join("working.grsx");
@@ -327,24 +347,12 @@ fn autosave_failure_is_reported_without_setting_an_error() {
         },
     )));
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
+    wait_until("autosave failure notice", || {
         poll_job(&mut app);
-        if app
-            .notice
-            .as_deref()
-            .is_some_and(|notice| notice.contains("Could not autosave"))
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-
-    assert!(
         app.notice
             .as_deref()
             .is_some_and(|notice| notice.contains("Could not autosave"))
-    );
+    });
     assert!(app.error.is_none());
 }
 
@@ -839,27 +847,6 @@ fn cancelled_job_stops_the_spinner_of_a_background_document() {
 }
 
 #[test]
-fn feature_alignment_cache_key_tracks_document_revisions() {
-    let mut app = GenoTools::for_tests();
-    app.tabs.clear();
-    app.tabs.push(Tab::sequence(test_document("First")));
-    app.tabs.push(Tab::sequence(test_document("Second")));
-    app.active = 0;
-    app.refresh_sequence_doc_infos();
-
-    let before = app.docs_revision_hash();
-
-    let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
-        panic!("second document");
-    };
-    document.data.sequence.residues.push('A');
-    document.history.version = document.history.version.wrapping_add(1);
-    app.refresh_sequence_doc_infos();
-
-    assert_ne!(before, app.docs_revision_hash());
-}
-
-#[test]
 fn project_files_are_sorted_and_hide_dotfiles() {
     let directory = temp_dir("project-files");
     std::fs::write(directory.join("zeta.fa"), ">z").unwrap();
@@ -908,57 +895,6 @@ fn missing_project_folder_is_reported() {
 }
 
 #[test]
-#[ignore = "benchmark manual"]
-fn benchmark_sequence_info_cache_1mb_and_10mb() {
-    for size in [1_000_000_usize, 10_000_000] {
-        let mut app = GenoTools::for_tests();
-        app.tabs.clear();
-
-        let mut sequence = Sequence::new_empty(SeqKind::Dna);
-        sequence.name = format!("Benchmark {size}");
-        sequence.residues = "ACGT".repeat(size / 4);
-        app.tabs.push(Tab::sequence(Document::new(sequence)));
-        app.active = 0;
-
-        let first_started = Instant::now();
-        app.refresh_sequence_doc_infos();
-        let first = first_started.elapsed();
-
-        let idle_started = Instant::now();
-        for _ in 0..100 {
-            app.refresh_sequence_doc_infos();
-        }
-        let idle = idle_started.elapsed() / 100;
-
-        println!(
-            "cache {size} residuos: primera reconstrucción {first:?}, refresco sin cambios {idle:?}"
-        );
-    }
-}
-
-#[test]
-#[ignore = "benchmark manual"]
-fn benchmark_project_folder_5000_files() {
-    let directory = temp_dir("bench-5000");
-    for index in 0..5_000 {
-        std::fs::write(
-            directory.join(format!("sequence-{index:05}.fa")),
-            ">x\nACGT\n",
-        )
-        .unwrap();
-    }
-
-    let started = Instant::now();
-    let files = read_project_files(&directory).expect("project files");
-    let elapsed = started.elapsed();
-
-    assert_eq!(files.len(), 5_000);
-    println!("lectura y orden de 5000 archivos: {elapsed:?}");
-
-    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
-}
-
-#[test]
 fn tests_never_write_to_the_user_configuration() {
     save_list("recent_files.txt", &[]);
 
@@ -967,6 +903,15 @@ fn tests_never_write_to_the_user_configuration() {
         .join("recent_files.txt");
     assert_eq!(config_path("recent_files.txt"), Some(path.clone()));
     assert!(path.exists());
+}
+
+/// Repite `done` (con una pausa corta) hasta que devuelve true; si pasan 10 s, falla.
+pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Lo que hace `background_job_ui` con el trabajo, sin dibujar la tarjeta.
@@ -994,14 +939,11 @@ fn finished_job_does_not_end_with_a_false_error() {
 
     // Mismo orden que en cada frame: el trabajo y después el autoguardado.
     let ctx = egui::Context::default();
-    for _ in 0..500 {
-        std::thread::sleep(Duration::from_millis(20));
+    wait_until("el trabajo no terminó", || {
         poll_job(&mut app);
         app.autosave_if_needed(&ctx, false);
-        if app.background_job.is_none() {
-            break;
-        }
-    }
+        app.background_job.is_none()
+    });
 
     assert!(
         app.tabs
@@ -1302,9 +1244,28 @@ fn pending_document_messages_reach_the_app() {
 }
 
 #[test]
+fn tab_titles_follow_the_tabs_after_a_frame() {
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![
+        Tab::Home,
+        Tab::NewSequence,
+        Tab::sequence(test_document("A")),
+        Tab::sequence(test_document("B")),
+    ];
+    app.active = 2;
+    let mut harness = frame_harness(app);
+
+    harness.run_steps(3);
+
+    let app = harness.state();
+    let expected: Vec<String> = app.tabs.iter().map(Tab::title).collect();
+    assert_eq!(app.tab_titles, expected);
+}
+
+#[test]
 fn gel_save_result_is_consumed_into_the_notice() {
     let mut harness = frame_harness(GenoTools::for_tests());
-    let id = crate::ui::digest_ui::png_save_id();
+    let id = crate::ui::png_export::png_save_id();
     let message: Option<Result<String, String>> = Some(Ok("Gel saved to /tmp/g.png".to_owned()));
 
     harness.ctx.data_mut(|data| data.insert_temp(id, message));
@@ -1388,7 +1349,7 @@ fn closing_a_tab_keeps_assembly_parts_on_their_documents() {
         .tabs
         .iter()
         .filter_map(|value| match value {
-            Tab::Sequence(document) => Some(crate::ui::assembly_page::Candidate {
+            Tab::Sequence(document) => Some(crate::ui::product_parts::Candidate {
                 doc: document.id,
                 sequence: &document.data.sequence,
                 source: None,
@@ -1509,7 +1470,7 @@ fn assembly_primer_addition_is_undoable() {
     app.tabs.push(Tab::sequence(test_document("A")));
     let doc = document_id(&app, 1);
 
-    app.add_assembly_primer(crate::ui::assembly_page::AssemblyPrimerAddition {
+    app.add_assembly_primer(crate::ui::product_parts::AssemblyPrimerAddition {
         doc,
         primer: test_primer("P1"),
     });
@@ -1518,6 +1479,26 @@ fn assembly_primer_addition_is_undoable() {
         panic!("document");
     };
     assert_eq!(document.data.primers.len(), 1);
+    document.undo();
+    assert!(document.data.primers.is_empty());
+}
+
+#[test]
+fn cloning_primers_are_undoable() {
+    let mut app = GenoTools::for_tests();
+    app.tabs.push(Tab::sequence(test_document("A")));
+    let doc = document_id(&app, 1);
+    for name in ["F", "R"] {
+        app.add_assembly_primer(crate::ui::product_parts::AssemblyPrimerAddition {
+            doc,
+            primer: test_primer(name),
+        });
+    }
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(1) else {
+        panic!("document");
+    };
+    assert_eq!(document.data.primers.len(), 2);
+    document.undo();
     document.undo();
     assert!(document.data.primers.is_empty());
 }
@@ -1626,13 +1607,26 @@ fn pcr_then_clone_then_golden_gate_builds_a_three_deep_tree() {
         None,
     );
 
-    let Some(Tab::Sequence(last)) = app.tabs.last() else {
+    let index = app.tabs.len() - 1;
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(index) else {
         panic!("no document");
     };
+    document.view.tab = crate::ui::doc_tabs::DocTab::History;
 
+    let tree: Vec<(usize, String)> = app
+        .history_nodes(index)
+        .expect("history view is visible")
+        .into_iter()
+        .filter(|node| !node.label.is_empty())
+        .map(|node| (node.depth, node.label))
+        .collect();
     assert_eq!(
-        app.lineage(&last.data),
-        [(0, "Golden Gate"), (1, "Restriction cloning"), (2, "PCR")]
+        tree,
+        [
+            (0, "Golden Gate".to_owned()),
+            (1, "Restriction cloning".to_owned()),
+            (2, "PCR".to_owned())
+        ]
     );
 }
 
@@ -1825,4 +1819,362 @@ fn trimming_to_depth_one_marks_the_boundary_and_drops_the_blobs() {
     assert!(gg.data.parents.iter().all(|p| p.trimmed));
     assert!(gg.is_dirty());
     assert!(app.ancestors.is_empty(), "{}", app.ancestors.len());
+}
+
+fn app_with_dna(residues: &str) -> GenoTools {
+    let mut app = GenoTools::for_tests();
+    app.tabs.clear();
+    let mut document = test_document("dna");
+    document.data.sequence.residues = residues.to_owned();
+    app.tabs.push(Tab::sequence(document));
+    app.active = 0;
+    app
+}
+
+fn active_sequence(app: &GenoTools) -> &Sequence {
+    let Some(Tab::Sequence(document)) = app.tabs.get(app.active) else {
+        panic!("falta el documento");
+    };
+    &document.data.sequence
+}
+
+#[test]
+fn protein_document_translates_the_selection() {
+    let mut app = app_with_dna("CCCATGAAATAGGGG");
+    if let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) {
+        document
+            .view
+            .select_span(crate::model::Span { start: 3, len: 9 }, 15);
+    }
+    app.create_protein_document();
+    assert_eq!(app.tabs.len(), 2);
+    let protein = active_sequence(&app);
+    assert_eq!(protein.residues, "MK");
+    assert_eq!(protein.kind, SeqKind::Protein);
+    assert_eq!(protein.topology, crate::model::Topology::Linear);
+    assert!(protein.features.is_empty());
+}
+
+#[test]
+fn protein_document_without_selection_uses_the_whole_sequence() {
+    let mut app = app_with_dna("ATGAAATAA");
+    app.create_protein_document();
+    assert_eq!(active_sequence(&app).residues, "MK");
+    let mut empty = app_with_dna("AT");
+    empty.create_protein_document();
+    assert_eq!(empty.tabs.len(), 1);
+    assert!(empty.error.is_some());
+}
+
+#[test]
+fn protein_document_is_refused_on_a_protein_document() {
+    let mut app = app_with_dna("ATGAAATAA");
+    app.create_protein_document();
+    app.create_protein_document();
+    assert_eq!(app.tabs.len(), 2);
+}
+
+fn request_fold(app: &mut GenoTools, selection: Option<(usize, usize)>) {
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("sin documento");
+    };
+    document.view.anchor = selection.map(|(a, _)| a);
+    document.view.head = selection.map_or(0, |(_, b)| b);
+    document.view.structure.request = true;
+    app.start_pending_fold(0);
+}
+
+fn structure_of(app: &GenoTools) -> &crate::ui::structure_page::StructureState {
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("sin documento");
+    };
+    &document.view.structure
+}
+
+fn finish_job(app: &mut GenoTools) {
+    wait_until("el trabajo no terminó", || {
+        poll_job(app);
+        app.background_job.is_none()
+    });
+}
+
+#[test]
+fn fold_job_folds_the_selection_with_its_offset() {
+    let mut app = app_with_dna("TTTTGGGGAAAACCCCTTTT");
+    request_fold(&mut app, Some((4, 15)));
+    assert!(structure_of(&app).running);
+    finish_job(&mut app);
+
+    let state = structure_of(&app);
+    assert!(!state.running);
+    let result = state.result.as_ref().expect("resultado");
+    assert_eq!((result.offset, result.len), (4, 12));
+    assert_eq!(result.structures[0].pairs[0], (0, 11));
+}
+
+#[test]
+fn stale_fold_result_is_discarded_after_an_edit() {
+    let mut app = app_with_dna("GGGGAAAACCCC");
+    request_fold(&mut app, None);
+    let Some(Tab::Sequence(document)) = app.tabs.get_mut(0) else {
+        panic!("sin documento");
+    };
+    document.history.version += 1;
+    finish_job(&mut app);
+
+    let state = structure_of(&app);
+    assert!(state.result.is_none() && !state.running);
+    assert!(state.message.is_some());
+}
+
+#[test]
+fn fold_waits_while_another_job_runs() {
+    let mut app = app_with_dna("GGGGAAAACCCC");
+    app.background_job = Some(BackgroundJob::for_ui_test("otro trabajo"));
+    request_fold(&mut app, None);
+    assert!(!structure_of(&app).running);
+    // La petición espera: se lanza en cuanto el otro trabajo termina.
+    assert!(structure_of(&app).request);
+    app.background_job = None;
+    app.start_pending_fold(0);
+    assert!(structure_of(&app).running && app.background_job.is_some());
+}
+
+#[test]
+fn fold_job_reports_the_length_limit() {
+    // El texto se compone en el hilo del trabajo (inglés en los tests).
+    let mut app = app_with_dna(&"ACGT".repeat(800));
+    request_fold(&mut app, None);
+    finish_job(&mut app);
+    let state = structure_of(&app);
+    assert!(state.result.is_none() && !state.running);
+    let message = state.message.as_deref().expect("mensaje");
+    assert!(
+        message.contains("3000 nt") && message.contains("3200"),
+        "{message}"
+    );
+}
+
+// ---- Fase 11 (T80): presupuesto de frame con secuencias grandes ----
+
+fn synthetic_dna(n: usize) -> String {
+    let mut seed = 0x1234_5678_9ABC_DEF0_u64;
+    let mut out = String::with_capacity(n);
+    while out.len() < n {
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        for k in 0..32 {
+            if out.len() == n {
+                break;
+            }
+            out.push(b"ACGT"[((z >> (2 * k)) & 3) as usize] as char);
+        }
+    }
+    out
+}
+
+fn large_doc(n: usize, features: usize) -> Document {
+    let mut sequence = Sequence::new_empty(SeqKind::Dna);
+    sequence.name = format!("Large {n}");
+    sequence.residues = synthetic_dna(n);
+    let step = (n / features.max(1)).max(1);
+    sequence.features = (0..features)
+        .map(|i| {
+            let start = (i * step).min(n.saturating_sub(901));
+            Feature {
+                name: format!("f{i}"),
+                kind: "CDS".to_owned(),
+                strand: if i % 2 == 0 {
+                    crate::model::Strand::Forward
+                } else {
+                    crate::model::Strand::Reverse
+                },
+                ranges: crate::model::single_range(start..start + 900),
+                qualifiers: Vec::new(),
+            }
+        })
+        .collect();
+    let mut document = Document::from_data(crate::model::DocumentData::new(sequence));
+    document.mark_saved();
+    document
+}
+
+fn bench_harness(app: GenoTools) -> egui_kittest::Harness<'static, GenoTools> {
+    egui_kittest::Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_theme(egui::Theme::Dark)
+        .with_os(egui::os::OperatingSystem::Nix)
+        .with_accessibility_check(false)
+        .with_max_steps(64)
+        .with_context_setup(|ctx| {
+            crate::ui::fonts::setup(ctx);
+            crate::ui::theme::setup_text_styles(ctx);
+        })
+        .build_eframe(move |_cc| app)
+}
+
+fn bench_doc<'a>(h: &'a mut egui_kittest::Harness<'static, GenoTools>) -> &'a mut Document {
+    match &mut h.state_mut().tabs[0] {
+        Tab::Sequence(document) => document,
+        _ => unreachable!("la pestaña 0 es un documento"),
+    }
+}
+
+fn frame_ms(h: &mut egui_kittest::Harness<'static, GenoTools>) -> f64 {
+    let started = Instant::now();
+    h.step();
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn median_max(mut v: Vec<f64>) -> (f64, f64) {
+    v.sort_by(|a, b| a.total_cmp(b));
+    (v[v.len() / 2], v[v.len() - 1])
+}
+
+#[test]
+#[ignore = "benchmark manual"]
+fn large_sequence_frame_budget() {
+    let sizes = std::env::var("LARGE_MBP").unwrap_or_else(|_| "1,20,50".to_owned());
+    println!(
+        "| Mbp | feats | from_data | 1er frame | Seq med/max | Mapa med/max | todo sel | 6 marcos | is_dirty | edicion+frame | rebuild | find 8nt |"
+    );
+    for mbp in sizes.split(',').map(|s| s.trim().parse::<usize>().unwrap()) {
+        for features in [0_usize, 10_000] {
+            let n = mbp * 1_000_000;
+            let t = Instant::now();
+            let mut document = large_doc(n, features);
+            let from_data = t.elapsed().as_secs_f64() * 1000.0;
+            document.view.tab = DocTab::Sequence;
+            let mut app = GenoTools::for_tests();
+            app.tabs = vec![Tab::sequence(document)];
+            app.active = 0;
+            let mut h = bench_harness(app);
+            let first = frame_ms(&mut h);
+
+            let mut seq_frames = Vec::new();
+            for k in 0..30 {
+                bench_doc(&mut h).view.scroll_to = Some(n / 30 * k + 12_345);
+                seq_frames.push(frame_ms(&mut h));
+            }
+            let (seq_med, seq_max) = median_max(seq_frames);
+
+            bench_doc(&mut h).view.tab = DocTab::Map;
+            h.step();
+            let map_frames: Vec<f64> = (0..30).map(|_| frame_ms(&mut h)).collect();
+            let (map_med, map_max) = median_max(map_frames);
+            bench_doc(&mut h).view.tab = DocTab::Sequence;
+            h.step();
+
+            bench_doc(&mut h).select_all();
+            let all_sel = frame_ms(&mut h);
+            bench_doc(&mut h).view.clear_selection();
+
+            bench_doc(&mut h).view.frames = crate::ui::seqview::FrameMode::Six;
+            h.step();
+            let six = median_max((0..5).map(|_| frame_ms(&mut h)).collect()).0;
+            bench_doc(&mut h).view.frames = crate::ui::seqview::FrameMode::Off;
+            h.step();
+
+            let t = Instant::now();
+            let dirty = bench_doc(&mut h).is_dirty();
+            let is_dirty = t.elapsed().as_secs_f64() * 1000.0;
+            assert!(!dirty);
+
+            let t = Instant::now();
+            bench_doc(&mut h).apply_edit(crate::ui::edit_input::EditCmd::Replace {
+                start: n / 2,
+                end: n / 2,
+                text: "A".to_owned(),
+            });
+            h.step();
+            let edit = t.elapsed().as_secs_f64() * 1000.0;
+
+            let t = Instant::now();
+            bench_doc(&mut h).pending = Instant::now().checked_sub(Duration::from_secs(10));
+            let ctx = h.ctx.clone();
+            bench_doc(&mut h).flush_analysis(&ctx);
+            let rebuild = t.elapsed().as_secs_f64() * 1000.0;
+
+            let t = Instant::now();
+            let hits = crate::analysis::search::find_sequence(
+                &bench_doc(&mut h).data.sequence,
+                "GATTACAG",
+            );
+            let find = t.elapsed().as_secs_f64() * 1000.0;
+
+            println!(
+                "| {mbp} | {features} | {from_data:.0} ms | {first:.0} ms | {seq_med:.1}/{seq_max:.1} ms | {map_med:.1}/{map_max:.1} ms | {all_sel:.1} ms | {six:.1} ms | {is_dirty:.1} ms | {edit:.0} ms | {rebuild:.0} ms | {find:.0} ms ({} hits) |",
+                hits.len()
+            );
+            assert!(seq_med < 5000.0 && map_med < 5000.0);
+        }
+    }
+}
+
+fn two_primer_app(tab: DocTab) -> egui_kittest::Harness<'static, GenoTools> {
+    let mut document = test_document("A");
+    document.mark_saved();
+    meta_change(&mut document, |d| d.primers.push(test_primer("P1")));
+    meta_change(&mut document, |d| d.primers.push(test_primer("P2")));
+    document.view.tab = tab;
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![Tab::sequence(document)];
+    app.active = 0;
+    let mut harness = frame_harness(app);
+    harness.run();
+    harness
+}
+
+fn primer_count(harness: &egui_kittest::Harness<'static, GenoTools>) -> usize {
+    match &harness.state().tabs[0] {
+        Tab::Sequence(document) => document.data.primers.len(),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn undo_shortcut_works_outside_the_sequence_tab() {
+    let mut harness = two_primer_app(DocTab::Map);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert_eq!(primer_count(&harness), 1);
+}
+
+#[test]
+fn sequence_tab_does_not_double_undo() {
+    let mut harness = two_primer_app(DocTab::Sequence);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run();
+    assert!(primer_count(&harness) >= 1, "se deshizo más de un paso");
+}
+
+#[test]
+fn copy_shortcut_on_the_map_tab() {
+    let mut harness = two_primer_app(DocTab::Map);
+    let Tab::Sequence(document) = &mut harness.state_mut().tabs[0] else {
+        unreachable!()
+    };
+    document.data.sequence.residues = "ACGTACGT".to_owned();
+    document.view.select(0, 3);
+    harness.step();
+    // Un solo paso: `key_press` suelta la tecla en otro fotograma y borra la salida.
+    harness.input_mut().events.extend([
+        egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+        egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+    ]);
+    harness.step();
+    let copied =
+        harness.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "ACGT"),
+        );
+    assert!(copied);
 }

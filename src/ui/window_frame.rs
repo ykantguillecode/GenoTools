@@ -276,6 +276,30 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     #[test]
+    fn modal_keeps_a_stable_area_across_frames() {
+        let context = egui::Context::default();
+        let id = egui::Id::NULL.with("stable_modal");
+
+        for frame in 0..4 {
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                WindowFrame::show_modal(ui.ctx(), id, "Prueba", 200.0, |ui| {
+                    // Cambia el contenido para no depender de un layout fijo.
+                    ui.label(if frame == 1 {
+                        "Contenido más largo"
+                    } else {
+                        "x"
+                    });
+                });
+            });
+            output.textures_delta.clear();
+            assert!(
+                context.memory(|memory| memory.area_rect(id)).is_some(),
+                "the modal lost its area in frame {frame}",
+            );
+        }
+    }
+
+    #[test]
     fn window_header_close_closes_the_window() {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(600.0, 400.0))

@@ -1,8 +1,6 @@
-use crate::model::SeqKind;
 use crate::ui::app::GenoTools;
-use crate::ui::commands::Command;
+use crate::ui::commands::{Command, HomeAction};
 use crate::ui::components::help_text;
-use crate::ui::doc_tabs::DocTab;
 use crate::ui::icons;
 use crate::ui::layout::{
     SMALL_BUTTON, activated, icon_button, list_row, section_header, svg_button,
@@ -17,56 +15,6 @@ pub(crate) fn no_folder_label() -> &'static str {
 
 pub(crate) fn project_label() -> &'static str {
     tr!("Project", "Proyecto")
-}
-
-pub enum HomeAction {
-    OpenSettings,
-    None,
-    OpenFolder,
-    OpenFile,
-    OpenSession,
-    NewSequence,
-    CreateSequence(SeqKind),
-    OpenAssembly,
-    OpenRestrictionCloning,
-    OpenGoldenGate,
-    OpenRecombination,
-    OpenAlignmentDialog,
-    OpenSequencingDialog,
-    OpenRecentFile(PathBuf),
-    OpenRecentProject(PathBuf),
-    OpenRecentSession(PathBuf),
-    RemoveRecentSession(PathBuf),
-    RefreshProjectFiles,
-    SelectTab(usize),
-    CloseTab(usize),
-    SaveAll,
-    Export,
-    SaveSession,
-    SaveSessionAs,
-    Quit,
-    DuplicateDocument,
-    CreateVersionedCopy,
-    GenerateReport,
-    SaveVersionedCopy,
-    OpenSelection,
-    OpenMutagenesis,
-    SetOrigin,
-    CreateFeature,
-    ReverseComplementDocument,
-    Undo,
-    Redo,
-    Copy,
-    SelectAll,
-    Find,
-    SetDocTab(DocTab),
-    ResetZoom,
-    TogglePcrPanel,
-    ToggleGelPanel,
-    ToggleCommonFeaturesPanel,
-    ToggleProjectPanel,
-    ScanCommonFeatures,
-    OpenFeatureLibrary,
 }
 
 pub fn file_name(p: &Path) -> String {
@@ -88,7 +36,7 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction
             ),
         );
         if crate::ui::layout::text_action(ui, Command::OpenFolder.label()) {
-            *action = HomeAction::OpenFolder;
+            *action = HomeAction::Command(Command::OpenFolder);
         }
         return;
     };
@@ -118,7 +66,7 @@ fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut H
         )
         .clicked()
         {
-            *action = HomeAction::ToggleProjectPanel;
+            *action = HomeAction::Command(Command::ToggleProjectPanel);
         }
     });
 
@@ -265,18 +213,18 @@ fn header(ui: &mut egui::Ui, app: &GenoTools) {
 fn open_actions(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     section_header(ui, tr!("Open", "Abrir"));
     ui.add_space(spacing::SP_XS);
-    for (command, home_action) in [
-        (Command::NewSequence, HomeAction::NewSequence),
-        (Command::OpenFile, HomeAction::OpenFile),
-        (Command::OpenFolder, HomeAction::OpenFolder),
-        (Command::OpenSession, HomeAction::OpenSession),
+    for command in [
+        Command::NewSequence,
+        Command::OpenFile,
+        Command::OpenFolder,
+        Command::OpenSession,
     ] {
         // Con un proyecto abierto no se repite "Abrir carpeta".
         if command == Command::OpenFolder && app.project_folder.is_some() {
             continue;
         }
         if activated(&list_row(ui, None, command.label(), None, false)) {
-            *action = home_action;
+            *action = HomeAction::Command(command);
         }
     }
 }

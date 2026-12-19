@@ -1,7 +1,29 @@
 use super::*;
-use crate::ui::commands;
+use crate::ui::codon_tools::{CodonToolsKind, CodonToolsState};
+use crate::ui::commands::{self, Command, MenuState};
+use crate::ui::mutagenesis::MutagenesisState;
 use crate::ui::sequencing_results_page;
 use std::hash::{Hash, Hasher};
+
+/// Entrada de la caché de documentos para diálogos y análisis entre documentos.
+fn doc_info(document: &Document) -> SequenceDocInfo {
+    (
+        document.id,
+        document.data.sequence.name.clone(),
+        document.data.sequence.residues.clone(),
+        document.data.sequence.kind,
+    )
+}
+
+/// La entrada sigue valiendo: mismo documento, nombre, longitud, tipo y revisión.
+fn info_matches(info: &SequenceDocInfo, revision: u64, document: &Document) -> bool {
+    let (id, name, residues, kind) = info;
+    *id == document.id
+        && *name == document.data.sequence.name
+        && residues.len() == document.data.sequence.residues.len()
+        && *kind == document.data.sequence.kind
+        && revision == document.history.version
+}
 
 /// 90 % del monitor: casi maximizado, con un margen visible.
 pub(super) fn startup_window_size(monitor: egui::Vec2) -> egui::Vec2 {
@@ -9,13 +31,13 @@ pub(super) fn startup_window_size(monitor: egui::Vec2) -> egui::Vec2 {
 }
 
 impl GenoTools {
-    pub(super) fn menu_state(&self) -> titlebar::MenuState<'_> {
+    pub(super) fn menu_state(&self) -> MenuState<'_> {
         let document = match self.tabs.get(self.active) {
             Some(Tab::Sequence(document)) => Some(document),
             _ => None,
         };
 
-        titlebar::MenuState {
+        MenuState {
             has_doc: document.is_some(),
 
             can_undo: document.is_some_and(|document| document.history.can_undo()),
@@ -182,12 +204,7 @@ impl GenoTools {
             let mut revisions = Vec::with_capacity(documents.len());
 
             for document in documents {
-                infos.push((
-                    document.id,
-                    document.data.sequence.name.clone(),
-                    document.data.sequence.residues.clone(),
-                    document.data.sequence.kind,
-                ));
+                infos.push(doc_info(document));
                 revisions.push(document.history.version);
             }
 
@@ -207,23 +224,8 @@ impl GenoTools {
             .zip(&self.sequence_doc_revisions)
             .enumerate()
         {
-            let (_, name, residues, kind) = &self.sequence_doc_infos[position];
-
-            if *name != document.data.sequence.name
-                || residues.len() != document.data.sequence.residues.len()
-                || *kind != document.data.sequence.kind
-                || *revision != document.history.version
-            {
-                updates.push((
-                    position,
-                    (
-                        document.id,
-                        document.data.sequence.name.clone(),
-                        document.data.sequence.residues.clone(),
-                        document.data.sequence.kind,
-                    ),
-                    document.history.version,
-                ));
+            if !info_matches(&self.sequence_doc_infos[position], *revision, document) {
+                updates.push((position, doc_info(document), document.history.version));
             }
         }
 
@@ -304,7 +306,7 @@ impl GenoTools {
             }
         });
 
-        for ((id, name, residues, kind), revision) in self
+        for (info, revision) in self
             .sequence_doc_infos
             .iter()
             .zip(&self.sequence_doc_revisions)
@@ -313,12 +315,7 @@ impl GenoTools {
                 return false;
             };
 
-            if *id != document.id
-                || *name != document.data.sequence.name
-                || residues.len() != document.data.sequence.residues.len()
-                || *kind != document.data.sequence.kind
-                || *revision != document.history.version
-            {
+            if !info_matches(info, *revision, document) {
                 return false;
             }
         }
@@ -428,7 +425,7 @@ impl eframe::App for GenoTools {
 
         tabs::show(ui, self, &mut action);
 
-        let mut new_document: Option<Document> = None;
+        let mut new_document: Option<seqview::NewDocument> = None;
         let mut open_sequence: Option<sequencing_results_page::OpenSequenceRequest> = None;
         let mut goto_reference: Option<(DocId, usize)> = None;
 
@@ -487,107 +484,106 @@ impl eframe::App for GenoTools {
 
             let index = self.active;
 
-            // Check tab type first without holding borrows
-            let is_home = matches!(self.tabs.get(index), Some(Tab::Home));
-            let is_newseq = matches!(self.tabs.get(index), Some(Tab::NewSequence));
-            let is_sequence = matches!(self.tabs.get(index), Some(Tab::Sequence(_)));
-
-            // Check for alignment results tab
-            let is_alignment_results =
-                matches!(self.tabs.get(index), Some(Tab::AlignmentResults(_)));
-            let is_msa_results = matches!(self.tabs.get(index), Some(Tab::MsaResults(_)));
-
-            if is_home {
-                home::content(ui, self, &mut action);
-            } else if is_newseq {
-                newseq::show(ui, &mut action);
-            } else if is_sequence {
-                // Now mutably borrow the specific document
-                let mut feature_request = None;
-                let mut history_open = None;
-                let nodes = self.history_nodes(index);
-                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
-                    if let Some(nodes) = nodes {
-                        document.view.history = nodes;
+            // El `match` no retiene préstamos: cada rama toma `self` por su cuenta.
+            match self.tabs.get(index) {
+                None => {}
+                Some(Tab::Home) => home::content(ui, self, &mut action),
+                Some(Tab::NewSequence) => newseq::show(ui, &mut action),
+                Some(Tab::Sequence(_)) => {
+                    // Now mutably borrow the specific document
+                    let mut feature_request = None;
+                    let mut history_open = None;
+                    let nodes = self.history_nodes(index);
+                    if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
+                        if let Some(nodes) = nodes {
+                            document.view.history = nodes;
+                        }
+                        new_document = seqview::show(ui, document);
+                        feature_request = document.view.feature_ui.take_request();
+                        history_open = document.view.history_action.take();
                     }
-                    new_document = seqview::show(ui, document);
-                    feature_request = document.view.feature_ui.take_request();
-                    history_open = document.view.history_action.take();
-                }
-                match history_open {
-                    Some(crate::ui::history_page::HistoryAction::Open(uid)) => {
-                        self.open_history_node(&uid);
+                    match history_open {
+                        Some(crate::ui::history_page::HistoryAction::Open(uid)) => {
+                            self.open_history_node(&uid);
+                        }
+                        Some(crate::ui::history_page::HistoryAction::Trim(depth)) => {
+                            self.trim_history(depth);
+                        }
+                        None => {}
                     }
-                    Some(crate::ui::history_page::HistoryAction::Trim(depth)) => {
-                        self.trim_history(depth);
+                    if let Some(request) = feature_request {
+                        self.handle_feature_request(request);
                     }
-                    None => {}
-                }
-                if let Some(request) = feature_request {
-                    self.handle_feature_request(request);
-                }
 
-                if new_document.is_none() {
-                    self.start_pending_common_scan(index);
-                    self.start_pending_feature_alignments(index);
+                    if new_document.is_none() {
+                        self.start_pending_common_scan(index);
+                        self.start_pending_fold(index);
+                        self.start_pending_feature_alignments(index);
+                    }
                 }
-            } else if is_alignment_results {
-                let mut close_tab = false;
-                let mut save_feature_alignment: Option<crate::analysis::alignment::Alignment> =
-                    None;
+                Some(Tab::AlignmentResults(_)) => {
+                    let mut output = alignment_results_page::AlignmentOutput::default();
 
-                if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
-                    alignment_results_page::show(
-                        ui,
-                        state,
-                        &mut |alignment, _| {
-                            save_feature_alignment = Some(alignment.clone());
-                        },
-                        &mut || {
-                            close_tab = true;
-                        },
-                    );
-                }
+                    if let Some(Tab::AlignmentResults(state)) = self.tabs.get_mut(index) {
+                        output = alignment_results_page::show(ui, state);
+                    }
 
-                // Handle save as feature after the UI call to avoid borrow conflicts
-                if let Some(alignment) = save_feature_alignment {
-                    self.save_alignment_feature(index, &alignment);
-                }
+                    // Después de dibujar, para no chocar con el préstamo del estado.
+                    if let Some(alignment) = output.save_feature {
+                        self.save_alignment_feature(index, &alignment);
+                    }
 
-                if close_tab {
-                    self.close_tab(index);
+                    if output.close {
+                        self.close_tab(index);
+                    }
                 }
-            } else if is_msa_results {
-                let mut close_tab = false;
-                if let Some(Tab::MsaResults(state)) = self.tabs.get_mut(index) {
-                    msa_results_page::show(ui, state, &mut || {
-                        close_tab = true;
+                Some(Tab::MsaResults(_)) => {
+                    let mut close_tab = false;
+                    if let Some(Tab::MsaResults(state)) = self.tabs.get_mut(index) {
+                        close_tab = msa_results_page::show(ui, state);
+                    }
+
+                    if close_tab {
+                        self.close_tab(index);
+                    }
+                }
+                Some(Tab::ReadComparison(_)) => {
+                    // Construcción: el documento de nucleótidos más cercano a la izquierda.
+                    let (before, rest) = self.tabs.split_at_mut(index);
+                    let construct = before.iter().rev().find_map(|tab| match tab {
+                        Tab::Sequence(d) if d.data.sequence.kind == SeqKind::Dna => {
+                            Some(read_comparison_page::Construct {
+                                name: &d.data.sequence.name,
+                                residues: &d.data.sequence.residues,
+                                circular: d.data.sequence.topology
+                                    == crate::model::Topology::Circular,
+                            })
+                        }
+                        _ => None,
                     });
-                }
-
-                if close_tab {
-                    self.close_tab(index);
-                }
-            } else if let Some(Tab::ReadComparison(state)) = self.tabs.get_mut(index) {
-                let close_tab = read_comparison_page::show(ui, state);
-                goto_reference = state.take_goto();
-                if close_tab {
-                    self.close_tab(index);
-                }
-            } else {
-                // Sequencing results tab
-                let mut close_tab = false;
-                let can_compare = self.sequence_doc_infos.iter().any(|d| d.3 == SeqKind::Dna);
-                if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
-                    close_tab = sequencing_results_page::show(ui, state, can_compare);
-                    open_sequence = state.take_open_request();
-                    if state.take_compare_request() {
-                        self.read_compare_dialog.open_for(index);
+                    let Tab::ReadComparison(state) = &mut rest[0] else {
+                        unreachable!()
+                    };
+                    let close_tab = read_comparison_page::show(ui, state, construct.as_ref());
+                    goto_reference = state.take_goto();
+                    if close_tab {
+                        self.close_tab(index);
                     }
                 }
+                Some(Tab::SequencingResults(_)) => {
+                    let mut close_tab = false;
+                    let can_compare = self.sequence_doc_infos.iter().any(|d| d.3 == SeqKind::Dna);
+                    if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
+                        close_tab = sequencing_results_page::show(ui, state, can_compare);
+                        open_sequence = state.take_open_request();
+                        if state.take_compare_request() {
+                            self.read_compare_dialog.open_for(index);
+                        }
+                    }
 
-                if close_tab {
-                    self.close_tab(index);
+                    if close_tab {
+                        self.close_tab(index);
+                    }
                 }
             }
         });
@@ -604,10 +600,9 @@ impl eframe::App for GenoTools {
             Some(Tab::Sequence(doc)) => doc.derived.pending_message.take(),
             _ => None,
         };
-        let had_message = document_message.is_some();
         // `remove_temp` exige `Default`, por eso el valor va dentro de `Option`.
         let gel_message = ui.ctx().data_mut(|data| {
-            data.remove_temp::<Option<Result<String, String>>>(crate::ui::digest_ui::png_save_id())
+            data.remove_temp::<Option<Result<String, String>>>(crate::ui::png_export::png_save_id())
                 .flatten()
         });
 
@@ -620,23 +615,19 @@ impl eframe::App for GenoTools {
             ui.ctx().request_repaint();
         }
 
-        if let Some(mut document) = new_document {
-            // El producto de PCR siempre es una «copia»; la mutagénesis ya trae su nombre.
-            if !had_message {
+        if let Some(seqview::NewDocument {
+            mut document,
+            notice,
+            as_copy,
+        }) = new_document
+        {
+            if as_copy {
                 document.data.sequence.name =
                     self.unique_document_name(&document.data.sequence.name);
             }
 
-            // Otras vías (mutagénesis) traen su propio aviso.
-            let notice = (!had_message).then(|| {
-                tr!(
-                    "PCR product opened in a new tab.",
-                    "Producto de PCR abierto en una pestaña nueva."
-                )
-                .to_owned()
-            });
-
-            self.adopt_product(document, notice);
+            self.adopt_product(document, Some(notice));
+            ui.ctx().request_repaint();
         }
 
         if dismiss_error {
@@ -652,13 +643,13 @@ impl eframe::App for GenoTools {
         self.handle_dropped_files(&ctx);
 
         match action {
-            HomeAction::OpenFolder => {
+            HomeAction::Command(Command::OpenFolder) => {
                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                     self.open_project(path);
                 }
             }
 
-            HomeAction::OpenFile => {
+            HomeAction::Command(Command::OpenFile) => {
                 if let Some(path) = Self::sequence_file_dialog() {
                     self.open_sequence(path);
                 }
@@ -687,31 +678,35 @@ impl eframe::App for GenoTools {
                 }
             }
 
-            HomeAction::NewSequence => {
+            HomeAction::Command(Command::NewSequence) => {
                 self.open_new_tab();
             }
 
-            HomeAction::OpenAssembly => {
+            HomeAction::Command(Command::OpenAssembly) => {
                 self.assembly.open();
             }
 
-            HomeAction::OpenRestrictionCloning => {
+            HomeAction::Command(Command::OpenRestrictionCloning) => {
                 self.cloning.open();
             }
 
-            HomeAction::OpenGoldenGate => {
+            HomeAction::Command(Command::OpenGoldenGate) => {
                 self.golden_gate.open();
             }
 
-            HomeAction::OpenRecombination => {
+            HomeAction::Command(Command::OpenRecombination) => {
                 self.recombination.open();
             }
 
-            HomeAction::OpenAlignmentDialog => {
+            HomeAction::Command(Command::OpenAlignmentDialog) => {
                 self.alignment_dialog.open();
             }
 
-            HomeAction::OpenSequencingDialog => {
+            HomeAction::Command(Command::AnnealOligos) => {
+                self.anneal_dialog.open();
+            }
+
+            HomeAction::Command(Command::OpenSequencingDialog) => {
                 self.sequencing_dialog.open();
             }
 
@@ -731,78 +726,98 @@ impl eframe::App for GenoTools {
 
             HomeAction::None => {}
 
-            HomeAction::OpenSettings => {
+            HomeAction::Command(Command::CloseTab) => {
+                self.request_close(self.active);
+            }
+
+            HomeAction::OpenHelp(page) => {
+                self.help_window = Some(page);
+            }
+
+            HomeAction::Command(Command::OpenSettings) => {
                 self.settings_window = Some(SettingsDraft::new(settings::current()));
             }
 
-            HomeAction::Export => {
+            HomeAction::Command(Command::Export) => {
                 self.export_active();
             }
 
-            HomeAction::SaveAll => {
+            HomeAction::Command(Command::SaveAll) => {
                 self.save_all();
             }
 
-            HomeAction::Undo => {
+            HomeAction::Command(Command::Undo) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.undo();
                 }
             }
 
-            HomeAction::Redo => {
+            HomeAction::Command(Command::Redo) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.redo();
                 }
             }
 
-            HomeAction::Copy => {
+            HomeAction::Command(Command::Copy) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
                     document.copy_selection(&ctx);
                 }
             }
 
-            HomeAction::SelectAll => {
+            HomeAction::Command(Command::SelectAll) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.select_all();
                 }
             }
 
-            HomeAction::Find => {
+            HomeAction::Command(Command::Find) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.open_search();
                 }
             }
 
-            HomeAction::SetDocTab(tab) => {
-                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+            HomeAction::Command(
+                command @ (Command::ShowMap
+                | Command::ShowSequence
+                | Command::ShowFeatures
+                | Command::ShowEnzymes
+                | Command::ShowPrimers
+                | Command::ShowStructure),
+            ) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active)
+                    && let Some(tab) = command.doc_tab()
+                {
                     document.view.tab = tab;
                 }
             }
 
-            HomeAction::ResetZoom => {
+            HomeAction::Command(Command::ResetZoom) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.view.zoom = 1.0;
                 }
             }
 
-            HomeAction::OpenSession => {
+            HomeAction::Command(Command::OpenSession) => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter(tr!("GenoTools session", "Sesión de GenoTools"), &["grsx"])
+                    .add_filter(
+                        tr!("GenoTools session", "Sesión de GenoTools"),
+                        &[crate::session::SESSION_EXTENSION],
+                    )
                     .pick_file()
                 {
                     self.open_session(path);
                 }
             }
 
-            HomeAction::SaveSession => {
+            HomeAction::Command(Command::SaveSession) => {
                 self.save_native_active(false);
             }
 
-            HomeAction::SaveSessionAs => {
+            HomeAction::Command(Command::SaveSessionAs) => {
                 self.save_native_active(true);
             }
 
-            HomeAction::Quit => {
+            HomeAction::Command(Command::Quit) => {
                 if self.has_unsaved() {
                     self.quit_pending = true;
                 } else {
@@ -810,27 +825,27 @@ impl eframe::App for GenoTools {
                 }
             }
 
-            HomeAction::DuplicateDocument => {
+            HomeAction::Command(Command::DuplicateDocument) => {
                 self.duplicate_active_document();
             }
 
-            HomeAction::CreateVersionedCopy => {
+            HomeAction::Command(Command::CreateVersionedCopy) => {
                 self.create_versioned_copy();
             }
 
-            HomeAction::GenerateReport => {
+            HomeAction::Command(Command::GenerateReport) => {
                 self.generate_report();
             }
 
-            HomeAction::SaveVersionedCopy => {
+            HomeAction::Command(Command::SaveVersionedCopy) => {
                 self.save_versioned_session();
             }
 
-            HomeAction::OpenSelection => {
+            HomeAction::Command(Command::OpenSelection) => {
                 self.create_selection_document();
             }
 
-            HomeAction::CreateFeature => {
+            HomeAction::Command(Command::CreateFeature) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     let n = document.data.sequence.len();
                     if let Some(span) = document.view.selection(n) {
@@ -839,7 +854,7 @@ impl eframe::App for GenoTools {
                 }
             }
 
-            HomeAction::SetOrigin => {
+            HomeAction::Command(Command::SetOrigin) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active)
                     && let Some(k) = document.origin_target()
                 {
@@ -847,64 +862,72 @@ impl eframe::App for GenoTools {
                 }
             }
 
-            HomeAction::ReverseComplementDocument => {
+            HomeAction::Command(Command::ReverseComplementDocument) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.reverse_complement_document();
                 }
             }
 
-            HomeAction::OpenMutagenesis => {
+            HomeAction::Command(Command::MakeProteinDocument) => {
+                self.create_protein_document();
+            }
+
+            HomeAction::Command(Command::OpenMutagenesis) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
-                    let state = document
-                        .view
-                        .selection(document.data.sequence.len())
-                        .and_then(|span| span.linear(document.data.sequence.len()))
-                        .and_then(|range| {
-                            crate::ui::mutagenesis::MutagenesisState::new(
-                                &document.data.sequence,
-                                range,
-                            )
-                        });
-                    if state.is_none() {
-                        self.error = Some(trf!(
-                            "Select 1 to {} DNA bases first.",
-                            "Selecciona antes de 1 a {} bases de ADN.",
-                            crate::ui::mutagenesis::MAX_TARGET
-                        ));
+                    let state = MutagenesisState::open_for(document);
+                    if let Err(error) = &state {
+                        self.error = Some(error.clone());
                     }
-                    document.view.mutagenesis = state;
+                    document.view.mutagenesis = state.ok();
                 }
             }
 
-            HomeAction::TogglePcrPanel => {
+            HomeAction::Command(
+                command @ (Command::OpenReverseTranslate | Command::OpenCodonTools),
+            ) => {
+                let kind = if command == Command::OpenReverseTranslate {
+                    CodonToolsKind::ReverseTranslate
+                } else {
+                    CodonToolsKind::ModifyCodons
+                };
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    let state = CodonToolsState::open_for(kind, document);
+                    if let Err(error) = &state {
+                        self.error = Some(error.clone());
+                    }
+                    document.view.codon_tools = state.ok();
+                }
+            }
+
+            HomeAction::Command(Command::TogglePcrPanel) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.view.pcr_panel_open = !document.view.pcr_panel_open;
                     if document.view.pcr_panel_open {
-                        document.view.tab = DocTab::Map;
+                        document.show_on_map();
                     }
                 }
             }
 
-            HomeAction::ToggleGelPanel => {
+            HomeAction::Command(Command::ToggleGelPanel) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.view.gel_panel_open = !document.view.gel_panel_open;
                     if document.view.gel_panel_open {
-                        document.view.tab = DocTab::Map;
+                        document.show_on_map();
                     }
                 }
             }
 
-            HomeAction::ToggleProjectPanel => {
+            HomeAction::Command(Command::ToggleProjectPanel) => {
                 self.project_panel_open = !self.project_panel_open;
                 self.project_panel_manual_override = true;
             }
 
-            HomeAction::ToggleCommonFeaturesPanel => {
+            HomeAction::Command(Command::ToggleCommonFeatures) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     let open = !document.view.feature_ui.common.panel_open;
                     document.view.feature_ui.common.panel_open = open;
                     if open {
-                        document.view.tab = DocTab::Map;
+                        document.show_on_map();
                         if document.derived.common_feature_matches.is_empty() {
                             document
                                 .view
@@ -916,9 +939,9 @@ impl eframe::App for GenoTools {
                 }
             }
 
-            HomeAction::ScanCommonFeatures => {
+            HomeAction::Command(Command::ScanCommonFeatures) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
-                    document.view.tab = DocTab::Map;
+                    document.show_on_map();
                     document.view.feature_ui.common.panel_open = true;
                     document
                         .view
@@ -929,9 +952,9 @@ impl eframe::App for GenoTools {
                 self.start_pending_common_scan(self.active);
             }
 
-            HomeAction::OpenFeatureLibrary => {
+            HomeAction::Command(Command::OpenFeatureLibrary) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
-                    document.view.tab = DocTab::Map;
+                    document.show_on_map();
                     document.view.feature_ui.common.browser_open = true;
                 }
             }
@@ -941,6 +964,7 @@ impl eframe::App for GenoTools {
         // abre y el teclado queda bloqueado desde el siguiente.
         // Antes que los avisos de cierre: deben quedar por encima.
         self.settings_dialog(&ctx);
+        crate::ui::help_window::show(&ctx, &mut self.help_window);
         self.export_warning_dialog(&ctx);
         self.pending_open_session_dialog(&ctx);
         self.recovery_dialog(&ctx);
@@ -951,6 +975,7 @@ impl eframe::App for GenoTools {
         self.golden_gate_dialog(&ctx);
         self.recombination_dialog(&ctx);
         self.alignment_dialog(&ctx);
+        self.anneal_dialog(&ctx);
         self.sequencing_dialog(&ctx);
         self.read_compare_dialog(&ctx);
         self.background_job_ui(&ctx);

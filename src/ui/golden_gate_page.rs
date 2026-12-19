@@ -10,9 +10,9 @@ use crate::analysis::cloning::golden_gate::{
 };
 use crate::analysis::restriction::ENZYMES;
 use crate::model::DocumentData;
-use crate::ui::assembly_page::Candidate;
 use crate::ui::layout::{action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
+use crate::ui::product_parts::{Candidate, FooterHeight, find, open_dialog, product_name};
 use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
@@ -80,18 +80,14 @@ pub(crate) enum GoldenGateAction {
     Create(Box<DocumentData>),
 }
 
-fn find<'a, 'b>(candidates: &'a [Candidate<'b>], doc: Option<DocId>) -> Option<&'a Candidate<'b>> {
-    candidates.iter().find(|c| Some(c.doc) == doc)
-}
-
 impl GoldenGateState {
     pub(crate) fn open(&mut self) {
-        self.open = true;
-        self.create_error = None;
-
-        if self.name.trim().is_empty() {
-            self.name = default_name().to_owned();
-        }
+        open_dialog(
+            &mut self.open,
+            &mut self.create_error,
+            &mut self.name,
+            default_name(),
+        );
     }
 
     /// Descarta documentos desaparecidos y propone un vector al abrir.
@@ -229,9 +225,8 @@ pub(crate) fn show(
     let mut action = None;
 
     // The footer wraps its messages, so reserve the height it had last frame.
-    let footer_id = modal_id().with("footer_height");
-    let footer_height: f32 = ctx.data(|data| data.get_temp(footer_id)).unwrap_or(100.0);
-    let max_height = (overlay::body_max_height(ctx) - footer_height).max(80.0);
+    let footer = FooterHeight::load(ctx, modal_id());
+    let max_height = footer.max_body(ctx);
     let width = overlay::dialog_width(ctx, 720.0);
 
     let enter = window_frame::enter_is_free(ctx);
@@ -472,19 +467,10 @@ pub(crate) fn show(
                 // `result` and `parts` come from the same frame, so they agree with the provenance.
                 let sequences: Vec<_> = parts.iter().map(|c| c.sequence).collect();
 
-                match golden_gate_provenance(&sequences, state.enzyme, product) {
-                    Some(mut provenance) => {
-                        provenance.vector.source = parts[0].source.clone();
-                        for (reference, &(i, _)) in
-                            provenance.inserts.iter_mut().zip(&product.order[1..])
-                        {
-                            reference.source = parts[i].source.clone();
-                        }
-
-                        let name = match state.name.trim() {
-                            "" => default_name().to_owned(),
-                            trimmed => trimmed.to_owned(),
-                        };
+                let sources: Vec<_> = parts.iter().map(|c| c.source.clone()).collect();
+                match golden_gate_provenance(&sequences, state.enzyme, product, &sources) {
+                    Some(provenance) => {
+                        let name = product_name(&state.name, default_name());
 
                         action = Some(GoldenGateAction::Create(Box::new(product_document(
                             product, provenance, name,
@@ -506,11 +492,7 @@ pub(crate) fn show(
                 state.open = false;
             }
 
-            let height = ui.cursor().top() - footer_top;
-            if height != footer_height {
-                ui.data_mut(|data| data.insert_temp(footer_id, height));
-                ui.ctx().request_repaint();
-            }
+            footer.store(ui, footer_top);
         },
     );
 
@@ -630,25 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn modal_keeps_a_stable_area_across_frames() {
-        let sequences = fixtures();
-        let candidates = candidates(&sequences);
-        let mut state = selected_state(&candidates);
-        let context = egui::Context::default();
-
-        for frame in 0..4 {
-            render(&context, &candidates, &mut state);
-            assert!(state.open);
-            assert!(
-                context
-                    .memory(|memory| memory.area_rect(modal_id()))
-                    .is_some(),
-                "the modal lost its area in frame {frame}",
-            );
-        }
-    }
-
-    #[test]
     fn create_is_blocked_until_a_product_exists() {
         set_lang(Lang::En);
         let sequences = fixtures();
@@ -706,5 +669,42 @@ mod tests {
         assert!(text.contains("Voladizos"));
         assert!(!text.contains("Create product"));
         assert!(!text.contains("Overhangs"));
+    }
+
+    #[test]
+    fn cancel_closes_and_create_returns_the_product() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        set_lang(Lang::En);
+        let run = |label: &str| {
+            let sequences = fixtures();
+            let state = selected_state(&candidates(&sequences));
+            let mut harness =
+                Harness::builder()
+                    .with_size(egui::vec2(900.0, 800.0))
+                    .with_context_setup(crate::ui::fonts::setup)
+                    // shortcut: los ComboBox del diálogo no tienen nombre accesible, mejorarlo en otra tanda.
+                    .with_accessibility_check(false)
+                    .build_ui_state(
+                        |ui,
+                         (sequences, state, created): &mut (
+                            Vec<Sequence>,
+                            GoldenGateState,
+                            bool,
+                        )| {
+                            let candidates = candidates(sequences);
+                            let action = show(ui.ctx(), &candidates, state);
+                            *created |= matches!(action, Some(GoldenGateAction::Create(_)));
+                        },
+                        (sequences, state, false),
+                    );
+            harness.run();
+            harness.get_by_label(label).click();
+            harness.run();
+            let (_, state, created) = harness.state();
+            (state.open, *created)
+        };
+
+        assert_eq!(run("Cancel"), (false, false));
+        assert_eq!(run(create_label()), (false, true));
     }
 }

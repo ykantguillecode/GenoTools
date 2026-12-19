@@ -22,11 +22,51 @@ pub fn mask(b: u8) -> u8 {
     }
 }
 
-/// `true` si todas las bases son A, C, G o T en mayúsculas.
+/// `true` si la máscara de una base de la secuencia es un subconjunto no vacío de la del patrón.
+pub fn mask_fits(base: u8, pattern: u8) -> bool {
+    base != 0 && base & !pattern == 0
+}
+
+/// `true` si cada máscara de `window` encaja en la de `pattern` (ambas ya pasadas por `mask`;
+/// compara hasta la longitud menor).
+pub fn matches_pattern(window: &[u8], pattern: &[u8]) -> bool {
+    pattern.iter().zip(window).all(|(&p, &b)| mask_fits(b, p))
+}
+
+/// Máscaras de `residues`; si es circular añade al final las `overlap` primeras (como mucho `n`)
+/// para que una ventana pueda cruzar el origen sin módulo.
+pub fn masks_wrapped(residues: &str, circular: bool, overlap: usize) -> Vec<u8> {
+    let mut masks: Vec<u8> = residues.bytes().map(mask).collect();
+    if circular {
+        let extra = overlap.min(masks.len());
+        masks.extend_from_within(..extra);
+    }
+    masks
+}
+
+/// Código IUPAC de una máscara (inversa de `mask`); `?` para 0 o fuera de 1..=15.
+pub fn letter(mask: u8) -> char {
+    b"?ACMGRSVTWYHKDBN"
+        .get(mask as usize)
+        .map_or('?', |&b| b as char)
+}
+
+/// `true` si el byte es A, C, G o T en mayúsculas (sin U ni minúsculas).
+pub fn is_acgt_base(base: u8) -> bool {
+    matches!(base, b'A' | b'C' | b'G' | b'T')
+}
+
+/// `true` si todas las bases son A, C, G o T en mayúsculas (la cadena vacía cumple).
 pub fn is_acgt(sequence: &str) -> bool {
-    sequence
-        .bytes()
-        .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+    sequence.bytes().all(is_acgt_base)
+}
+
+/// Base de ADN normalizada: mayúscula y U como T.
+pub fn dna_base(b: u8) -> u8 {
+    match b.to_ascii_uppercase() {
+        b'U' => b'T',
+        other => other,
+    }
 }
 
 /// Quita los espacios en blanco y pasa a mayúsculas.
@@ -69,7 +109,6 @@ pub fn complement(base: char, rna: bool) -> char {
     }
 }
 
-/// Complemento inverso en ADN.
 /// Complemento inverso. Con `rna`, la A se complementa a U en lugar de T.
 pub fn reverse_complement(s: &str, rna: bool) -> String {
     s.chars().rev().map(|c| complement(c, rna)).collect()
@@ -94,6 +133,21 @@ mod tests {
     }
 
     #[test]
+    fn reverse_complement_rna_and_u_handling() {
+        assert_eq!(reverse_complement("AUG", true), "CAU");
+        assert_eq!(reverse_complement("aug", true), "cau");
+    }
+
+    #[test]
+    fn dna_base_uppercases_and_maps_u() {
+        assert_eq!(dna_base(b'a'), b'A');
+        assert_eq!(dna_base(b'u'), b'T');
+        assert_eq!(dna_base(b'U'), b'T');
+        assert_eq!(dna_base(b'N'), b'N');
+        assert_eq!(dna_base(b'-'), b'-');
+    }
+
+    #[test]
     fn iupac_pairs_are_symmetric() {
         for c in "RYKMBVDH".chars() {
             assert_eq!(complement(complement(c, false), false), c);
@@ -111,6 +165,30 @@ mod tests {
         assert_eq!(mask(b'a'), 1);
         assert_eq!(mask(b'N'), 15);
         assert_eq!(mask(b'-'), 0);
+    }
+
+    #[test]
+    fn pattern_matching_is_subset_of_masks() {
+        let m = |s: &str| -> Vec<u8> { s.bytes().map(mask).collect() };
+        assert!(matches_pattern(&m("GGTCTC"), &m("GGTCTC")));
+        assert!(matches_pattern(&m("GAATTC"), &m("GRATYC")));
+        assert!(!matches_pattern(&m("GCATTC"), &m("GRATYC")));
+        // un carácter que no es base (máscara 0) nunca encaja; una N de la secuencia solo encaja en N
+        assert!(!matches_pattern(&m("G-"), &m("GN")));
+        assert!(!matches_pattern(&m("GN"), &m("GA")));
+        assert!(matches_pattern(&m("GN"), &m("GN")));
+        assert_eq!(masks_wrapped("ACG", true, 2), vec![1, 2, 4, 1, 2]);
+        assert_eq!(masks_wrapped("AC", true, 9), vec![1, 2, 1, 2]);
+        assert_eq!(masks_wrapped("ACG", false, 2), vec![1, 2, 4]);
+    }
+
+    #[test]
+    fn letter_inverts_mask_for_every_code() {
+        for c in "ACGTRYSWKMBDHVN".chars() {
+            assert_eq!(letter(mask(c as u8)), c);
+        }
+        assert_eq!(letter(0), '?');
+        assert_eq!(letter(16), '?');
     }
 
     #[test]

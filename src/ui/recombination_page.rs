@@ -8,9 +8,9 @@ use std::sync::Arc;
 use crate::analysis::cloning::gateway::{self, GatewayResult};
 use crate::analysis::cloning::overhang_clone::{self, Chemistry, OverhangResult};
 use crate::model::DocumentData;
-use crate::ui::assembly_page::Candidate;
 use crate::ui::layout::{action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
+use crate::ui::product_parts::{Candidate, FooterHeight, find, open_dialog, product_name};
 use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
@@ -208,18 +208,14 @@ pub(crate) enum RecombinationAction {
     Create(Box<DocumentData>),
 }
 
-fn find<'a, 'b>(candidates: &'a [Candidate<'b>], doc: Option<DocId>) -> Option<&'a Candidate<'b>> {
-    candidates.iter().find(|c| Some(c.doc) == doc)
-}
-
 impl RecombinationState {
     pub(crate) fn open(&mut self) {
-        self.open = true;
-        self.create_error = None;
-
-        if self.name.trim().is_empty() {
-            self.name = default_name().to_owned();
-        }
+        open_dialog(
+            &mut self.open,
+            &mut self.create_error,
+            &mut self.name,
+            default_name(),
+        );
     }
 
     /// Descarta documentos desaparecidos y propone vector e inserto distintos.
@@ -345,10 +341,13 @@ fn build_product(
         return build_gateway(outcome, picked, vector, insert, name);
     };
     let p = r.products.get(picked)?;
-    let mut prov =
-        overhang_clone::overhang_provenance(vector.sequence, insert.sequence, chemistry, p);
-    prov.vector.source = vector.source.clone();
-    prov.inserts.first_mut()?.source = insert.source.clone();
+    let prov = overhang_clone::overhang_provenance(
+        vector.sequence,
+        insert.sequence,
+        chemistry,
+        p,
+        [vector.source.clone(), insert.source.clone()],
+    );
     Some(overhang_clone::product_document(chemistry, p, prov, name))
 }
 
@@ -364,9 +363,13 @@ fn build_gateway(
     };
     let p = r.products.get(picked)?;
     let reaction = r.reaction?;
-    let mut prov = gateway::gateway_provenance(vector.sequence, insert.sequence, reaction, p);
-    prov.vector.source = vector.source.clone();
-    prov.inserts.first_mut()?.source = insert.source.clone();
+    let prov = gateway::gateway_provenance(
+        vector.sequence,
+        insert.sequence,
+        reaction,
+        p,
+        [vector.source.clone(), insert.source.clone()],
+    );
     Some(gateway::product_document(reaction, p, prov, name))
 }
 
@@ -384,9 +387,8 @@ pub(crate) fn show(
     let mut action = None;
 
     // The footer wraps its messages, so reserve the height it had last frame.
-    let footer_id = modal_id().with("footer_height");
-    let footer_height: f32 = ctx.data(|data| data.get_temp(footer_id)).unwrap_or(100.0);
-    let max_height = (overlay::body_max_height(ctx) - footer_height).max(80.0);
+    let footer = FooterHeight::load(ctx, modal_id());
+    let max_height = footer.max_body(ctx);
     let width = overlay::dialog_width(ctx, 720.0);
 
     let enter = window_frame::enter_is_free(ctx);
@@ -558,10 +560,7 @@ pub(crate) fn show(
                 && let Some((outcome, vector, insert)) = &result
                 && let Some(picked) = state.picked
             {
-                let name = match state.name.trim() {
-                    "" => default_name().to_owned(),
-                    trimmed => trimmed.to_owned(),
-                };
+                let name = product_name(&state.name, default_name());
 
                 // `outcome` and the parts come from the same frame, so they agree with the provenance.
                 match build_product(outcome, state.chemistry, picked, vector, insert, name) {
@@ -582,11 +581,7 @@ pub(crate) fn show(
                 state.open = false;
             }
 
-            let height = ui.cursor().top() - footer_top;
-            if height != footer_height {
-                ui.data_mut(|data| data.insert_temp(footer_id, height));
-                ui.ctx().request_repaint();
-            }
+            footer.store(ui, footer_top);
         },
     );
 
@@ -758,25 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn modal_keeps_a_stable_area_across_frames() {
-        let sequences = gateway_fixtures();
-        let candidates = candidates(&sequences);
-        let mut state = opened(&candidates, Mode::Gateway, Chemistry::Ta);
-        let context = egui::Context::default();
-
-        for frame in 0..4 {
-            render(&context, &candidates, &mut state);
-            assert!(state.open);
-            assert!(
-                context
-                    .memory(|memory| memory.area_rect(modal_id()))
-                    .is_some(),
-                "the modal lost its area in frame {frame}",
-            );
-        }
-    }
-
-    #[test]
     fn create_is_blocked_until_a_product_is_picked() {
         set_lang(Lang::En);
         let sequences = gateway_fixtures();
@@ -874,5 +850,45 @@ mod tests {
         assert!(text.contains("No se cubre"), "{text}");
         assert!(!text.contains("Create product"));
         assert!(!text.contains("Not covered"));
+    }
+
+    #[test]
+    fn cancel_closes_and_create_returns_the_product() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        set_lang(Lang::En);
+        let run = |label: &str| {
+            let sequences = gateway_fixtures();
+            let prepared = candidates(&sequences);
+            let mut state = opened(&prepared, Mode::Gateway, Chemistry::Ta);
+            // Computing the outcome clears the pick, so pick afterwards.
+            state.cached_outcome(&prepared).expect("outcome");
+            state.picked = Some(0);
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(900.0, 800.0))
+                .with_context_setup(crate::ui::fonts::setup)
+                // shortcut: los ComboBox del diálogo no tienen nombre accesible, mejorarlo en otra tanda.
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    |ui,
+                     (sequences, state, created): &mut (
+                        Vec<Sequence>,
+                        RecombinationState,
+                        bool,
+                    )| {
+                        let candidates = candidates(sequences);
+                        let action = show(ui.ctx(), &candidates, state);
+                        *created |= matches!(action, Some(RecombinationAction::Create(_)));
+                    },
+                    (sequences, state, false),
+                );
+            harness.run();
+            harness.get_by_label(label).click();
+            harness.run();
+            let (_, state, created) = harness.state();
+            (state.open, *created)
+        };
+
+        assert_eq!(run("Cancel"), (false, false));
+        assert_eq!(run(create_label()), (false, true));
     }
 }

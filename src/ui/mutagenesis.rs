@@ -7,13 +7,13 @@ use std::ops::Range;
 
 use eframe::egui::{self, RichText};
 
+use crate::analysis::genetic_code::CODES;
 use crate::analysis::iupac::revcomp;
 use crate::analysis::oligo::{self, Severity};
 use crate::analysis::tm::{self, TmParams};
 use crate::model::edit::History;
 use crate::model::primer::Primer;
 use crate::model::{DocumentData, Feature, SeqKind, Sequence};
-use crate::ui::primer_insert::codons_for;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 
@@ -79,6 +79,23 @@ pub(crate) struct MutagenesisState {
 }
 
 impl MutagenesisState {
+    /// Abre la herramienta sobre la selección del documento; el error ya está traducido.
+    pub fn open_for(document: &crate::ui::seqview::Document) -> Result<Self, String> {
+        let n = document.data.sequence.len();
+        document
+            .view
+            .selection(n)
+            .and_then(|span| span.linear(n))
+            .and_then(|range| Self::new(&document.data.sequence, range))
+            .ok_or_else(|| {
+                trf!(
+                    "Select 1 to {} DNA bases first.",
+                    "Selecciona antes de 1 a {} bases de ADN.",
+                    MAX_TARGET
+                )
+            })
+    }
+
     /// `None` si no es ADN o el objetivo no tiene de 1 a 30 bases.
     pub fn new(sequence: &Sequence, range: Range<usize>) -> Option<Self> {
         if sequence.kind != SeqKind::Dna || range.is_empty() || range.len() > MAX_TARGET {
@@ -120,7 +137,8 @@ impl MutagenesisState {
                         "Selecciona exactamente 3 bases."
                     ));
                 }
-                let new = codons_for(code_idx, AMINO[self.amino].0)
+                let new = CODES[code_idx]
+                    .codons_for(AMINO[self.amino].0)
                     .into_iter()
                     .next()
                     .ok_or(tr!(
@@ -141,7 +159,7 @@ impl MutagenesisState {
 
     fn bases(&self) -> Result<String, &'static str> {
         let text = self.text.trim().to_ascii_uppercase();
-        if text.is_empty() || !text.bytes().all(|base| b"ACGT".contains(&base)) {
+        if text.is_empty() || !crate::analysis::iupac::is_acgt(&text) {
             return Err(tr!("Only A, C, G and T.", "Solo A, C, G y T."));
         }
         Ok(text)

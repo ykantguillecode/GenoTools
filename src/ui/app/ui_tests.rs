@@ -1,6 +1,7 @@
 use super::*;
 use crate::i18n::Lang;
 use crate::ui::commands::Command;
+use crate::ui::doc_tabs::DocTab;
 use crate::ui::settings::{self, ThemeChoice};
 use crate::ui::settings_window::Section;
 use crate::ui::titlebar::{self, Menu};
@@ -1293,6 +1294,28 @@ fn background_job_card_snapshot_light() {
 }
 
 #[test]
+fn cancelling_the_job_card_stops_a_running_fold() {
+    let mut app = app_with_document(DocTab::Map);
+    let Some(Tab::Sequence(document)) = app.tabs.first_mut() else {
+        panic!("sin documento");
+    };
+    document.view.structure.running = true;
+    app.background_job = Some(BackgroundJob::for_ui_test("Plegando…"));
+
+    let mut harness = snapshot_harness_with(app, egui::Theme::Light, egui::vec2(600.0, 400.0), 1.0);
+    harness.run_steps(2);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+
+    let app = harness.state();
+    assert!(app.background_job.is_none());
+    let Some(Tab::Sequence(document)) = app.tabs.first() else {
+        panic!("sin documento");
+    };
+    assert!(!document.view.structure.running, "Fold debe quedar libre");
+}
+
+#[test]
 fn ui_frame_does_not_rescan_project_or_rebuild_sequence_cache() {
     let mut app = app_with_document(DocTab::Map);
     app.project_folder = Some(PathBuf::from("/genotools-missing-project-folder"));
@@ -1964,7 +1987,7 @@ fn settings_reach_new_documents_autosave_and_recent_lists() {
         show_features: false,
         show_enzymes: false,
         show_orfs: false,
-        enzyme_filter: seqview::EnzymeFilter::All,
+        enzyme_filter: crate::ui::settings::EnzymeFilter::All,
         orf_min_aa: 30,
         genetic_code: 11,
         ..Default::default()
@@ -1975,7 +1998,7 @@ fn settings_reach_new_documents_autosave_and_recent_lists() {
     let document = Document::new(Sequence::new_empty(SeqKind::Dna));
     let view = &document.view;
     assert!(!view.layers.annotations && !view.layers.restriction && !view.layers.orfs);
-    assert_eq!(view.filter, seqview::EnzymeFilter::All);
+    assert_eq!(view.filter, crate::ui::settings::EnzymeFilter::All);
     assert_eq!(view.orf_min_aa, 30);
     assert_eq!(crate::analysis::genetic_code::CODES[view.code_idx].id, 11);
     assert_eq!(document.data.reaction, custom.reaction);
@@ -2545,7 +2568,8 @@ fn escape_closes_the_assembly_dialog() {
 
 #[test]
 fn empty_project_panel_offers_to_open_a_folder() {
-    use crate::ui::home::{HomeAction, project_panel};
+    use crate::ui::commands::HomeAction;
+    use crate::ui::home::project_panel;
 
     let app = GenoTools::for_tests();
     let opened = std::cell::Cell::new(false);
@@ -2557,7 +2581,7 @@ fn empty_project_panel_offers_to_open_a_folder() {
         .build_ui(|ui| {
             let mut action = HomeAction::None;
             project_panel(ui, &app, &mut action);
-            if matches!(action, HomeAction::OpenFolder) {
+            if action == HomeAction::Command(Command::OpenFolder) {
                 opened.set(true);
             }
         });
@@ -2844,18 +2868,17 @@ fn compare_dialog_starts_a_comparison_job_that_opens_a_tab() {
     harness.get_by_label(tr!("Compare", "Comparar")).click();
     harness.run();
 
-    for _ in 0..200 {
-        if harness
+    super::tests::wait_until("la comparación no terminó", || {
+        let done = harness
             .state()
             .tabs
             .iter()
-            .any(|tab| matches!(tab, Tab::ReadComparison(_)))
-        {
-            break;
+            .any(|tab| matches!(tab, Tab::ReadComparison(_)));
+        if !done {
+            harness.step();
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        harness.step();
-    }
+        done
+    });
     assert!(
         harness
             .state()

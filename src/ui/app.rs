@@ -12,20 +12,21 @@ use crate::ui::alignment_dialog::{
 };
 use crate::ui::alignment_results_page;
 use crate::ui::alignment_results_page::AlignmentResultsState;
-use crate::ui::assembly_page::{self, AssemblyAction, AssemblyPrimerAddition, AssemblyState};
+use crate::ui::assembly_page::{self, AssemblyAction, AssemblyState};
 use crate::ui::cloning_page::{self, CloningAction, CloningState};
-use crate::ui::doc_tabs::DocTab;
-use crate::ui::golden_gate_page::{self, GoldenGateAction, GoldenGateState};
-use crate::ui::recombination_page::{self, RecombinationAction, RecombinationState};
+use crate::ui::commands::HomeAction;
 use crate::ui::feature_menu::{FeatureAlignments, FeatureRequest};
-use crate::ui::home::{self, HomeAction};
+use crate::ui::golden_gate_page::{self, GoldenGateAction, GoldenGateState};
+use crate::ui::home;
 use crate::ui::job::{
-    AutosaveJobData, BackgroundJob, CommonScanJob, FeatureAlignmentsJob, FindSimilarJob,
+    AutosaveJobData, BackgroundJob, CommonScanJob, FeatureAlignmentsJob, FindSimilarJob, FoldJob,
     JobRequest, JobResult, MsaJob, PairwiseJob,
 };
 use crate::ui::msa_results_page;
 use crate::ui::msa_results_page::MsaResultsState;
+use crate::ui::product_parts::{AssemblyPrimerAddition, Candidate, unique_primer_name};
 use crate::ui::read_comparison_page::{self, ReadCompareDialogState, ReadComparisonState};
+use crate::ui::recombination_page::{self, RecombinationAction, RecombinationState};
 use crate::ui::sequencing_dialog::SequencingDialogState;
 use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::seqview::{self, DocId, Document};
@@ -45,8 +46,8 @@ mod layout;
 mod session_actions;
 mod storage;
 
-pub(crate) use self::storage::config_path;
 use self::storage::*;
+use crate::config::config_path;
 
 /// Información ligera de los documentos de secuencia para diálogos y
 /// análisis entre documentos: identidad del documento, nombre, residuos y tipo.
@@ -232,6 +233,9 @@ pub struct GenoTools {
     /// Borrador de la ventana de ajustes mientras está abierta.
     settings_window: Option<SettingsDraft>,
 
+    /// Ventana de Ayuda abierta (atajos o Acerca de).
+    help_window: Option<crate::ui::help_window::HelpPage>,
+
     /// Estado efímero del diálogo de overlap extension PCR.
     assembly: AssemblyState,
 
@@ -244,6 +248,7 @@ pub struct GenoTools {
 
     /// Estado efímero del diálogo de alineamiento.
     alignment_dialog: AlignmentDialogState,
+    anneal_dialog: crate::ui::anneal_dialog::AnnealDialogState,
 
     /// Estado efímero del diálogo de secuenciación.
     sequencing_dialog: SequencingDialogState,
@@ -365,6 +370,7 @@ impl GenoTools {
             quit_exports: None,
 
             settings_window: None,
+            help_window: None,
 
             assembly: AssemblyState::default(),
 
@@ -373,6 +379,7 @@ impl GenoTools {
             recombination: RecombinationState::default(),
 
             alignment_dialog: AlignmentDialogState::new(),
+            anneal_dialog: Default::default(),
 
             sequencing_dialog: SequencingDialogState::new(),
 

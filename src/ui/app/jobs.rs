@@ -208,22 +208,7 @@ impl GenoTools {
         }
 
         let output = {
-            let candidates: Vec<assembly_page::Candidate<'_>> = self
-                .tabs
-                .iter()
-                .filter_map(|value| match value {
-                    Tab::Sequence(document) => Some(assembly_page::Candidate {
-                        doc: document.id,
-                        sequence: &document.data.sequence,
-                        source: document.storage.source.clone(),
-                        primers: &document.data.primers,
-                        reaction: document.data.reaction,
-                        revision: document.history.version,
-                    }),
-
-                    _ => None,
-                })
-                .collect();
+            let candidates = product_candidates(&self.tabs);
 
             assembly_page::show(ctx, &candidates, &mut self.assembly)
         };
@@ -258,25 +243,17 @@ impl GenoTools {
         }
 
         let output = {
-            let candidates: Vec<assembly_page::Candidate<'_>> = self
-                .tabs
-                .iter()
-                .filter_map(|value| match value {
-                    Tab::Sequence(document) => Some(assembly_page::Candidate {
-                        doc: document.id,
-                        sequence: &document.data.sequence,
-                        source: document.storage.source.clone(),
-                        primers: &document.data.primers,
-                        reaction: document.data.reaction,
-                        revision: document.history.version,
-                    }),
-
-                    _ => None,
-                })
-                .collect();
+            let candidates = product_candidates(&self.tabs);
 
             cloning_page::show(ctx, &candidates, &mut self.cloning)
         };
+
+        if let Some(CloningAction::AddPrimers(additions)) = output {
+            for addition in additions {
+                self.add_assembly_primer(addition);
+            }
+            return;
+        }
 
         if let Some(CloningAction::Create(data)) = output {
             let document = Document::from_data(*data);
@@ -300,22 +277,7 @@ impl GenoTools {
         }
 
         let output = {
-            let candidates: Vec<assembly_page::Candidate<'_>> = self
-                .tabs
-                .iter()
-                .filter_map(|value| match value {
-                    Tab::Sequence(document) => Some(assembly_page::Candidate {
-                        doc: document.id,
-                        sequence: &document.data.sequence,
-                        source: document.storage.source.clone(),
-                        primers: &document.data.primers,
-                        reaction: document.data.reaction,
-                        revision: document.history.version,
-                    }),
-
-                    _ => None,
-                })
-                .collect();
+            let candidates = product_candidates(&self.tabs);
 
             golden_gate_page::show(ctx, &candidates, &mut self.golden_gate)
         };
@@ -342,22 +304,7 @@ impl GenoTools {
         }
 
         let output = {
-            let candidates: Vec<assembly_page::Candidate<'_>> = self
-                .tabs
-                .iter()
-                .filter_map(|value| match value {
-                    Tab::Sequence(document) => Some(assembly_page::Candidate {
-                        doc: document.id,
-                        sequence: &document.data.sequence,
-                        source: document.storage.source.clone(),
-                        primers: &document.data.primers,
-                        reaction: document.data.reaction,
-                        revision: document.history.version,
-                    }),
-
-                    _ => None,
-                })
-                .collect();
+            let candidates = product_candidates(&self.tabs);
 
             recombination_page::show(ctx, &candidates, &mut self.recombination)
         };
@@ -388,14 +335,7 @@ impl GenoTools {
             alignment_dialog::show(ctx, &mut self.alignment_dialog, seq_doc_infos.as_slice());
 
         if let Some(result) = output {
-            if self.background_job.is_some() {
-                self.error = Some(
-                    tr!(
-                        "A job is already running. Wait for it or cancel it.",
-                        "Ya hay un trabajo en curso. Espera o cancélalo."
-                    )
-                    .to_owned(),
-                );
+            if self.job_running_error() {
                 return;
             }
 
@@ -403,6 +343,37 @@ impl GenoTools {
                 DialogResult::Pairwise(request) => self.start_pairwise_job(request),
                 DialogResult::Multiple(request) => self.start_msa_job(request),
             }
+        }
+    }
+
+    pub(super) fn anneal_dialog(&mut self, ctx: &egui::Context) {
+        if !self.anneal_dialog.open {
+            return;
+        }
+
+        let primers = match self.tabs.get(self.active) {
+            Some(Tab::Sequence(document)) => document.data.primers.clone(),
+            _ => Vec::new(),
+        };
+
+        if let Some(fragment) =
+            crate::ui::anneal_dialog::show(ctx, &mut self.anneal_dialog, &primers)
+        {
+            let sequence = crate::analysis::cloning::anneal_oligos::annealed_sequence(
+                &fragment,
+                tr!("Annealed oligos", "Oligos anillados"),
+            );
+
+            self.adopt_product(
+                Document::new(sequence),
+                Some(
+                    tr!(
+                        "Annealed oligos opened in a new tab. Documents store both strands: the single-stranded overhangs are marked as features.",
+                        "Oligos anillados abiertos en una pestaña nueva. Los documentos guardan ambas hebras: los voladizos de hebra sencilla se marcan como features."
+                    )
+                    .to_owned(),
+                ),
+            );
         }
     }
 
@@ -418,14 +389,7 @@ impl GenoTools {
             return;
         };
 
-        if self.background_job.is_some() {
-            self.error = Some(
-                tr!(
-                    "A job is already running. Wait for it or cancel it.",
-                    "Ya hay un trabajo en curso. Espera o cancélalo."
-                )
-                .to_owned(),
-            );
+        if self.job_running_error() {
             return;
         }
 
@@ -465,8 +429,7 @@ impl GenoTools {
             reverse_allowed: request.reverse,
             reads,
         };
-        self.background_job = Some(BackgroundJob::start(JobRequest::ReadComparison(job)));
-        self.error = None;
+        self.start_job(JobRequest::ReadComparison(job));
         self.notice = Some(
             tr!(
                 "Comparison started in the background.",
@@ -508,14 +471,7 @@ impl GenoTools {
         let output = sequencing_dialog::show(ctx, &mut self.sequencing_dialog);
 
         if let Some(request) = output {
-            if self.background_job.is_some() {
-                self.error = Some(
-                    tr!(
-                        "A job is already running. Wait for it or cancel it.",
-                        "Ya hay un trabajo en curso. Espera o cancélalo."
-                    )
-                    .to_owned(),
-                );
+            if self.job_running_error() {
                 return;
             }
 
@@ -524,8 +480,7 @@ impl GenoTools {
                 options: request.options,
             };
 
-            self.background_job = Some(BackgroundJob::start(JobRequest::Sequencing(job)));
-            self.error = None;
+            self.start_job(JobRequest::Sequencing(job));
             self.notice = Some(
                 tr!(
                     "Sequencing analysis started in the background.",
@@ -570,8 +525,7 @@ impl GenoTools {
             target_name,
         };
 
-        self.background_job = Some(BackgroundJob::start(JobRequest::Pairwise(job)));
-        self.error = None;
+        self.start_job(JobRequest::Pairwise(job));
         self.notice = Some(
             tr!(
                 "Alignment started in the background.",
@@ -587,8 +541,7 @@ impl GenoTools {
             config: request.config,
         };
 
-        self.background_job = Some(BackgroundJob::start(JobRequest::Msa(job)));
-        self.error = None;
+        self.start_job(JobRequest::Msa(job));
         self.notice = Some(
             tr!(
                 "Multiple alignment started in the background.",
@@ -661,8 +614,51 @@ impl GenoTools {
             )
             .to_owned(),
         );
-        self.background_job = Some(BackgroundJob::start(JobRequest::CommonScan(job)));
-        self.error = None;
+        self.start_job(JobRequest::CommonScan(job));
+    }
+
+    /// Inicia el plegamiento pedido en la pestaña Structure, si no hay otro trabajo.
+    pub(super) fn start_pending_fold(&mut self, tab_index: usize) {
+        if self.background_job.is_some() {
+            return;
+        }
+        let Some(Tab::Sequence(document)) = self.tabs.get_mut(tab_index) else {
+            return;
+        };
+        if !std::mem::take(&mut document.view.structure.request) {
+            return;
+        }
+
+        let sequence = &document.data.sequence;
+        let len = sequence.len();
+        let (bases, offset) = match document.view.selection(len) {
+            Some(span) => (sequence.span_residues(span), span.start),
+            None => (Some(sequence.residues.clone()), 0),
+        };
+        let Some(bases) = bases else {
+            return;
+        };
+        let job = FoldJob {
+            doc: document.id,
+            revision: document.history.version,
+            bases,
+            kind: sequence.kind,
+            temp_c: document.view.structure.temp_c,
+            offset,
+        };
+        let structure = &mut document.view.structure;
+        structure.running = true;
+        structure.message = None;
+        self.start_job(JobRequest::Fold(job));
+    }
+
+    /// Solo corre un trabajo a la vez: al fallar o cancelarse, ningún plegamiento sigue en curso.
+    fn stop_folds(&mut self) {
+        for tab in &mut self.tabs {
+            if let Tab::Sequence(document) = tab {
+                document.view.structure.running = false;
+            }
+        }
     }
 
     /// Inicia los alineamientos de la pestaña de propiedades, si hay
@@ -735,8 +731,7 @@ impl GenoTools {
             sequence,
             docs,
         };
-        self.background_job = Some(BackgroundJob::start(JobRequest::FeatureAlignments(job)));
-        self.error = None;
+        self.start_job(JobRequest::FeatureAlignments(job));
     }
 
     /// Solo corre un trabajo a la vez y `cancel_alignments` ignora los paneles
@@ -758,22 +753,21 @@ impl GenoTools {
                 query_offset,
                 target_name,
             } => {
-                self.tabs
-                    .push(Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
+                self.open_tab(
+                    Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
                         alignment,
                         query_doc_name,
                         query_doc,
                         query_offset,
                         target_name,
-                    ))));
-                self.active = self.tabs.len() - 1;
-                self.error = None;
-                self.notice = Some(
-                    tr!(
-                        "Alignment complete. Results opened in a new tab.",
-                        "Alineamiento completado. Resultados abiertos en una pestaña nueva."
-                    )
-                    .to_owned(),
+                    ))),
+                    Some(
+                        tr!(
+                            "Alignment complete. Results opened in a new tab.",
+                            "Alineamiento completado. Resultados abiertos en una pestaña nueva."
+                        )
+                        .to_owned(),
+                    ),
                 );
             }
             JobResult::ReadComparison {
@@ -782,31 +776,32 @@ impl GenoTools {
                 reads,
                 alignments,
             } => {
-                self.tabs
-                    .push(Tab::ReadComparison(Box::new(ReadComparisonState::new(
+                self.open_tab(
+                    Tab::ReadComparison(Box::new(ReadComparisonState::new(
                         reference_doc,
                         reference_name,
                         reads,
                         alignments,
-                    ))));
-                self.active = self.tabs.len() - 1;
-                self.error = None;
-                self.notice = Some(
-                    tr!(
-                        "Comparison complete. Results opened in a new tab.",
-                        "Comparación completada. Resultados abiertos en una pestaña nueva."
-                    )
-                    .to_owned(),
+                    ))),
+                    Some(
+                        tr!(
+                            "Comparison complete. Results opened in a new tab.",
+                            "Comparación completada. Resultados abiertos en una pestaña nueva."
+                        )
+                        .to_owned(),
+                    ),
                 );
             }
             JobResult::Msa(Ok(result)) => {
-                self.tabs
-                    .push(Tab::MsaResults(Box::new(MsaResultsState::new(result))));
-                self.active = self.tabs.len() - 1;
-                self.error = None;
-                self.notice = Some(
-                    tr!("Multiple alignment complete. Results opened in a new tab.", "Alineamiento múltiple completado. Resultados abiertos en una pestaña nueva.")
+                self.open_tab(
+                    Tab::MsaResults(Box::new(MsaResultsState::new(result))),
+                    Some(
+                        tr!(
+                            "Multiple alignment complete. Results opened in a new tab.",
+                            "Alineamiento múltiple completado. Resultados abiertos en una pestaña nueva."
+                        )
                         .to_owned(),
+                    ),
                 );
             }
             JobResult::Msa(Err(error)) => {
@@ -909,6 +904,46 @@ impl GenoTools {
                     alignments: cached_alignments,
                 });
             }
+            JobResult::Fold {
+                doc,
+                revision,
+                offset,
+                len,
+                result,
+            } => {
+                let Some(Tab::Sequence(document)) =
+                    self.document_index(doc).and_then(|i| self.tabs.get_mut(i))
+                else {
+                    self.stop_folds();
+                    return;
+                };
+                let state = &mut document.view.structure;
+                state.running = false;
+                match result {
+                    // Un resultado de otra revisión no se guarda: se descarta con un aviso.
+                    Ok(_) if document.history.version != revision => {
+                        state.message = Some(
+                            tr!(
+                                "The document changed; fold again.",
+                                "El documento cambió; vuelve a plegar."
+                            )
+                            .to_owned(),
+                        );
+                    }
+                    Ok(structures) => {
+                        state.message = None;
+                        state.selected = 0;
+                        document.view.structure.result =
+                            Some(crate::ui::structure_page::StructureResult {
+                                revision,
+                                offset,
+                                len,
+                                structures,
+                            });
+                    }
+                    Err(message) => state.message = Some(message),
+                }
+            }
             JobResult::FindSimilar {
                 name,
                 target_name,
@@ -933,41 +968,43 @@ impl GenoTools {
                 };
                 let target_start = alignment.target_start + 1;
                 let target_end = alignment.target_end;
-                self.tabs
-                    .push(Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
+                self.open_tab(
+                    Tab::AlignmentResults(Box::new(AlignmentResultsState::new(
                         alignment,
                         format!("Feature: {label}"),
                         None,
                         0,
                         target_name.clone(),
-                    ))));
-                self.active = self.tabs.len() - 1;
-                self.error = None;
-                self.notice = Some(trf!(
-                    "Best local match of “{name}” in “{target_name}”: {target_start}..{target_end}.",
-                    "Mejor coincidencia local de «{name}» en «{target_name}»: {target_start}..{target_end}."
-                ));
+                    ))),
+                    Some(trf!(
+                        "Best local match of “{name}” in “{target_name}”: {target_start}..{target_end}.",
+                        "Mejor coincidencia local de «{name}» en «{target_name}»: {target_start}..{target_end}."
+                    )),
+                );
             }
             JobResult::Failed(error) => {
                 self.cancel_feature_alignments();
+                self.stop_folds();
                 self.notice = None;
                 self.error = Some(error);
             }
             JobResult::Cancelled => {
                 self.cancel_feature_alignments();
+                self.stop_folds();
                 self.notice = Some(tr!("Job cancelled.", "Trabajo cancelado.").to_owned());
             }
             JobResult::Sequencing(result) => match *result {
                 Ok(report) => {
-                    self.tabs.push(Tab::SequencingResults(Box::new(
-                        SequencingResultsState::new(report),
-                    )));
-                    self.active = self.tabs.len() - 1;
-                    self.error = None;
-                    self.notice = Some(
-                            tr!("Sequencing analysis complete. Results opened in a new tab.", "Análisis de secuenciación completado. Resultados abiertos en una pestaña nueva.")
-                                .to_owned(),
-                        );
+                    self.open_tab(
+                        Tab::SequencingResults(Box::new(SequencingResultsState::new(report))),
+                        Some(
+                            tr!(
+                                "Sequencing analysis complete. Results opened in a new tab.",
+                                "Análisis de secuenciación completado. Resultados abiertos en una pestaña nueva."
+                            )
+                            .to_owned(),
+                        ),
+                    );
                 }
                 Err(error) => {
                     self.notice = None;
@@ -997,6 +1034,26 @@ impl GenoTools {
                 }
             }
         }
+    }
+
+    /// Un solo trabajo a la vez: avisa y devuelve `true` si ya hay uno en curso.
+    fn job_running_error(&mut self) -> bool {
+        let running = self.background_job.is_some();
+        if running {
+            self.error = Some(
+                tr!(
+                    "A job is already running. Wait for it or cancel it.",
+                    "Ya hay un trabajo en curso. Espera o cancélalo."
+                )
+                .to_owned(),
+            );
+        }
+        running
+    }
+
+    fn start_job(&mut self, request: JobRequest) {
+        self.background_job = Some(BackgroundJob::start(request));
+        self.error = None;
     }
 
     pub(super) fn background_job_ui(&mut self, ctx: &egui::Context) {
@@ -1050,8 +1107,7 @@ impl GenoTools {
             if cancel {
                 job.cancel();
                 self.background_job = None;
-                self.cancel_feature_alignments();
-                self.notice = Some(tr!("Job cancelled.", "Trabajo cancelado.").to_owned());
+                self.handle_job_result(JobResult::Cancelled);
                 return;
             }
         }
@@ -1098,14 +1154,7 @@ impl GenoTools {
                     return;
                 }
 
-                if self.background_job.is_some() {
-                    self.error = Some(
-                        tr!(
-                            "A job is already running. Wait for it or cancel it.",
-                            "Ya hay un trabajo en curso. Espera o cancélalo."
-                        )
-                        .to_owned(),
-                    );
+                if self.job_running_error() {
                     return;
                 }
 
@@ -1116,8 +1165,7 @@ impl GenoTools {
                     target_name,
                     kind,
                 };
-                self.background_job = Some(BackgroundJob::start(JobRequest::FindSimilar(job)));
-                self.error = None;
+                self.start_job(JobRequest::FindSimilar(job));
                 self.notice = Some(
                     tr!(
                         "Searching for a match in the background…",
@@ -1152,13 +1200,13 @@ impl GenoTools {
                     warnings: Vec::new(),
                 };
 
-                self.tabs.push(Tab::sequence(Document::new(sequence)));
-                self.active = self.tabs.len() - 1;
-                self.error = None;
-                self.notice = Some(trf!(
-                    "Feature extracted into document “{name}”.",
-                    "Feature extraída en el documento «{name}»."
-                ));
+                self.open_tab(
+                    Tab::sequence(Document::new(sequence)),
+                    Some(trf!(
+                        "Feature extracted into document “{name}”.",
+                        "Feature extraída en el documento «{name}»."
+                    )),
+                );
             }
         }
     }
@@ -1173,7 +1221,7 @@ impl GenoTools {
 
         let mut primer = addition.primer;
 
-        let name = assembly_page::unique_primer_name(&document.data.primers, &primer.name);
+        let name = unique_primer_name(&document.data.primers, &primer.name);
 
         primer.name = name.clone();
 
@@ -1194,4 +1242,21 @@ impl GenoTools {
             "Primer «{name}» añadido al documento «{document_name}»."
         ));
     }
+}
+
+/// Los documentos de secuencia abiertos, como partes para los diálogos de producto.
+fn product_candidates(tabs: &[Tab]) -> Vec<Candidate<'_>> {
+    tabs.iter()
+        .filter_map(|tab| match tab {
+            Tab::Sequence(document) => Some(Candidate {
+                doc: document.id,
+                sequence: &document.data.sequence,
+                source: document.storage.source.clone(),
+                primers: &document.data.primers,
+                reaction: document.data.reaction,
+                revision: document.history.version,
+            }),
+            _ => None,
+        })
+        .collect()
 }

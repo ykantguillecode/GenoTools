@@ -11,11 +11,9 @@ use serde_json::{Map, Value};
 use crate::analysis::genetic_code::CODES;
 use crate::analysis::primer_design::DesignOptions;
 use crate::analysis::tm::TmParams;
+use crate::config::config_path;
 use crate::i18n::{self, Lang};
 use crate::model::Topology;
-use crate::ui::app::config_path;
-use crate::ui::display_panel::ORF_PRESETS;
-use crate::ui::seqview::EnzymeFilter;
 use crate::ui::theme;
 
 const FILE_NAME: &str = "settings.json";
@@ -45,6 +43,77 @@ pub struct EnzymeSet {
 
 pub(crate) const MAX_ENZYME_SETS: usize = 32;
 
+/// Tabla de uso de codones importada por el usuario: 64 pesos en orden de índice NCBI.
+// shortcut: tablas en settings.json, pasar a codon_usage/ si el archivo supera ~100 KB
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CodonTable {
+    pub name: String,
+    pub weights: Vec<f32>,
+}
+
+pub(crate) const MAX_CODON_TABLES: usize = 8;
+
+/// Tipo de feature definido por el usuario, con su color.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureKind {
+    pub name: String,
+    pub color: [u8; 3],
+}
+
+/// Mínimos de ORF (aa) que ofrecen los selectores.
+pub(crate) const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnzymeFilter {
+    Off,
+    Unique6,
+    Unique,
+    UniqueDual,
+    All,
+}
+
+impl EnzymeFilter {
+    pub(crate) const MODES: [Self; 5] = [
+        Self::Off,
+        Self::Unique6,
+        Self::Unique,
+        Self::UniqueDual,
+        Self::All,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => tr!("None", "Ninguno"),
+            Self::Unique6 => tr!("Single cutters, 6+ bp", "Corte único de 6+ pb"),
+            Self::Unique => tr!("Single cutters", "Corte único"),
+            Self::UniqueDual => tr!("Single and double cutters", "Corte único y doble"),
+            Self::All => tr!("All cutters", "Todos los cortes"),
+        }
+    }
+
+    pub(crate) fn accepts(self, count: usize, specific_len: usize) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Unique6 => count == 1 && specific_len >= 6,
+            Self::Unique => count == 1,
+            Self::UniqueDual => count == 1 || count == 2,
+            Self::All => count >= 1,
+        }
+    }
+}
+
+pub(crate) const MAX_FEATURE_KINDS: usize = 32;
+/// Ancho de la clave en las columnas GenBank/EMBL (`{:<15}` en `export.rs`).
+pub(crate) const MAX_KIND_LEN: usize = 15;
+
+/// Nombre de tipo ya recortado: no vacío, sin espacios y que cabe en la columna.
+pub(crate) fn valid_kind_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_KIND_LEN
+        && !name.chars().any(char::is_whitespace)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -63,6 +132,8 @@ pub struct Settings {
     pub primer_design: DesignOptions,
     pub reaction: TmParams,
     pub enzyme_sets: Vec<EnzymeSet>,
+    pub codon_tables: Vec<CodonTable>,
+    pub feature_kinds: Vec<FeatureKind>,
 }
 
 impl Default for Settings {
@@ -83,6 +154,8 @@ impl Default for Settings {
             primer_design: DesignOptions::default(),
             reaction: TmParams::default(),
             enzyme_sets: Vec::new(),
+            codon_tables: Vec::new(),
+            feature_kinds: Vec::new(),
         }
     }
 }
@@ -167,6 +240,24 @@ impl Settings {
                     .any(|e| e.name == name)
             });
         }
+
+        let mut seen = std::collections::HashSet::new();
+        self.codon_tables.retain(|t| {
+            !t.name.trim().is_empty()
+                && t.weights.len() == crate::analysis::codon_usage::TABLE_LEN
+                && t.weights.iter().all(|w| w.is_finite() && *w >= 0.0)
+                && t.weights.iter().sum::<f32>() > 0.0
+                && seen.insert(t.name.clone())
+        });
+        self.codon_tables.truncate(MAX_CODON_TABLES);
+
+        let mut seen = std::collections::HashSet::new();
+        for kind in &mut self.feature_kinds {
+            kind.name = kind.name.trim().to_owned();
+        }
+        self.feature_kinds
+            .retain(|k| valid_kind_name(&k.name) && seen.insert(k.name.clone()));
+        self.feature_kinds.truncate(MAX_FEATURE_KINDS);
 
         self
     }
@@ -260,12 +351,12 @@ pub fn save(settings: &Settings) -> Result<(), String> {
 
 /// Escritura atómica: un fallo deja intacto el archivo anterior.
 fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
-    let temporary = path.with_extension("json.tmp");
-
     serde_json::to_string_pretty(settings)
         .map_err(|error| error.to_string())
-        .and_then(|text| std::fs::write(&temporary, text).map_err(|error| error.to_string()))
-        .and_then(|()| std::fs::rename(&temporary, path).map_err(|error| error.to_string()))
+        .and_then(|text| {
+            crate::export::write_atomically(path, text.as_bytes())
+                .map_err(|error| error.to_string())
+        })
         .map_err(|error| {
             trf!(
                 "Could not save settings to {}: {error}",
@@ -284,14 +375,35 @@ thread_local! {
     static CURRENT: std::cell::RefCell<Settings> = Default::default();
 }
 
-pub fn current() -> Settings {
+/// Lee los ajustes actuales sin clonarlos.
+fn with_current<R>(read: impl FnOnce(&Settings) -> R) -> R {
     #[cfg(not(test))]
-    return CURRENT
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    return read(
+        &CURRENT
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     #[cfg(test)]
-    return CURRENT.with_borrow(Clone::clone);
+    return CURRENT.with_borrow(read);
+}
+
+pub fn current() -> Settings {
+    with_current(Clone::clone)
+}
+
+/// Color propio de un tipo de feature, sin clonar los ajustes.
+pub fn custom_kind_color(kind: &str) -> Option<[u8; 3]> {
+    with_current(|s| {
+        s.feature_kinds
+            .iter()
+            .find(|k| k.name == kind)
+            .map(|k| k.color)
+    })
+}
+
+/// Nombres de los tipos propios, para los desplegables.
+pub fn custom_kind_names() -> Vec<String> {
+    with_current(|s| s.feature_kinds.iter().map(|k| k.name.clone()).collect())
 }
 
 pub fn set_current(settings: Settings) {
@@ -332,6 +444,29 @@ mod tests {
 
     fn test_path(name: &str) -> PathBuf {
         config_path(&format!("settings-{name}.json")).expect("test config dir")
+    }
+
+    #[test]
+    fn default_settings_json_is_pinned() {
+        assert_eq!(
+            serde_json::to_string(&Settings::default()).unwrap(),
+            r#"{"language":"en","theme":"system","autosave_minutes":2,"recent_limit":10,"new_topology":"Linear","show_features":true,"show_enzymes":true,"show_orfs":true,"enzyme_filter":"unique6","orf_min_aa":100,"genetic_code":1,"primer_design":{"min_len":18,"max_len":26,"preferred_len":22,"min_tm":55.0,"max_tm":65.0,"preferred_tm":60.0,"max_tm_difference":2.0,"min_gc":30.0,"max_gc":70.0,"min_product":100,"max_product":1000,"flank":100,"max_results":20},"reaction":{"oligo_nm":50.0,"mono_mm":50.0,"mg_mm":1.5,"dntp_mm":0.6},"enzyme_sets":[],"codon_tables":[],"feature_kinds":[]}"#
+        );
+        let names: Vec<String> = EnzymeFilter::MODES
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                r#""off""#,
+                r#""unique6""#,
+                r#""unique""#,
+                r#""unique_dual""#,
+                r#""all""#
+            ]
+        );
+        assert_eq!(ORF_PRESETS, [30, 50, 75, 100, 150, 200, 300]);
     }
 
     #[test]
@@ -467,5 +602,107 @@ mod tests {
         }
         .sanitized();
         assert_eq!(many.enzyme_sets.len(), MAX_ENZYME_SETS);
+    }
+
+    fn ct(name: &str, weights: Vec<f32>) -> CodonTable {
+        CodonTable {
+            name: name.to_owned(),
+            weights,
+        }
+    }
+
+    #[test]
+    fn codon_tables_round_trip_through_the_file() {
+        let path = test_path("codon-tables");
+        let settings = Settings {
+            codon_tables: vec![ct("human", (0..64).map(|i| i as f32 + 0.5).collect())],
+            ..Settings::default()
+        };
+        save_to(&path, &settings).unwrap();
+        assert_eq!(load_from(&path), (settings, None));
+        std::fs::write(&path, r#"{"show_orfs": false}"#).unwrap();
+        assert!(load_from(&path).0.codon_tables.is_empty());
+    }
+
+    #[test]
+    fn malformed_codon_tables_are_dropped() {
+        let good = vec![1.0; 64];
+        let mut nan = good.clone();
+        nan[3] = f32::NAN;
+        let mut neg = good.clone();
+        neg[3] = -1.0;
+        let settings = Settings {
+            codon_tables: vec![
+                ct("ok", good.clone()),
+                ct("short", vec![1.0; 63]),
+                ct("nan", nan),
+                ct("neg", neg),
+                ct("zero", vec![0.0; 64]),
+                ct("ok", good.clone()),
+                ct(" ", good.clone()),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.codon_tables, vec![ct("ok", good)]);
+    }
+
+    #[test]
+    fn codon_tables_are_capped() {
+        let many = Settings {
+            codon_tables: (0..12)
+                .map(|i| ct(&format!("t{i}"), vec![1.0; 64]))
+                .collect(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(many.codon_tables.len(), MAX_CODON_TABLES);
+    }
+
+    fn fk(name: &str, color: [u8; 3]) -> FeatureKind {
+        FeatureKind {
+            name: name.to_owned(),
+            color,
+        }
+    }
+
+    #[test]
+    fn feature_kinds_round_trip_through_the_file() {
+        let path = test_path("feature-kinds");
+        let settings = Settings {
+            feature_kinds: vec![fk("my_part", [10, 20, 200])],
+            ..Settings::default()
+        };
+        save_to(&path, &settings).unwrap();
+        assert_eq!(load_from(&path), (settings, None));
+        std::fs::write(&path, r#"{"show_orfs": false}"#).unwrap();
+        assert!(load_from(&path).0.feature_kinds.is_empty());
+    }
+
+    #[test]
+    fn malformed_feature_kinds_are_dropped() {
+        let c = [1, 2, 3];
+        let settings = Settings {
+            feature_kinds: vec![
+                fk(" ok ", c),
+                fk("", c),
+                fk("has space", c),
+                fk("ok", c),
+                fk("1234567890123456", c),
+                fk("123456789012345", c),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(
+            settings.feature_kinds,
+            vec![fk("ok", c), fk("123456789012345", c)]
+        );
+        let many = Settings {
+            feature_kinds: (0..40).map(|i| fk(&format!("k{i}"), c)).collect(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(many.feature_kinds.len(), MAX_FEATURE_KINDS);
     }
 }

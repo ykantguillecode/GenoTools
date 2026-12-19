@@ -30,30 +30,11 @@ pub enum HistoryAction {
     Trim(usize),
 }
 
-/// Operación traducida; `operation_label` devuelve el nombre en inglés.
-fn operation_text(english: &str) -> &'static str {
-    match english {
-        "PCR" => "PCR",
-        "Overlap assembly" => tr!("Overlap assembly", "Ensamblaje por solapamiento"),
-        "Restriction cloning" => tr!("Restriction cloning", "Clonación por restricción"),
-        "Golden Gate" => "Golden Gate",
-        "Gateway BP/LR" => "Gateway BP/LR",
-        "TA/GC cloning" => tr!("TA/GC cloning", "Clonación TA/GC"),
-        "TOPO cloning" => tr!("TOPO cloning", "Clonación TOPO"),
-        _ => tr!("Unknown", "Desconocida"),
-    }
-}
-
 fn node_of(data: &DocumentData, depth: usize, uid: Option<String>, openable: bool) -> HistoryNode {
     let (label, date) = data
         .provenance
         .as_ref()
-        .map(|p| {
-            (
-                operation_text(operation_label(p)).to_owned(),
-                created_at(p).to_owned(),
-            )
-        })
+        .map(|p| (operation_label(p).to_owned(), created_at(p).to_owned()))
         .unwrap_or_default();
 
     HistoryNode {

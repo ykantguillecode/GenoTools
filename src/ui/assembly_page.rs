@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use crate::ui::layout::{self, action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
+use crate::ui::product_parts::{
+    AssemblyPrimerAddition, Candidate, FooterHeight, open_dialog, product_name,
+};
 use crate::ui::seqview::DocId;
 use crate::ui::theme::{self, palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
@@ -23,7 +26,7 @@ use crate::model::primer::Primer;
 use crate::model::provenance::{
     OverlapExternalPrimerRef, OverlapExternalPrimers, OverlapProvenance,
 };
-use crate::model::{DocumentData, SeqKind, Sequence, Topology};
+use crate::model::{DocumentData, SeqKind, Topology};
 use crate::ui::icons;
 
 fn default_name() -> &'static str {
@@ -53,21 +56,6 @@ const MODAL_ID_SALT: &str = "genotools.overlap-assembly.modal";
 
 fn modal_id() -> egui::Id {
     egui::Id::NULL.with(MODAL_ID_SALT)
-}
-
-/// Documento de secuencia disponible para el ensamblaje.
-pub(crate) struct Candidate<'a> {
-    pub doc: DocId,
-
-    pub sequence: &'a Sequence,
-
-    pub source: Option<PathBuf>,
-
-    pub primers: &'a [Primer],
-
-    pub reaction: TmParams,
-
-    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,12 +164,12 @@ impl AssemblyState {
     }
 
     pub(crate) fn open(&mut self) {
-        self.open = true;
-        self.create_error = None;
-
-        if self.name.trim().is_empty() {
-            self.name = default_name().to_owned();
-        }
+        open_dialog(
+            &mut self.open,
+            &mut self.create_error,
+            &mut self.name,
+            default_name(),
+        );
     }
 
     fn is_selected(&self, doc: DocId) -> bool {
@@ -387,25 +375,6 @@ impl AssemblyState {
     }
 }
 
-/// Nombre único para añadir un primer a un documento de entrada.
-pub(crate) fn unique_primer_name(existing: &[Primer], base: &str) -> String {
-    if !existing.iter().any(|primer| primer.name == base) {
-        return base.to_owned();
-    }
-
-    let mut copy = 2;
-
-    loop {
-        let name = format!("{base} ({copy})");
-
-        if !existing.iter().any(|primer| primer.name == name) {
-            return name;
-        }
-
-        copy += 1;
-    }
-}
-
 fn primer_choice_exists(candidates: &[Candidate<'_>], choice: PrimerChoice) -> bool {
     candidates
         .iter()
@@ -567,13 +536,6 @@ pub(crate) struct AssemblyOutput {
     pub data: DocumentData,
 }
 
-/// Primer interno que el usuario ha decidido añadir a un documento de entrada.
-pub(crate) struct AssemblyPrimerAddition {
-    pub doc: DocId,
-
-    pub primer: Primer,
-}
-
 pub(crate) enum AssemblyAction {
     Create(Box<AssemblyOutput>),
 
@@ -611,9 +573,8 @@ pub(crate) fn show(
     let mut assembly_action = None;
 
     // The footer wraps its messages, so reserve the height it had last frame.
-    let footer_id = modal_id().with("footer_height");
-    let footer_height: f32 = ctx.data(|data| data.get_temp(footer_id)).unwrap_or(100.0);
-    let max_height = (overlay::body_max_height(ctx) - footer_height).max(80.0);
+    let footer = FooterHeight::load(ctx, modal_id());
+    let max_height = footer.max_body(ctx);
     let width = overlay::dialog_width(ctx, 680.0);
 
     let enter = window_frame::enter_is_free(ctx);
@@ -1279,11 +1240,7 @@ pub(crate) fn show(
                 Ok(mut provenance) => {
                     provenance.external_primers = external_provenance;
 
-                    let name = if state.name.trim().is_empty() {
-                        default_name().to_owned()
-                    } else {
-                        state.name.trim().to_owned()
-                    };
+                    let name = product_name(&state.name, default_name());
 
                     assembly_action = Some(AssemblyAction::Create(Box::new(AssemblyOutput {
                         name: name.clone(),
@@ -1300,11 +1257,7 @@ pub(crate) fn show(
             state.open = false;
         }
 
-        let height = ui.cursor().top() - footer_top;
-        if height != footer_height {
-            ui.data_mut(|data| data.insert_temp(footer_id, height));
-            ui.ctx().request_repaint();
-        }
+        footer.store(ui, footer_top);
     }); // end modal
 
     if matches!(assembly_action, Some(AssemblyAction::Create(_))) || response.close_requested {
@@ -1317,6 +1270,7 @@ pub(crate) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Sequence;
 
     use crate::analysis::primer_design::DesignOptions;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -1472,48 +1426,6 @@ mod tests {
     }
 
     #[test]
-    fn modal_keeps_a_stable_area_across_frames() {
-        let left = dna("Left", "AAAACCCCGGGG");
-        let right = dna("Right", "GGGGTTTTAAAA");
-        let candidates = candidates(&left, &right);
-
-        let mut state = AssemblyState::default();
-
-        state.options.min_overlap = 4;
-        state.options.max_overlap = 12;
-
-        state.open();
-        state.add(DocId(0));
-        state.add(DocId(1));
-
-        let context = egui::Context::default();
-
-        for frame_index in 0..4 {
-            let mut frame = context.run_ui(egui::RawInput::default(), |context| {
-                let output = show(context, &candidates, &mut state);
-
-                assert!(output.is_none());
-            });
-
-            frame.textures_delta.clear();
-
-            assert!(state.open);
-            assert!(
-                context
-                    .memory(|memory| memory.area_rect(modal_id()))
-                    .is_some(),
-                "el modal perdió su área estable en el frame {frame_index}",
-            );
-
-            // Cambia el contenido para que la prueba no dependa de un layout fijo.
-            if frame_index == 1 {
-                state.toggle_orientation(1);
-                state.name.push(' ');
-            }
-        }
-    }
-
-    #[test]
     fn modal_scrolls_with_many_fragments() {
         let sequences: Vec<Sequence> = (0..30)
             .map(|index| dna(&format!("Fragment {index}"), "AAAACCCCGGGG"))
@@ -1658,20 +1570,6 @@ mod tests {
         state.retain_candidates(&candidates[..1]);
 
         assert!(state.reverse_external.is_none());
-    }
-
-    #[test]
-    fn primer_names_get_a_unique_suffix_in_the_source_document() {
-        let existing = [Primer {
-            name: "Left_R_j1".to_owned(),
-            sequence: "AAAA".to_owned(),
-            tail_len: 0,
-            color: None,
-        }];
-
-        assert_eq!(unique_primer_name(&existing, "Left_R_j1"), "Left_R_j1 (2)",);
-
-        assert_eq!(unique_primer_name(&existing, "Other"), "Other");
     }
 
     #[test]
@@ -1957,7 +1855,10 @@ mod tests {
         let mut output = egui::FullOutput::default();
         for _ in 0..5 {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 4000.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 4000.0),
+                )),
                 ..Default::default()
             };
             output = context.run_ui(input, |context| {
@@ -1986,7 +1887,13 @@ mod tests {
 
         let context = egui::Context::default();
         let text = render_text(&context, &candidates, &mut state);
-        for expected in [tr!("Product topology", "Topología del producto"), "Circular", "Gibson", "NEBuilder HiFi", "In-Fusion"] {
+        for expected in [
+            tr!("Product topology", "Topología del producto"),
+            "Circular",
+            "Gibson",
+            "NEBuilder HiFi",
+            "In-Fusion",
+        ] {
             assert!(text.contains(expected), "falta {expected:?} en {text}");
         }
         assert!(context.memory(|m| m.area_rect(modal_id())).is_some());
@@ -1994,7 +1901,10 @@ mod tests {
         state.mode = AssemblyMode::Designed;
         let text = render_text(&context, &candidates, &mut state);
         assert!(!text.contains("NEBuilder HiFi"));
-        assert!(text.contains(tr!("Designed junctions produce a linear product.", "Las uniones diseñadas producen un producto lineal.")));
+        assert!(text.contains(tr!(
+            "Designed junctions produce a linear product.",
+            "Las uniones diseñadas producen un producto lineal."
+        )));
     }
 
     #[test]
@@ -2026,11 +1936,17 @@ mod tests {
 
         // 4 bp junction against Gibson's 20-40 bp.
         let text = render_text(&context, &candidates, &mut state);
-        assert!(text.contains(&trf!(
-            "{} bp is outside the {}–{} bp recommended for {}",
-            "{} pb está fuera de las {}–{} pb recomendadas para {}",
-            4, 20, 40, "Gibson"
-        )), "{text}");
+        assert!(
+            text.contains(&trf!(
+                "{} bp is outside the {}–{} bp recommended for {}",
+                "{} pb está fuera de las {}–{} pb recomendadas para {}",
+                4,
+                20,
+                40,
+                "Gibson"
+            )),
+            "{text}"
+        );
 
         state.mode = AssemblyMode::Designed;
         assert!(!render_text(&context, &candidates, &mut state).contains("recommended for"));
@@ -2072,7 +1988,12 @@ mod tests {
         state.options.circular = true;
 
         let text = render_text(&egui::Context::default(), &candidates, &mut state);
-        for expected in ["Topología del producto", "Método de homología", "Lineal", "El último fragmento debe solapar con el primero."] {
+        for expected in [
+            "Topología del producto",
+            "Método de homología",
+            "Lineal",
+            "El último fragmento debe solapar con el primero.",
+        ] {
             assert!(text.contains(expected), "falta {expected:?} en {text}");
         }
         assert!(!text.contains("Product topology"));

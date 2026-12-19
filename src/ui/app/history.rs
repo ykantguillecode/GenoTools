@@ -36,7 +36,12 @@ impl GenoTools {
             document.data.parents = parents;
         }
 
-        self.tabs.push(Tab::sequence(document));
+        self.open_tab(Tab::sequence(document), notice);
+    }
+
+    /// Añade una pestaña, la activa y limpia el error; un aviso `None` deja el actual.
+    pub(super) fn open_tab(&mut self, tab: Tab, notice: Option<String>) {
+        self.tabs.push(tab);
 
         self.active = self.tabs.len() - 1;
 
@@ -228,40 +233,5 @@ impl GenoTools {
             self.tabs.push(Tab::sequence(Document::from_data(data)));
             self.active = self.tabs.len() - 1;
         }
-    }
-
-    /// Recorre los padres abiertos de `data`; devuelve `(profundidad, operación)`
-    /// de cada documento con procedencia.
-    #[cfg(test)]
-    pub(super) fn lineage(&self, data: &DocumentData) -> Vec<(usize, &'static str)> {
-        fn walk(
-            app: &GenoTools,
-            data: &DocumentData,
-            depth: usize,
-            out: &mut Vec<(usize, &'static str)>,
-        ) {
-            if let Some(provenance) = &data.provenance {
-                out.push((depth, crate::model::provenance::operation_label(provenance)));
-            }
-
-            for parent in &data.parents {
-                let open = app.tabs.iter().find_map(|tab| match tab {
-                    Tab::Sequence(d) if d.data.uid.is_some() && d.data.uid == parent.uid => {
-                        Some(&d.data)
-                    }
-                    _ => None,
-                });
-
-                if let Some(open) = open {
-                    walk(app, open, depth + 1, out);
-                }
-            }
-        }
-
-        let mut out = Vec::new();
-
-        walk(self, data, 0, &mut out);
-
-        out
     }
 }

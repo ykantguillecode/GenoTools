@@ -51,15 +51,24 @@ impl AlignmentResultsState {
     }
 }
 
+/// Lo que la pestaña pide a la aplicación tras dibujarse.
+#[derive(Default)]
+pub struct AlignmentOutput {
+    pub close: bool,
+    pub save_feature: Option<Alignment>,
+}
+
 /// Muestra la pestaña de resultados de alineamiento.
-pub fn show(
-    ui: &mut Ui,
-    state: &mut AlignmentResultsState,
-    on_save_feature: &mut dyn FnMut(&Alignment, &str),
-    on_close: &mut dyn FnMut(),
-) {
+pub fn show(ui: &mut Ui, state: &mut AlignmentResultsState) -> AlignmentOutput {
+    let mut output = AlignmentOutput::default();
     if let Some(alignment) = state.alignment.take() {
-        show_alignment_result(ui, &alignment, state, on_save_feature, on_close);
+        show_alignment_result(
+            ui,
+            &alignment,
+            state,
+            &mut |alignment| output.save_feature = Some(alignment.clone()),
+            &mut || output.close = true,
+        );
         state.alignment = Some(alignment);
     } else {
         // Estado vacío
@@ -71,13 +80,14 @@ pub fn show(
                 .color(p.fg_muted),
         );
     }
+    output
 }
 
 fn show_alignment_result(
     ui: &mut Ui,
     alignment: &Alignment,
     state: &mut AlignmentResultsState,
-    on_save_feature: &mut dyn FnMut(&Alignment, &str),
+    on_save_feature: &mut dyn FnMut(&Alignment),
     on_close: &mut dyn FnMut(),
 ) {
     let p = palette(ui);
@@ -165,7 +175,7 @@ fn show_alignment_result(
             ))
             .clicked()
         {
-            on_save_feature(alignment, &state.query_doc_name);
+            on_save_feature(alignment);
         }
         if ui
             .add(egui::Button::new(tr!("Export FASTA…", "Exportar FASTA…")))

@@ -316,8 +316,14 @@ mod tests {
     }
 
     fn temporary_directory() -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("genotools-session-test-{}", std::process::id(),));
+        static NEXT_DIRECTORY: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+
+        let id = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "genotools-session-test-{}-{id}",
+            std::process::id()
+        ));
 
         std::fs::create_dir_all(&directory).unwrap();
 

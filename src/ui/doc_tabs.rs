@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, FontId, Sense, Stroke, StrokeKind, vec2};
 use crate::ui::layout::VIEW_TABS_H;
 use crate::ui::theme::{palette, spacing};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocTab {
     Map,
     Sequence,
@@ -14,17 +14,19 @@ pub enum DocTab {
     Digest,
     Primers,
     History,
+    Structure,
 }
 
 impl DocTab {
     /// Tabs shown in the bottom view tabs (excludes Digest per design)
-    const SELECTOR: [DocTab; 6] = [
+    const SELECTOR: [DocTab; 7] = [
         DocTab::Map,
         DocTab::Sequence,
         DocTab::Features,
         DocTab::Enzymes,
         DocTab::Primers,
         DocTab::History,
+        DocTab::Structure,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -36,13 +38,20 @@ impl DocTab {
             DocTab::Digest => tr!("Digest", "Digesto"),
             DocTab::Primers => tr!("Primers", "Primers"),
             DocTab::History => tr!("History", "Historial"),
+            DocTab::Structure => tr!("Structure", "Estructura"),
         }
     }
 }
 
 /// Barra inferior con las vistas del documento.
 /// `with_history`: the History tab only appears for documents that have a lineage.
-pub fn view_tabs(ui: &mut egui::Ui, current: &mut DocTab, with_history: bool) {
+/// `with_structure`: the Structure tab appears once a fold exists (or while it is the current tab).
+pub fn view_tabs(
+    ui: &mut egui::Ui,
+    current: &mut DocTab,
+    with_history: bool,
+    with_structure: bool,
+) {
     let p = palette(ui);
     egui::Panel::bottom("doc_view_tabs")
         .exact_size(VIEW_TABS_H)
@@ -54,6 +63,10 @@ pub fn view_tabs(ui: &mut egui::Ui, current: &mut DocTab, with_history: bool) {
                 ui.add_space(spacing::SP_SM);
                 for tab in DocTab::SELECTOR {
                     if tab == DocTab::History && !with_history && *current != DocTab::History {
+                        continue;
+                    }
+                    if tab == DocTab::Structure && !with_structure && *current != DocTab::Structure
+                    {
                         continue;
                     }
                     view_tab(ui, tab, current);
@@ -104,5 +117,32 @@ fn view_tab(ui: &mut egui::Ui, tab: DocTab, current: &mut DocTab) {
             Stroke::new(1.0, p.accent),
             StrokeKind::Inside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn has_structure_tab(with_structure: bool, current: DocTab) -> bool {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(700.0, 200.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, tab: &mut DocTab| view_tabs(ui, tab, false, with_structure),
+                current,
+            );
+        harness.run();
+        harness.query_by_label(DocTab::Structure.label()).is_some()
+    }
+
+    #[test]
+    fn structure_tab_is_hidden_until_used() {
+        assert!(!has_structure_tab(false, DocTab::Map));
+        assert!(has_structure_tab(true, DocTab::Map));
+        // Abierta desde el menú sin resultado: no queda una pestaña activa invisible.
+        assert!(has_structure_tab(false, DocTab::Structure));
     }
 }

@@ -1,15 +1,16 @@
+use std::path::PathBuf;
+
+use super::part_ref;
 use crate::analysis::iupac::complement;
 use crate::analysis::overlap::Orientation;
 use crate::model::provenance::{
-    CloningPartRef, CloningProvenance, GC, JunctionRef, TA, TOPO_BLUNT, TOPO_DIRECTIONAL, TOPO_TA,
-    fingerprint,
+    CloningProvenance, GC, JunctionRef, TA, TOPO_BLUNT, TOPO_DIRECTIONAL, TOPO_TA,
 };
-use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Topology};
+use crate::model::{DocumentData, Feature, Sequence, Topology};
 use crate::time::utc_timestamp;
 
-use super::ends::DsFragment;
+use super::ends::{DsFragment, Junction, canonical_fingerprint, oriented, shifted};
 use super::ligate::compatible;
-use super::restriction_clone::{Junction, canonical_fingerprint, oriented, shifted};
 
 /// Prefijo 5' del inserto en TOPO direccional; el voladizo 5' del vector es su revcomp
 /// (la bibliografía del fabricante lo escribe "GTGG", misma hebra leída 3'->5'). Se deriva, no se fija.
@@ -259,18 +260,9 @@ pub fn overhang_provenance(
     insert: &Sequence,
     chem: Chemistry,
     p: &OverhangProduct,
+    sources: [Option<PathBuf>; 2],
 ) -> CloningProvenance {
-    let part = |s: &Sequence, o| CloningPartRef {
-        name: s.name.clone(),
-        topology: s.topology,
-        length: s.len(),
-        source: None,
-        fingerprint: fingerprint(&s.residues),
-        enzymes: Vec::new(),
-        fragment_start: 0,
-        fragment_len: s.len(),
-        orientation: o,
-    };
+    let [vector_source, insert_source] = sources;
     let dropped = [vector, insert]
         .iter()
         .flat_map(|s| s.features.iter())
@@ -280,8 +272,20 @@ pub fn overhang_provenance(
     CloningProvenance {
         created_at: utc_timestamp(),
         application: env!("CARGO_PKG_VERSION").to_owned(),
-        vector: part(vector, Orientation::Forward),
-        inserts: vec![part(insert, p.orientation)],
+        vector: part_ref(
+            vector,
+            vector_source,
+            Vec::new(),
+            (0, vector.len()),
+            Orientation::Forward,
+        ),
+        inserts: vec![part_ref(
+            insert,
+            insert_source,
+            Vec::new(),
+            (0, insert.len()),
+            p.orientation,
+        )],
         junctions: p
             .junctions
             .iter()
@@ -305,50 +309,23 @@ pub fn product_document(
     prov: CloningProvenance,
     name: String,
 ) -> DocumentData {
-    let sequence = Sequence {
-        methylation: Default::default(),
+    super::product_document(
+        trf!("{} product", "Producto de {}", chem.label()),
+        Topology::Circular,
+        &p.residues,
+        &p.features,
+        prov,
         name,
-        description: trf!("{} product", "Producto de {}", chem.label()),
-        kind: SeqKind::Dna,
-        topology: Topology::Circular,
-        residues: p.residues.clone(),
-        features: p.features.clone(),
-        warnings: Vec::new(),
-    };
-    let mut data = DocumentData::new(sequence);
-    data.provenance = Some(Provenance::Cloning(prov));
-    data
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analysis::cloning::ends::End;
+    use crate::analysis::fixtures::{dna, feat};
     use crate::analysis::iupac::revcomp;
-    use crate::model::Strand;
-    use std::ops::Range;
-
-    fn dna(name: &str, residues: &str, circular: bool) -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.name = name.to_owned();
-        s.residues = residues.to_owned();
-        s.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-        s
-    }
-
-    fn feat(name: &str, range: Range<usize>) -> Feature {
-        Feature {
-            name: name.to_owned(),
-            kind: "misc_feature".to_owned(),
-            strand: Strand::Forward,
-            ranges: vec![range],
-            qualifiers: Vec::new(),
-        }
-    }
+    use crate::model::Provenance;
 
     const FILLER: &str = "GATTACAGGCTTAACCGGTCATGCAGTCCATTGGACCTAGGTCAAGCTTCGAGCTAGACG";
 
@@ -380,6 +357,23 @@ mod tests {
     fn count(hay: &str, needle: &str) -> usize {
         let wrapped = format!("{hay}{}", &hay[..needle.len() - 1]);
         wrapped.matches(needle).count()
+    }
+
+    #[test]
+    fn provenance_json_is_pinned() {
+        let (v, i) = (vector(), insert());
+        let r = overhang_clone(&v, &i, Chemistry::Ta);
+        let p = overhang_provenance(
+            &v,
+            &i,
+            Chemistry::Ta,
+            &r.products[0],
+            [Some("/v.gb".into()), Some("/i.gb".into())],
+        );
+        assert_eq!(
+            crate::analysis::fixtures::provenance_json(&p),
+            r#"{"created_at":"T","application":"V","vector":{"name":"vec","topology":"Linear","length":60,"source":"/v.gb","fingerprint":"03b72c290add0491","enzymes":[],"fragment_start":0,"fragment_len":60,"orientation":"forward"},"inserts":[{"name":"ins","topology":"Linear","length":30,"source":"/i.gb","fingerprint":"3470982ad3218184","enzymes":[],"fragment_start":0,"fragment_len":30,"orientation":"forward"}],"junctions":[{"position":61,"end":"3' T","enzymes":"-/-"},{"position":0,"end":"3' A","enzymes":"-/-"}],"product_len":92,"topology":"Circular","protocol":"ta"}"#
+        );
     }
 
     #[test]
@@ -460,7 +454,7 @@ mod tests {
         assert_eq!(&p.residues[at("ori")], &v.residues[10..30]);
         assert_eq!(&p.residues[at("edge")], &v.residues[50..60]);
         assert_eq!(&p.residues[at("cds")], &i.residues[5..20]);
-        let prov = overhang_provenance(&v, &i, Chemistry::Ta, p);
+        let prov = overhang_provenance(&v, &i, Chemistry::Ta, p, [None, None]);
         assert!(prov.dropped_features.is_empty());
         assert_eq!(prov.protocol.as_deref(), Some(TA));
         let d = product_document(Chemistry::Ta, p, prov.clone(), "x".into());
@@ -543,12 +537,18 @@ mod tests {
         ];
         for (c, proto, ins) in want {
             let r = overhang_clone(&v, ins, c);
-            let prov = overhang_provenance(&v, ins, c, &r.products[0]);
+            let prov = overhang_provenance(&v, ins, c, &r.products[0], [None, None]);
             assert_eq!(prov.protocol.as_deref(), Some(proto));
         }
         let d = directional();
         let r = overhang_clone(&v, &d, Chemistry::TopoDirectional);
-        let prov = overhang_provenance(&v, &d, Chemistry::TopoDirectional, &r.products[0]);
+        let prov = overhang_provenance(
+            &v,
+            &d,
+            Chemistry::TopoDirectional,
+            &r.products[0],
+            [None, None],
+        );
         assert_eq!(prov.protocol.as_deref(), Some(TOPO_DIRECTIONAL));
     }
 }

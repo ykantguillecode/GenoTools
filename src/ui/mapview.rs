@@ -13,10 +13,10 @@ use eframe::egui::{
 use crate::analysis::iupac;
 use crate::analysis::layout::HIDDEN;
 use crate::analysis::methylation::{self, Effect, Methylase};
-use crate::analysis::restriction::ENZYMES;
+use crate::analysis::restriction::{ENZYMES, cut_label};
 use crate::analysis::search::Marks;
 use crate::model::{SeqKind, Sequence, Span, Strand, Topology};
-use crate::ui::colors::display_color;
+use crate::ui::colors::{base_color, display_color};
 use crate::ui::common_features;
 use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
 use crate::ui::feature_draw::{INSERTION_REACH, draw_insertion, feature_hit};
@@ -128,16 +128,6 @@ pub(crate) fn nice_step(len: usize) -> usize {
     }
 
     ((10.0 * magnitude) as usize).max(1)
-}
-
-fn base_color(base: u8, p: &crate::ui::theme::Palette) -> Color32 {
-    match base {
-        b'A' => Color32::from_rgb(100, 200, 120),        // green
-        b'T' | b'U' => Color32::from_rgb(235, 105, 105), // red
-        b'G' => Color32::from_rgb(240, 185, 75),         // yellow
-        b'C' => Color32::from_rgb(95, 155, 240),         // blue
-        _ => p.fg_subtle,
-    }
 }
 
 fn feature_lane(derived: &DocumentDerived, index: usize) -> usize {
@@ -839,7 +829,7 @@ fn show_linear(
             continue;
         }
 
-        let position = if site.top_cut == 0 { n } else { site.top_cut };
+        let text = cut_label(&enzyme.name, site.top_cut, n);
 
         for &shift in shifts {
             let x = x_of(site.top_cut as f32 + shift);
@@ -850,7 +840,7 @@ fn show_linear(
 
             items.push(Item {
                 x,
-                text: format!("{} ({position})", enzyme.name,),
+                text: text.clone(),
                 site: site_index,
             });
 
@@ -1434,11 +1424,9 @@ fn show_circular(
 
         let theta = ang(site.top_cut, n);
 
-        let position = if site.top_cut == 0 { n } else { site.top_cut };
-
         labels.push(EnzLabel {
             theta,
-            text: format!("{} ({position})", enzyme.name,),
+            text: cut_label(&enzyme.name, site.top_cut, n),
             site: index,
             right: theta.cos() >= 0.0,
             y: center.y + (radius + 34.0) * theta.sin(),

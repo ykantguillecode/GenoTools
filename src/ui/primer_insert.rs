@@ -9,7 +9,7 @@
 
 use crate::analysis::genetic_code::CODES;
 use crate::analysis::iupac::{is_acgt, revcomp, strip_whitespace_upper};
-use crate::analysis::restriction::ENZYMES;
+use crate::analysis::restriction::{ENZYMES, alphabetical_enzyme_indices, filtered_enzyme_indices};
 use crate::analysis::tails::{self, TailKind};
 use crate::ui::theme::palette;
 
@@ -154,7 +154,7 @@ fn codon_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
                     }
                 });
 
-            let codons = codons_for(state.code_idx, state.amino_acid);
+            let codons = CODES[state.code_idx].codons_for(state.amino_acid);
 
             if !codons.contains(&state.codon) {
                 state.codon = codons.first().cloned().unwrap_or_default();
@@ -376,36 +376,6 @@ fn enzyme_picker(ui: &mut egui::Ui, state: &mut InsertState) {
     }
 }
 
-/// Ordena únicamente los índices.
-///
-/// ENZYMES conserva su orden original, que puede ser
-/// utilizado por otras partes de la aplicación.
-fn alphabetical_enzyme_indices() -> Vec<usize> {
-    let mut indices: Vec<usize> = (0..ENZYMES.len()).collect();
-
-    indices.sort_by_cached_key(|&index| (ENZYMES[index].name.to_ascii_lowercase(), index));
-
-    indices
-}
-
-/// Filtra por nombre sin distinguir mayúsculas.
-///
-/// Mantiene el orden recibido y devuelve los índices
-/// originales dentro de ENZYMES.
-fn filtered_enzyme_indices(order: &[usize], query: &str) -> Vec<usize> {
-    let query = query.trim().to_ascii_lowercase();
-
-    order
-        .iter()
-        .copied()
-        .filter(|&index| {
-            ENZYMES
-                .get(index)
-                .is_some_and(|enzyme| enzyme.name.to_ascii_lowercase().contains(&query))
-        })
-        .collect()
-}
-
 // ---------- Secuencias cortas ----------
 
 fn short_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
@@ -492,25 +462,8 @@ fn short_panel(ui: &mut egui::Ui, state: &mut InsertState) -> Option<String> {
 
 // ---------- Utilidades ----------
 
-pub(crate) fn codons_for(code_idx: usize, amino_acid: char) -> Vec<String> {
-    let bases = *b"TCAG";
-
-    (0..64)
-        .filter(|&index| CODES[code_idx].aa(index) == amino_acid)
-        .map(|index| {
-            [
-                bases[index / 16] as char,
-                bases[(index / 4) % 4] as char,
-                bases[index % 4] as char,
-            ]
-            .iter()
-            .collect()
-        })
-        .collect()
-}
-
 fn matches_selected_site(sequence: &str, enzyme_idx: usize) -> bool {
-    use crate::analysis::iupac::mask;
+    use crate::analysis::iupac::{mask, mask_fits};
 
     let Some(enzyme) = ENZYMES.get(enzyme_idx) else {
         return false;
@@ -520,12 +473,7 @@ fn matches_selected_site(sequence: &str, enzyme_idx: usize) -> bool {
         && sequence
             .bytes()
             .zip(enzyme.site.bytes())
-            .all(|(base, pattern)| {
-                let base = mask(base);
-                let pattern = mask(pattern);
-
-                base != 0 && base & !pattern == 0
-            })
+            .all(|(base, pattern)| mask_fits(mask(base), mask(pattern)))
 }
 
 fn oriented(sequence: &str, reverse: bool) -> String {
@@ -586,73 +534,6 @@ mod tests {
         assert!(!is_acgt("ACGN"));
         assert!(!is_acgt("ACGU"));
         assert!(is_acgt("ACGT"));
-    }
-
-    #[test]
-    fn enzymes_are_sorted_alphabetically() {
-        let order = alphabetical_enzyme_indices();
-
-        for pair in order.windows(2) {
-            let first = ENZYMES[pair[0]].name.to_ascii_lowercase();
-
-            let second = ENZYMES[pair[1]].name.to_ascii_lowercase();
-
-            assert!(first <= second);
-        }
-    }
-
-    #[test]
-    fn sorted_indices_cover_original_catalog() {
-        let mut indices = alphabetical_enzyme_indices();
-
-        indices.sort_unstable();
-
-        let expected: Vec<usize> = (0..ENZYMES.len()).collect();
-
-        assert_eq!(indices, expected,);
-    }
-
-    #[test]
-    fn empty_search_keeps_every_enzyme_in_order() {
-        let order = alphabetical_enzyme_indices();
-
-        assert_eq!(filtered_enzyme_indices(&order, "",), order,);
-    }
-
-    #[test]
-    fn search_ignores_case_and_surrounding_spaces() {
-        let order = alphabetical_enzyme_indices();
-
-        let index = order[0];
-
-        let name = ENZYMES[index].name;
-
-        let lowercase = name.to_ascii_lowercase();
-
-        let uppercase = format!("  {}  ", name.to_ascii_uppercase(),);
-
-        assert!(filtered_enzyme_indices(&order, &lowercase).contains(&index));
-        assert!(filtered_enzyme_indices(&order, &uppercase).contains(&index));
-    }
-
-    #[test]
-    fn search_preserves_original_indices() {
-        let order = alphabetical_enzyme_indices();
-
-        let index = order[0];
-
-        let name = ENZYMES[index].name;
-
-        let filtered = filtered_enzyme_indices(&order, name);
-
-        assert!(filtered.contains(&index));
-    }
-
-    #[test]
-    fn unmatched_search_returns_no_results() {
-        let order = alphabetical_enzyme_indices();
-
-        assert!(filtered_enzyme_indices(&order, "__no_such_enzyme__",).is_empty());
     }
 
     #[test]

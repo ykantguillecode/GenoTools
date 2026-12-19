@@ -71,6 +71,10 @@ pub(crate) const FASTA_EXTENSIONS: &[&str] = &["fa", "fasta", "fna", "faa", "fas
 pub(crate) const GENBANK_EXTENSIONS: &[&str] = &["gb", "gbk", "genbank", "gbff", "ape"];
 pub(crate) const EMBL_EXTENSIONS: &[&str] = &["embl"];
 pub(crate) const GFF3_EXTENSIONS: &[&str] = &["gff3", "gff"];
+pub(crate) const FASTQ_EXTENSIONS: &[&str] = &["fastq", "fq", "gz"];
+pub(crate) const ABI_EXTENSIONS: &[&str] = &["ab1", "abi"];
+/// Lecturas de secuenciación: FASTQ y Sanger.
+pub(crate) const READ_EXTENSIONS: &[&str] = &["fastq", "fq", "gz", "ab1", "abi"];
 
 /// Extensions accepted by Open and drag-and-drop.
 pub(crate) fn openable_extensions() -> Vec<&'static str> {
@@ -79,7 +83,8 @@ pub(crate) fn openable_extensions() -> Vec<&'static str> {
         GENBANK_EXTENSIONS,
         EMBL_EXTENSIONS,
         GFF3_EXTENSIONS,
-        &["dna", "ab1", "abi"],
+        &["dna"],
+        ABI_EXTENSIONS,
     ]
     .concat()
 }
@@ -100,10 +105,7 @@ pub fn read_path(path: &Path) -> Result<Vec<Sequence>, ParseError> {
 }
 
 pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseError> {
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    let ext = lowercase_extension(path);
 
     let result = match ext.as_str() {
         e if FASTA_EXTENSIONS.contains(&e) => {
@@ -152,7 +154,7 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
                 vec![imported]
             })
         }
-        "ab1" | "abi" => {
+        e if ABI_EXTENSIONS.contains(&e) => {
             // For general import, read ABI and extract sequence only (no quality)
             let mut dataset = abi::open_abi(path).map_err(ParseError::Io)?;
             let (sequence, _, _) =
@@ -160,23 +162,15 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
                     line: 0,
                     msg: e.to_string(),
                 })?;
-            use crate::model::Sequence;
-            use crate::model::Topology;
+            let mut sequence_data = Sequence::new_empty(crate::model::SeqKind::Dna);
+            sequence_data.name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("abi_sequence")
+                .to_string();
+            sequence_data.residues = sequence;
             Ok(vec![ImportedSequence {
-                sequence: Sequence {
-                    methylation: Default::default(),
-                    name: path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("abi_sequence")
-                        .to_string(),
-                    description: String::new(),
-                    residues: sequence,
-                    kind: crate::model::SeqKind::Dna,
-                    topology: Topology::Linear,
-                    features: Vec::new(),
-                    warnings: Vec::new(),
-                },
+                sequence: sequence_data,
                 primers: Vec::new(),
             }])
         }
@@ -191,6 +185,14 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_extensions_are_fastq_and_abi() {
+        assert_eq!(
+            READ_EXTENSIONS,
+            [FASTQ_EXTENSIONS, ABI_EXTENSIONS].concat().as_slice()
+        );
+    }
 
     fn packet(kind: u8, payload: &[u8]) -> Vec<u8> {
         let mut result = vec![kind];

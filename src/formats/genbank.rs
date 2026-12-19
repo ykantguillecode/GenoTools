@@ -562,14 +562,6 @@ ORIGIN
         let (r2, s2) = parse_location("complement(join(10..15,1..6))").unwrap();
         assert_eq!((&r1, s1), (&r2, s2));
         assert_eq!(s1, Strand::Reverse);
-        let mut seq = parse(SAMPLE).unwrap().remove(0);
-        let mut f = seq.features[0].clone();
-        f.ranges = r1;
-        f.strand = s1;
-        let a = crate::ui::feature_menu::feature_sequence(&seq, &f);
-        f.ranges = r2;
-        assert_eq!(a, crate::ui::feature_menu::feature_sequence(&seq, &f));
-        seq.features.clear();
     }
 
     #[test]

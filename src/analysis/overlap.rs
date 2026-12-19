@@ -17,14 +17,13 @@
 //!
 //! Coordenadas base 0; los intervalos son semiabiertos `[start, end)`.
 
+use crate::analysis::iupac::is_acgt;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::iupac::revcomp;
 use crate::model::primer::Primer;
 use crate::model::provenance::OverlapProvenance;
-use crate::model::{
-    DocumentData, Feature, Provenance, SeqKind, Sequence, Strand, Topology, keeps_feature,
-};
+use crate::model::{DocumentData, Feature, Provenance, SeqKind, Sequence, Topology, keeps_feature};
 
 /// Solapamiento mínimo que se busca por defecto.
 pub const DEFAULT_MIN_OVERLAP: usize = 15;
@@ -685,10 +684,7 @@ pub fn assemble_designed(
 
         let overlap = &left[left.len() - overlap_len..];
 
-        if !overlap
-            .bytes()
-            .all(|base| matches!(base.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T'))
-        {
+        if !is_acgt(&overlap.to_ascii_uppercase()) {
             return Err(AssemblyError::InvalidDesignedOverlap {
                 message: trf!(
                     "the overlap taken from fragment {} contains bases other than A, C, G and T",
@@ -788,26 +784,23 @@ fn mapped_features(sequence: &Sequence, orientation: Orientation, offset: usize)
             if !keeps_feature(&feature.ranges, &ranges) {
                 return None;
             }
+            if matches!(orientation, Orientation::Reverse) {
+                // Mantiene el orden de lectura, como `Feature::mirrored`.
+                ranges.reverse();
+            }
 
             Some(Feature {
                 name: feature.name.clone(),
                 kind: feature.kind.clone(),
                 strand: match orientation {
                     Orientation::Forward => feature.strand,
-                    Orientation::Reverse => flip_strand(feature.strand),
+                    Orientation::Reverse => feature.strand.flip(),
                 },
                 ranges,
                 qualifiers: feature.qualifiers.clone(),
             })
         })
         .collect()
-}
-
-fn flip_strand(strand: Strand) -> Strand {
-    match strand {
-        Strand::Forward => Strand::Reverse,
-        Strand::Reverse => Strand::Forward,
-    }
 }
 
 /// Construye el documento lineal del producto.
@@ -861,6 +854,7 @@ pub(crate) fn product_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Strand;
 
     fn dna(name: &str, residues: &str) -> Sequence {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
@@ -1657,6 +1651,19 @@ mod tests {
         let mapped = mapped_features(&sequence, Orientation::Reverse, 5);
 
         assert_eq!(mapped[0].ranges, crate::model::single_range(12..12));
+    }
+
+    #[test]
+    fn reverse_mapping_keeps_multirange_reading_order() {
+        let mut sequence = dna("s", &"A".repeat(20));
+        let mut multi = feature("multi", 0, 3, Strand::Forward);
+        multi.ranges.push(10..13);
+        sequence.features.push(multi);
+
+        let mapped = mapped_features(&sequence, Orientation::Reverse, 0);
+
+        assert_eq!(mapped[0].ranges, vec![7..10, 17..20]);
+        assert_eq!(mapped[0].strand, Strand::Reverse);
     }
 
     #[test]

@@ -15,28 +15,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
         return;
     }
 
-    if document.search.dirty && document.pending.is_none() {
-        let from = document
-            .view
-            .selection(document.data.sequence.len())
-            .map(|span| span.start)
-            .or(document.view.caret)
-            .unwrap_or(0);
-
-        document.search.refresh(
-            &document.derived.display_sequence,
-            &document.derived.digest,
-            from,
-        );
-
-        if document.search.jump {
-            document.search.jump = false;
-
-            if let Some(index) = document.search.current {
-                document.goto_hit(index);
-            }
-        }
-    }
+    document.refresh_search();
 
     let ctx = ui.ctx().clone();
 
@@ -61,11 +40,15 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
             ui.set_min_width(width.min(320.0));
 
             ui.horizontal(|ui| {
-                for (mode, label) in [
+                let mut modes = vec![
                     (Mode::Sequence, tr!("Sequence", "Secuencia")),
                     (Mode::Enzyme, tr!("Enzyme", "Enzima")),
                     (Mode::Feature, tr!("Feature", "Feature")),
-                ] {
+                ];
+                if !document.data.primers.is_empty() {
+                    modes.push((Mode::Primer, tr!("Primer", "Primer")));
+                }
+                for (mode, label) in modes {
                     if ui
                         .selectable_value(&mut document.search.mode, mode, label)
                         .changed()
@@ -74,6 +57,15 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document, view_rect: Rect) {
                     }
                 }
             });
+
+            if document.search.mode == Mode::Sequence
+                && document.derived.display_sequence.kind == SeqKind::Protein
+            {
+                ui.weak(tr!(
+                    "Protein search: exact text, one strand, no IUPAC codes.",
+                    "Búsqueda en proteínas: texto exacto, una hebra, sin códigos IUPAC."
+                ));
+            }
 
             ui.horizontal(|ui| {
                 // La búsqueda en proteínas es texto exacto, sin códigos ambiguos.
@@ -197,11 +189,69 @@ fn not_a_sequence(query: &str, mode: Mode, kind: SeqKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn names_typed_in_sequence_mode_are_flagged() {
         assert!(not_a_sequence("lacZ", Mode::Sequence, SeqKind::Dna));
         assert!(!not_a_sequence("AC GT", Mode::Sequence, SeqKind::Dna));
         assert!(!not_a_sequence("lacZ", Mode::Feature, SeqKind::Dna));
+    }
+
+    #[test]
+    fn primer_mode_appears_only_with_primers() {
+        let mut doc = Document::new(crate::model::Sequence::new_empty(SeqKind::Dna));
+        doc.search.open = true;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, doc: &mut Document| {
+                    let rect = ui.max_rect();
+                    show(ui, doc, rect);
+                },
+                doc,
+            );
+        harness.run();
+        harness.get_by_label("Feature");
+        assert!(harness.query_by_label("Primer").is_none());
+
+        harness
+            .state_mut()
+            .data
+            .primers
+            .push(crate::model::primer::Primer {
+                name: "p".to_owned(),
+                sequence: "ACGTAC".to_owned(),
+                tail_len: 0,
+                color: None,
+            });
+        harness.run();
+        harness.get_by_label("Primer");
+    }
+
+    #[test]
+    fn protein_search_shows_its_limit() {
+        let note = "Protein search: exact text, one strand, no IUPAC codes.";
+        let build = |kind| {
+            let mut doc = Document::new(crate::model::Sequence::new_empty(kind));
+            doc.search.open = true;
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(700.0, 400.0))
+                .with_context_setup(crate::ui::fonts::setup)
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    |ui, doc: &mut Document| {
+                        let rect = ui.max_rect();
+                        show(ui, doc, rect);
+                    },
+                    doc,
+                );
+            harness.run();
+            harness
+        };
+        build(SeqKind::Protein).get_by_label(note);
+        assert!(build(SeqKind::Dna).query_by_label(note).is_none());
     }
 }

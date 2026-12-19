@@ -1,0 +1,114 @@
+# Revisión final de paridad con SnapGene (solo lectura, 2026-12-18)
+
+Contrastado con `src/` mediante grep. Fases 9-12 están en el árbol de trabajo sin commitear (`git status`: `analysis/fold.rs`, `codon_usage.rs`, `ui/structure_page.rs`, `ui/codon_tools.rs` sin seguimiento); el último commit es `2689f59` (fase 8). Todo lo que marco "hecha" lo he visto en código, no en los specs.
+
+## A) Tabla funcional (cada línea del `todo`)
+
+| Línea del `todo` | Estado | Evidencia | Falta / tamaño |
+|---|---|---|---|
+| Restriction Cloning | parcial | `analysis/cloning/restriction_clone.rs`, `ligate.rs`, `ends.rs`, `ui/cloning_page.rs` | un solo inserto, sin fosfatasa/quinasa, digestiones parciales, autoligación (declarado en `cloning_page.rs:430`). M |
+| Gateway Cloning | hecha | `analysis/cloning/gateway.rs` (38 K), `ui/recombination_page.rs` | attB1-4 solo (declarado) |
+| Gibson Assembly | hecha | `analysis/overlap.rs:108` `HomologyMethod::Gibson`, producto circular (fase 2) | — |
+| NEBuilder HiFi | hecha | mismo enum, `:126-138` | las 3 químicas difieren solo en longitud mínima de solapamiento y consejo de Tm; declarado en UI |
+| In-Fusion | hecha | mismo enum | idem |
+| TA & GC Cloning | hecha | `analysis/cloning/overhang_clone.rs` | — |
+| TOPO Cloning | hecha | `overhang_clone.rs:16` `DIRECTIONAL_PREFIX = "CACC"`, aviso de fase en `:188` | sin variantes Cre/loxP (descartado) |
+| Golden Gate | hecha | `analysis/cloning/golden_gate.rs` (25 K), `ui/golden_gate_page.rs` | sin puntuaciones de fidelidad publicadas (descartado por datos) |
+| Design primers | hecha | `analysis/primer_design.rs`, dímeros/horquillas en `analysis/oligo.rs` | — |
+| **Primers automáticos para procedimientos de clonación** | **ausente** | grep "design" en `cloning_page.rs`/`golden_gate_page.rs`/`recombination_page.rs` → nada; `cloning_page.rs:430` dice "no se cubre … diseño de primers". Solo hay colas manuales (`analysis/tails.rs`) y primers de overlap (`assembly_primers.rs`) | **M** |
+| Anneal two oligos | hecha | `analysis/cloning/anneal_oligos.rs`, `ui/anneal_dialog.rs` | — |
+| Simulate PCR / overlap PCR / mutagénesis dirigida | hecha | `analysis/pcr.rs`, `overlap.rs`, `ui/mutagenesis.rs` | — |
+| Codon modification por uso de codones | hecha | `analysis/codon_usage.rs`, `ui/codon_tools.rs`, tablas en `settings.json` | no se envía ninguna tabla (decisión); calcular tabla desde los CDS del usuario: diferido. S |
+| Silent mutagenesis de sitios | hecha | `analysis/silent.rs` | ventana de ≤3 codones, comprobación local |
+| Conjuntos predefinidos (por compañía o cortador) | parcial | conjuntos integrados + de usuario en `ui/settings.rs`; `Enzyme` (`restriction.rs:121-129`) solo tiene `name/site/top/bottom/rc` | **no existe el campo proveedor** → no hay sets "por compañía". S-M |
+| Crear conjuntos propios | hecha | `settings.rs`, import/export de texto | ventana "Gestionar conjuntos…" diferida |
+| Información detallada de enzima | parcial | nombre, sitio, extremos, columna Metilación | sin proveedores, isoesquizómeros, buffers, temperatura, actividad estrella. S-M |
+| Sensibilidad a metilación + prevención de errores | parcial con salvedad | `analysis/methylation.rs`, bloqueo aplicado en `cloning/fragments.rs:25-38`, gel y digest | `assets/enzymes/methylation.json` solo modela `s(ol)`→dañado e `i`→no afectado: **hoy ningún enzima queda realmente bloqueado en la app**; el bloqueo solo se prueba con tablas de fixture. Bloqueado por datos |
+| Gestión de carpetas/proyecto dentro de la app | parcial | `OpenFolder` + `ToggleProjectPanel` (`commands.rs:54`) | sin árbol de proyecto ni operaciones por lotes; **descartado a propósito** (plan §"Deliberately not planned") |
+| Importar formatos con anotaciones y notas | parcial | `formats/`: FASTA, GenBank, EMBL, GFF3, `.dna`, `.ab1`, FASTQ, `.ape` | ver siguiente bloque |
+| Exportar a formatos estándar | hecha | `export.rs:27` `EXPORT_FILTERS` = GenBank, EMBL, GFF3, FASTA (+CSV de primers) | round-trip de primers/notas incompleto. S |
+| 23 formatos de importación | mayoría descartada a propósito | presentes: GenBank/DDBJ, EMBL(ENA), ApE (como GenBank) | **Alignment formats: solo escritura** (`msa_results_page.rs` escribe FASTA/Clustal/PHYLIP, no los lee) → **S**; **Swiss-Prot ausente** → **S**; los 18 binarios restantes descartados sin ficheros de muestra (plan fase 7) |
+| Simular y guardar geles | hecha | `analysis/gel.rs`, PNG en `digest_ui.rs` | — |
+| Simular digestión / PCR en el gel | hecha | `gel.rs`, carriles de PCR | movilidad superenrollada rechazada a propósito |
+| Colección amplia de marcadores de PM | parcial | 6 escaleras, sin fuente citada | bloqueado por datos (NEB devuelve 403) |
+| Crear y editar features | hecha | `CreateFeature` (`commands.rs:68`), `feature_editor.rs`, borrado en `feature_menu.rs` | — |
+| Anotación automática | hecha | `features/matcher.rs` + 53 entradas | biblioteca pequeña (S, continuo) |
+| Tipos de feature propios | hecha | `settings.rs:345` `custom_kind_color`, `:363` `custom_kind_names`, `settings_window.rs` | — |
+| Anotar features nuevas a mano | hecha | crear desde selección | — |
+| Numeración sofisticada de traducciones | ausente | grep sin resultados | descartado a propósito (nicho) |
+| Salto ribosómico | ausente | solo `RibosomeBindingSite` en `features/library.rs:16` | descartado a propósito |
+| Ver y editar features traducidas | hecha | `analysis/translate.rs`, `codons.rs` | — |
+| ORFs | hecha | `analysis/orf.rs`, `orf_score.rs` | apagado >1 Mbp (declarado) |
+| Traducción de toda la secuencia | hecha | 1/3/6 marcos en `display_panel.rs`, `draw_frames` por ventana visible | no persistido en `.grsx` |
+| **Comprobar marcos de lectura para fusiones génicas** | **ausente** | grep sin ruta de "fusion frame check" | **S-M** |
+| Make Protein | hecha | `MakeProteinDocument` (`commands.rs:63`) | desde selección en hebra inversa: diferido |
+| Reverse Translate | hecha | `analysis/reverse_translate.rs` (frecuente/aleatorio/degenerado) | — |
+| Alinear lecturas con una referencia | hecha | `analysis/sequencing/reference.rs:82` `align_read`, `:105` cancelable, `ui/read_comparison_page.rs` | — |
+| Verificar clonación o mutagénesis | parcial | existen comparación de lecturas y alineamiento, pero no hay "verificar contra esta construcción" en un clic | **S** |
+| Alinear cDNA a un cromosoma | ausente | sin alineamiento con huecos de intrón | L, pregunta abierta al dueño |
+| Pairwise y MSA de ADN y proteína | hecha | `analysis/alignment.rs`, `msa.rs`, matriz de identidad (`msa_results_page.rs:224`) | — |
+| Clustal Omega / MAFFT / MUSCLE / T-Coffee | descartada a propósito | binarios externos | — |
+| Contig assembly (CAP3) | parcial / **no verificado** | `sequencing/consensus.rs:321` alinea varias lecturas contra una plantilla semilla | no hay ensamblado de contigs *de novo* de ≥3 lecturas Sanger. M |
+| Múltiples vistas de ADN/ARN/proteína | hecha | pestañas Mapa, Secuencia, Features, Enzimas, Primers, Estructura, Historial (`DocTab`) | — |
+| Secuencias grandes (cromosomas) | parcial | medido fluido hasta 50 Mbp (fase 11) | digest/ORF apagados >1 Mbp; techo f32 ~20 Mbp es **estimación analítica, no medida**; 1 Gbp descartado (XL) |
+| Editar ADN, ARN y proteína | hecha | `ui/edit_input.rs`, `model/edit.rs` | — |
+| Colorear secuencias | hecha | `display_panel.rs:622` `BaseColors::{Hydrophobicity,Charge}` + nucleótido | no persistido |
+| Visualizar %G+C | hecha | panel GC | — |
+| Estructura secundaria ssDNA/ssRNA/oligo | parcial | `analysis/fold.rs` (Zuker MFE), `oligo.rs`, `ui/structure_page.rs` | **ARN rechazado** (falta set de parámetros publicado); tablas de bucle marcadas `UNVERIFIED`; ≤600 nt para alternativas |
+| Undo completo | hecha | `model/edit.rs` + primers y topología en `History` | no cubre ajustes de visualización ni selección (correcto) |
+| Historial gráfico del producto | hecha | `ui/history_page.rs` (5 tests), ancestros embebidos en `.grsx`, "Trim" | — |
+| Colores de historial | ausente | grep sin resultados | S, pero necesita procedencia por base. Diferido |
+| Collections | ausente | grep "collection" solo da claves de GenBank y `std::collections` | diferido por diseño (los documentos viven dentro de `.grsx`). M |
+| Buscar ADN/ARN/proteína | hecha con límite | `analysis/search.rs` | en proteína: texto exacto, una hebra, sin IUPAC, **y la UI no lo dice**. S |
+| Buscar enzimas, features o primers | hecha | `search.rs:9-15` `Mode::{Sequence,Enzyme,Feature,Primer}` | — |
+| Multiplataforma Windows/macOS/Ubuntu | parcial / **no verificado** | matriz en `.github/workflows/ci.yml` (modificado, sin commitear) | nunca ejecutada en GitHub (fase 12 lo admite) |
+| Modo visor sin activación | descartada a propósito | la app es libre | — |
+
+## B) UI/UX
+
+Lo que está bien y no hace falta tocar: coherencia de menús (tests `menu_labels_are_unique`, `menu_shortcuts_are_unique`, `toolbar_commands_have_icons_and_a_menu_entry` en `commands.rs:458-500`); tema claro/oscuro/sistema con tests de contraste (`ui/theme.rs`, `theme_contrast_tests.rs`); modales que se quedan el teclado (`shortcuts::modal_open`); drag-and-drop de archivos a la ventana (`app/documents.rs:499`, con test); cobertura de test por pantalla nueva (map_export 12, codon_tools 7, recombination 7, golden_gate 5, cloning 5, history 5, structure 2; la más floja es `anneal_dialog.rs` con 1).
+
+Huecos, por orden de molestia:
+
+1. **Los atajos de edición solo funcionan en la pestaña Secuencia.** `Ctrl+Z/Y`, `Ctrl+C` y `Ctrl+A` se leen en `edit_input.rs:40-70` y `sequence_page.rs:200-220`, pero `commands::shortcut_action` (`commands.rs:417`) solo despacha New/Open/Find/Export/Settings/CloseTab/Quit (+save). Grep: no hay `Event::Copy` ni `Key::Z` en `mapview.rs`, `features_page.rs`, `digest_ui.rs`, `primers_page.rs` ni `app/layout.rs`. En Mapa/Features/Enzimas/Primers/Estructura/Historial el menú Editar los muestra habilitados y con atajo, y la tecla no hace nada.
+2. **Menú Ayuda vacío**: `titlebar.rs:245-248` solo pinta la versión. Sin "Atajos de teclado", sin "Acerca de", sin licencia.
+3. **32 de los 45 comandos no tienen atajo** (`Command::shortcut`, `commands.rs:260-277`), incluidas las seis vistas; SnapGene usa Ctrl+1..n para cambiar de vista.
+4. **Sin impresión ni PDF**: grep de `print`/`imprim` no encuentra ninguna ruta de impresión. SnapGene imprime mapa y secuencia. PDF del mapa diferido en la fase 8.
+5. **Drag-and-drop limitado** a archivos soltados en la ventana: no se arrastran fragmentos ni documentos entre paneles (reordenación de pestañas: no verificada).
+6. **Literales sin `tr!`**: `digest_ui.rs:740` `ui.label("PCR:")`, `primers_page.rs:597` `"Oligo"` y `:606` `"Na⁺/K⁺"`, y `window_frame.rs:320` `ui.button("Behind")` (parece resto de depuración). El resto de los `label("")`/`"—"`/`".."` son símbolos y están bien.
+7. **Accesibilidad**: hay `widget_info` en los botones compartidos (`layout.rs:62` y `:97`, `newseq.rs:73`, `history_page.rs:186`) y un test de `accesskit_node().is_disabled()` (`display_panel.rs:702`), pero los lienzos (mapa, vista de secuencia, cromatograma, gel, diagrama de arcos) no exponen nada a AccessKit ni tienen navegación por teclado. Es el hueco grande y no cabe en una tarea S/M.
+8. **Estados vacíos**: la secuencia vacía sí lo tiene (`sequence_page.rs:152-158`). No verificado para Features/Primers/Enzimas/Estructura/Historial.
+9. **Mensajes engañosos ya documentados y no corregidos** (de `feature-gaps.md` §6; no revalidados hoy uno por uno): PNG del gel recortado en silencio (`digest_ui.rs:467`), PHYLIP corta nombres a 10 caracteres sin desambiguar, Newick del árbol guía UPGMA exportado sin la salvedad dentro del fichero.
+10. **9 snapshots wgpu fallan en la máquina del dueño** y nunca se han regenerado, así que "sin cambios de snapshot" no sirve hoy como criterio de aceptación.
+
+## C) Ocho mejoras implementables ahora (todas S o M, sin datos externos)
+
+1. **(S) Atajos de edición globales.** Añadir `Undo, Redo, Copy, SelectAll` al bucle de `commands::shortcut_action`, guardados por `st.tab != Some(DocTab::Sequence)` para no duplicar con `edit_input`. Tareas: ampliar el array de `shortcut_action`; añadir el guard; nada más. Tests: `undo_shortcut_works_outside_the_sequence_tab`, `sequence_tab_does_not_double_undo`, `copy_shortcut_on_the_map_tab`.
+2. **(S) Ctrl+1..6 para las seis vistas.** Seis constantes en `shortcuts.rs`, seis ramas en `Command::shortcut`, despachar en `shortcut_action` (el menú Ver ya pinta el atajo solo). Tests: `view_shortcuts_are_unique` (reutiliza `menu_shortcuts_are_unique`), `ctrl_1_selects_the_map_tab`, `view_shortcuts_need_a_document`.
+3. **(S) Menú Ayuda real.** "Atajos de teclado…" abre una ventana generada recorriendo `FILE_MENU…TOOLS_MENU` con `Command::label` + `format_shortcut` (cero texto nuevo que traducir) y "Acerca de" con versión, licencia GPL y la cita de Roberts et al. que el plan pide para las enzimas. Tests: `help_window_lists_every_command_with_a_shortcut`, `help_window_closes_with_escape`.
+4. **(S) Traducir los literales sueltos y quitar el botón "Behind".** `digest_ui.rs:740`, `primers_page.rs:597/606`, `window_frame.rs:320`. Test: `primers_table_headers_differ_between_languages` (compara la etiqueta en EN y ES con `i18n::set_lang`).
+5. **(S) Isoesquizómeros calculados, no importados.** Derivarlos del propio catálogo (mismo sitio de reconocimiento y mismos cortes `top`/`bottom`) y mostrarlos en la información de enzima: cubre parte de "View detailed enzyme information" sin tocar REBASE. Tests: `isoschizomers_are_computed_from_the_table`, `an_enzyme_without_isoschizomers_shows_none`, `isoschizomers_are_symmetric`.
+6. **(S) "Verificar contra esta construcción".** Un botón en `read_comparison_page.rs` que alinea la lectura contra el documento activo con `reference::align_read_cancellable` y emite el informe que ya existe (`diffs_to_csv`). Cierra la línea "Verify cloning or mutagenesis". Tests: `verify_against_active_document_reports_one_substitution`, `verify_is_disabled_without_a_nucleotide_document`, `verify_respects_the_budget_check`.
+7. **(M) Diseño automático de primers para la clonación por restricción.** Reutiliza `primer_design.rs` + `tails.rs`: con el vector, el inserto y las enzimas ya elegidos en `cloning_page.rs`, propone la pareja con cola `espaciador + sitio`, avisa si el sitio ya aparece dentro del inserto y respeta la ventana de Tm existente. Es la única línea del `todo` completamente ausente dentro de un área ya construida. Tareas: función en `analysis/cloning/` que tome `(inserto, enzima_5, enzima_3)`; pestaña "Primers" en `cloning_page`; insertar los primers en el documento con el camino existente. Tests: `cloning_primers_carry_the_chosen_sites`, `cloning_primers_warn_when_the_site_is_internal`, `cloning_primers_respect_the_tm_window`, `cloning_primers_are_undoable`.
+8. **(S) Decir en la UI los dos límites que hoy engañan.** Nota junto al modo de búsqueda de proteína (texto exacto, una hebra, sin IUPAC, `search.rs:133`) y una línea de comentario dentro del Newick exportado diciendo que es el árbol guía UPGMA y no una filogenia. Tests: `protein_search_shows_its_limit`, `newick_export_states_it_is_a_guide_tree`.
+
+## Lo que se deja fuera y por qué
+
+- **Marcadores de gel adicionales** — bloqueado por datos: ninguna hoja de datos verificada (NEB devuelve 403). Necesita que el dueño aporte URL/catálogo.
+- **ARN en estructura secundaria y las tablas de bucle `UNVERIFIED`** — bloqueado por datos: falta un set de parámetros publicado (SantaLucia & Hicks 2004 para ADN, uno de ARN para ARN).
+- **Proveedores y sensibilidad real a metilación (ningún enzima se bloquea hoy)** — bloqueado por licencia: REBASE sin confirmar; la tabla de Promega nunca dice "bloqueado".
+- **Los 18 importadores binarios** (Clone Manager, Vector NTI, MacVector, …) — sin ficheros de muestra; adivinar un formato binario está prohibido por el propio plan.
+- **Alineadores externos y CAP3** — binarios separados, fuera del alcance declarado.
+- **PDF del mapa** — necesita las anchuras AFM de Helvetica de fuente primaria; hoy se imprime el SVG desde el navegador.
+- **Impresión nativa** — eframe no la ofrece; sería una ruta propia de paginación (M-L).
+- **1 Gbp y el techo f32 de coordenadas** — XL.
+- **cDNA a cromosoma con intrones** — L, y el propio plan lo tiene como pregunta abierta.
+- **Collections** — exige cambiar cómo viven los documentos (hoy dentro de `.grsx`), M y con decisión de diseño pendiente.
+- **Colores de historial** — requiere procedencia por base, que no se registra.
+- **Numeración de traducciones y salto ribosómico** — descartados a propósito por nicho.
+- **Accesibilidad de los lienzos** (mapa, secuencia, cromatograma) — el hueco mayor de UX, pero M-L; no cabe en esta tanda.
+- **CI de Windows/macOS** — ya configurado, pendiente de ejecutarse en GitHub; no verificable desde aquí.
+- **Contig *de novo* de ≥3 lecturas Sanger** — M, heurística propia; menos valor que las ocho de arriba.
+
+---
+No comprobado: no ejecuté `cargo check`/`cargo test` ni abrí la app, así que "parcial/hecha" se apoya solo en lectura de código; no revalidé uno por uno los seis fallos de `feature-gaps.md` §6 ni revisé los estados vacíos de Features/Primers/Enzimas/Estructura/Historial. Riesgo que debes conocer: las fases 9-12 están sin commitear, así que esta revisión describe el árbol de trabajo, no `dev`; y la columna de metilación promete una protección que hoy no bloquea ningún enzima real.

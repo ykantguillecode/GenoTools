@@ -3,8 +3,9 @@
 use std::cmp::Reverse;
 use std::sync::atomic::AtomicBool;
 
-use crate::analysis::alignment::{self, AlignmentConfig, AlignmentMode, SubstitutionMatrix};
-use crate::analysis::iupac::reverse_complement;
+use crate::analysis::alignment;
+use crate::analysis::iupac::{self, reverse_complement};
+use crate::analysis::sequencing::CONFIG;
 use crate::analysis::sequencing::kit;
 use crate::analysis::sequencing::report::ConsensusSequence;
 
@@ -16,17 +17,7 @@ const MIN_SPAN: f32 = 0.3;
 const MAX_ROUNDS: usize = 4;
 const STRAND_TRIM: f32 = 0.2;
 const SEED_K: usize = 11;
-// Puntuación tipo nanopore (minimap2 map-ont): los indels de 1 pb son el error más común.
-pub(super) const CONFIG: AlignmentConfig = AlignmentConfig {
-    matrix: SubstitutionMatrix {
-        match_score: 2,
-        mismatch_score: -4,
-        full: None,
-    },
-    gap_open: 4,
-    gap_extend: 2,
-    mode: AlignmentMode::SemiGlobal,
-};
+/// Orden A,C,G,T a propósito (índice en los conteos del pileup); no es el T,C,A,G de `translate::base_code`.
 const BASES: [u8; 4] = *b"ACGT";
 
 /// Muestra de depósito (reservoir) determinista, para que la memoria no crezca con el archivo.
@@ -433,33 +424,16 @@ fn call(pile: &Pile) -> Called {
     called
 }
 
-/// IUPAC ambiguity codes for mixed bases.
+/// IUPAC ambiguity codes for mixed bases; anything that is not a pair of ACGT bases is `N`.
 fn iupac_ambiguity(b1: char, b2: char) -> char {
-    use std::collections::HashSet;
-    let mut bases = HashSet::new();
-    bases.insert(b1);
-    bases.insert(b2);
-    match bases.len() {
-        1 => b1,
-        2 => {
-            if bases.contains(&'A') && bases.contains(&'G') {
-                'R'
-            } else if bases.contains(&'C') && bases.contains(&'T') {
-                'Y'
-            } else if bases.contains(&'G') && bases.contains(&'C') {
-                'S'
-            } else if bases.contains(&'A') && bases.contains(&'T') {
-                'W'
-            } else if bases.contains(&'G') && bases.contains(&'T') {
-                'K'
-            } else if bases.contains(&'A') && bases.contains(&'C') {
-                'M'
-            } else {
-                'N'
-            }
-        }
-        _ => 'N',
+    if b1 == b2 {
+        return b1;
     }
+    let is_base = |b: char| b.is_ascii() && BASES.contains(&(b as u8));
+    if !is_base(b1) || !is_base(b2) {
+        return 'N';
+    }
+    iupac::letter(iupac::mask(b1 as u8) | iupac::mask(b2 as u8))
 }
 
 #[cfg(test)]
@@ -474,5 +448,142 @@ mod tests {
         shift_gaps_right(&mut query, &mut target);
 
         assert_eq!(&query, b"AAA-C");
+    }
+
+    const TEMPLATE: &str = "ACGTTGCAAGCTTCGAGGATCCTAGC";
+
+    fn read(sequence: &str, strand: usize) -> Read {
+        Read {
+            sequence: sequence.to_owned(),
+            quality: vec![30; sequence.len()],
+            strand,
+        }
+    }
+
+    fn column(counts: [u32; 5], strand_depth: [u32; 2]) -> Column {
+        Column {
+            counts,
+            qual: [
+                counts[0] * 30,
+                counts[1] * 30,
+                counts[2] * 30,
+                counts[3] * 30,
+            ],
+            depth: counts.iter().sum(),
+            strand_depth,
+            ins: Vec::new(),
+        }
+    }
+
+    fn pile_of(cols: Vec<Column>) -> Pile {
+        Pile {
+            cols,
+            used: 0,
+            strand_used: [0; 2],
+        }
+    }
+
+    #[test]
+    fn iupac_ambiguity_names_each_pair_and_falls_back_to_n() {
+        for (a, b, code) in [
+            ('A', 'G', 'R'),
+            ('C', 'T', 'Y'),
+            ('G', 'C', 'S'),
+            ('A', 'T', 'W'),
+            ('G', 'T', 'K'),
+            ('A', 'C', 'M'),
+        ] {
+            assert_eq!(iupac_ambiguity(a, b), code);
+            assert_eq!(iupac_ambiguity(b, a), code);
+        }
+        assert_eq!(iupac_ambiguity('C', 'C'), 'C');
+        // `-` y `N` no son bases: no forman un código de dos bases.
+        assert_eq!(iupac_ambiguity('A', '-'), 'N');
+        assert_eq!(iupac_ambiguity('N', 'G'), 'N');
+        assert_eq!(iupac_ambiguity('-', 'N'), 'N');
+    }
+
+    #[test]
+    fn pileup_counts_matching_reads_and_skips_unrelated_ones() {
+        let cancel = AtomicBool::new(false);
+        let reads = [
+            read(TEMPLATE, 0),
+            read(TEMPLATE, 1),
+            read("TTTTTTTTTTTTTTTTTTTTTTTTTT", 0),
+        ];
+
+        let pile = pileup(TEMPLATE, &reads, &cancel).unwrap();
+
+        assert_eq!(pile.used, 2);
+        assert_eq!(pile.strand_used, [1, 1]);
+        assert_eq!(pile.cols.len(), TEMPLATE.len());
+        assert!(
+            pile.cols
+                .iter()
+                .all(|c| c.depth == 2 && c.strand_depth == [1, 1])
+        );
+        // La primera columna es una A en las dos lecturas.
+        assert_eq!(pile.cols[0].counts, [2, 0, 0, 0, 0]);
+
+        assert_eq!(call(&pile).sequence, TEMPLATE);
+    }
+
+    #[test]
+    fn pileup_returns_none_when_cancelled() {
+        let cancel = AtomicBool::new(true);
+
+        assert!(pileup(TEMPLATE, &[read(TEMPLATE, 0)], &cancel).is_none());
+    }
+
+    #[test]
+    fn call_marks_a_split_column_with_an_iupac_code() {
+        // A:4, G:2 -> gana A, pero G pasa el 20 % del recuento principal.
+        let called = call(&pile_of(vec![column([4, 0, 2, 0, 0], [3, 3])]));
+
+        assert_eq!(called.sequence, "A");
+        assert_eq!(called.ambiguities, ['R']);
+        assert_eq!(called.coverage, [6]);
+
+        // A:10, G:1 -> la segunda base no llega al 20 %: sin ambigüedad.
+        let called = call(&pile_of(vec![column([10, 0, 1, 0, 0], [5, 6])]));
+
+        assert_eq!(called.ambiguities, ['A']);
+    }
+
+    #[test]
+    fn call_handles_deletions_and_columns_without_bases() {
+        // Mayoría de deleciones: la columna no aporta base.
+        let called = call(&pile_of(vec![column([1, 0, 0, 0, 3], [2, 2])]));
+        assert!(called.sequence.is_empty());
+
+        // Sin recuentos pero con profundidad: solo había N.
+        let mut only_n = column([0; 5], [1, 0]);
+        only_n.depth = 1;
+        let called = call(&pile_of(vec![only_n]));
+        assert_eq!(called.sequence, "N");
+        assert_eq!(called.ambiguities, ['N']);
+        assert_eq!(called.quality, [0.0]);
+
+        // Sin profundidad la columna se salta.
+        assert!(call(&pile_of(vec![Column::default()])).sequence.is_empty());
+    }
+
+    #[test]
+    fn call_inserts_a_base_only_when_most_reads_carry_it() {
+        let mut first = column([4, 0, 0, 0, 0], [2, 2]);
+        first.ins = vec![([0, 0, 3, 0], [0, 0, 90, 0])];
+        let next = column([4, 0, 0, 0, 0], [2, 2]);
+
+        assert_eq!(
+            call(&pile_of(vec![first.clone(), next.clone()])).sequence,
+            "AGA"
+        );
+
+        first.ins = vec![([0, 0, 2, 0], [0, 0, 60, 0])];
+        assert_eq!(call(&pile_of(vec![first.clone(), next])).sequence, "AA");
+
+        // Tras la última columna no se insertan bases.
+        first.ins = vec![([0, 0, 4, 0], [0, 0, 120, 0])];
+        assert_eq!(call(&pile_of(vec![first])).sequence, "A");
     }
 }

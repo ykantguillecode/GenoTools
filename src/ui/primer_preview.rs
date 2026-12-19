@@ -504,7 +504,7 @@ impl<'a> PrimerPreview<'a> {
 
                 draw_ruler(painter, &block, top, ruler_h, &small, weak);
 
-                draw_strands(painter, seq, &block, &font, text_color, weak);
+                draw_strands(painter, seq, &block, &font, text_color, weak, None);
 
                 let right = block.x_end(block.end) + 8.0;
 

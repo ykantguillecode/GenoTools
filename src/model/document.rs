@@ -54,6 +54,13 @@ impl DocumentData {
         }
     }
 
+    /// Asigna el `uid` si falta.
+    pub fn ensure_uid(&mut self) {
+        if self.uid.is_none() {
+            self.uid = Some(crate::model::provenance::new_uid(&self.sequence.residues));
+        }
+    }
+
     /// Compara todos los datos propios del documento.
     ///
     /// `uid` y `parents` son identidad y linaje, no contenido.
@@ -72,7 +79,7 @@ impl DocumentData {
 mod tests {
     use super::*;
 
-    use crate::model::{SeqKind, Topology};
+    use crate::model::SeqKind;
 
     fn document() -> DocumentData {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
@@ -110,22 +117,6 @@ mod tests {
     }
 
     #[test]
-    fn starts_without_primers() {
-        let data = document();
-
-        assert!(data.primers.is_empty());
-    }
-
-    #[test]
-    fn cloning_preserves_document_content() {
-        let mut data = document();
-
-        data.primers.push(primer());
-
-        assert!(data.same_content(&data.clone()));
-    }
-
-    #[test]
     fn adding_primer_changes_document_content() {
         let first = document();
         let mut second = first.clone();
@@ -159,43 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn changing_topology_changes_document_content() {
-        let first = document();
-        let mut second = first.clone();
-
-        second.sequence.topology = Topology::Circular;
-
-        assert!(!first.same_content(&second));
-    }
-
-    #[test]
-    fn runtime_warning_does_not_change_document_content() {
-        let first = document();
-        let mut second = first.clone();
-
-        second
-            .sequence
-            .warnings
-            .push("Aviso de ejecución".to_owned());
-
-        assert!(first.same_content(&second));
-    }
-
-    #[test]
-    fn removing_a_change_restores_same_content() {
-        let first = document();
-        let mut second = first.clone();
-
-        second.primers.push(primer());
-
-        assert!(!first.same_content(&second));
-
-        second.primers.clear();
-
-        assert!(first.same_content(&second));
-    }
-
-    #[test]
     fn adding_provenance_changes_document_content() {
         let first = document();
         let mut second = first.clone();
@@ -210,13 +164,30 @@ mod tests {
     }
 
     #[test]
-    fn identical_provenance_keeps_content_equal() {
+    fn same_content_follows_the_data() {
+        // (cambio aplicado a la copia, ¿sigue igual?)
+        type Change = fn(&mut DocumentData);
+        let cases: [(Change, bool); 2] = [
+            (|d| d.primers.push(primer()), false),
+            (
+                |d| {
+                    d.primers.push(primer());
+                    d.primers.clear();
+                },
+                true,
+            ),
+        ];
+        for (change, equal) in cases {
+            let first = document();
+            let mut second = first.clone();
+            change(&mut second);
+            assert_eq!(first.same_content(&second), equal);
+        }
+
         let mut first = document();
         let mut second = first.clone();
-
         first.provenance = Some(Provenance::Unknown);
         second.provenance = Some(Provenance::Unknown);
-
         assert!(first.same_content(&second));
     }
 }

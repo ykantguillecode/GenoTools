@@ -19,6 +19,8 @@ flate2 = "1.0"
 openreadout-ce = "0.4"
 openreadout-core = "0.4"
 egui_dnd = "0.18"
+# shortcut: subsetter fijado a 0.2.2 (sin variable-fonts/write-fonts); volver a fijar tras cargo update.
+svg2pdf = { version = "0.13.0", default-features = false, features = ["text"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dark-light = "3.0"

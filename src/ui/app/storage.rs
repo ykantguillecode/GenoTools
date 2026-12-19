@@ -34,18 +34,6 @@ pub(super) fn read_project_files(folder: &Path) -> Result<Vec<(PathBuf, bool)>, 
     Ok(files)
 }
 
-pub(crate) fn config_path(name: &str) -> Option<PathBuf> {
-    #[cfg(not(test))]
-    let directory = dirs::config_dir()?.join("genotools");
-    // Los tests nunca leen ni escriben la configuración real del usuario.
-    #[cfg(test)]
-    let directory = std::env::temp_dir().join(format!("genotools-test-{}", std::process::id()));
-
-    std::fs::create_dir_all(&directory).ok()?;
-
-    Some(directory.join(name))
-}
-
 pub(super) fn parse_path_list(text: &str) -> Vec<PathBuf> {
     text.lines()
         .map(PathBuf::from)
@@ -68,25 +56,7 @@ pub(super) fn load_recent_sessions() -> Vec<PathBuf> {
 }
 
 pub(super) fn next_versioned_path(path: &Path) -> PathBuf {
-    if !path.exists() {
-        return path.to_owned();
-    }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("session");
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("grsx");
-    for version in 2.. {
-        let candidate = parent.join(format!("{stem}-v{version}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    parent.join(format!("{stem}-v{}.{}", usize::MAX, extension))
+    crate::export::first_free_path(path, "v", "session", crate::session::SESSION_EXTENSION)
 }
 
 pub(super) fn save_list(name: &str, list: &[PathBuf]) {
@@ -113,9 +83,9 @@ pub(super) fn with_session_extension(path: &mut PathBuf) {
     if path
         .extension()
         .and_then(|extension| extension.to_str())
-        .map(|extension| extension.eq_ignore_ascii_case("grsx"))
+        .map(|extension| extension.eq_ignore_ascii_case(crate::session::SESSION_EXTENSION))
         != Some(true)
     {
-        path.set_extension("grsx");
+        path.set_extension(crate::session::SESSION_EXTENSION);
     }
 }

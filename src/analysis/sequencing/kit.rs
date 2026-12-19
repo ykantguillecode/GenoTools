@@ -2,7 +2,7 @@
 
 use crate::analysis::alignment;
 use crate::analysis::iupac::reverse_complement;
-use crate::analysis::sequencing::consensus::CONFIG;
+use crate::analysis::sequencing::CONFIG;
 use crate::analysis::sequencing::report::KitTrim;
 
 // Porechop adapters.py @109e437 (GPL-3); coinciden con Dorado barcode_kits.cpp @651980f.
@@ -179,25 +179,16 @@ pub(super) fn find(sequence: &str) -> Option<KitTrim> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn random_dna(state: &mut u64, len: usize) -> String {
-        (0..len)
-            .map(|_| {
-                *state ^= *state << 13;
-                *state ^= *state >> 7;
-                *state ^= *state << 17;
-                char::from(b"ACGT"[(*state % 4) as usize])
-            })
-            .collect()
-    }
-
-    fn rc(sequence: &str) -> String {
-        reverse_complement(sequence, false)
-    }
+    use crate::analysis::fixtures::random_dna;
+    use crate::analysis::iupac::revcomp;
 
     fn pcr_construct(insert: &str) -> String {
         let bc = BARCODES[6];
-        format!("GAC{bc}{TAIL_F}{insert}{}{}GTC", rc(TAIL_R), rc(bc))
+        format!(
+            "GAC{bc}{TAIL_F}{insert}{}{}GTC",
+            revcomp(TAIL_R),
+            revcomp(bc)
+        )
     }
 
     #[test]
@@ -232,7 +223,10 @@ mod tests {
     fn native_flank_is_included() {
         let insert = random_dna(&mut 0x9E37_79B9_7F4A_7C15, 60);
         let bc = BARCODES[0];
-        let sequence = format!("AAGGTTAA{}CAGCACCT{insert}AGGTGCTG{bc}TTAACCTT", rc(bc));
+        let sequence = format!(
+            "AAGGTTAA{}CAGCACCT{insert}AGGTGCTG{bc}TTAACCTT",
+            revcomp(bc)
+        );
 
         let kit = find(&sequence).expect("kit");
 

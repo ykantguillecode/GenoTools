@@ -42,7 +42,7 @@ HIDDEN`, capped at 200 rows then `trf!("… and {n} more","… y {n} más")`. No
 the Display panel shows, theme always light, legend always on. PNG export keeps the screenshot path.
 Deferred: sequence/alignment/gel/trace figures, EMF, CMYK, embedded fonts.
 
-**PDF last (T59), cuttable.** A second converter over the same shapes (~250 lines, no new dependency):
+**PDF last (T59), SUPERSEDED by `docs/phase8-pdf-spec.md` (svg2pdf from the same SVG; the text below is the discarded plan).** A second converter over the same shapes (~250 lines, no new dependency):
 base-14 Helvetica/Courier with WinAnsiEncoding (non-Latin-1 chars become `?`), alpha flattened onto white.
 Modest value (browsers/Inkscape print SVG to PDF well). Ship only if T54-T58 land cleanly; otherwise defer and
 document "open the SVG and print to PDF". Helvetica AFM widths must be copied from the published Adobe Core14
@@ -113,7 +113,7 @@ Same bug at `mapview.rs` ~659, 669, 1293, 1295 and `sequence_viewer.rs` ~307, 30
   label.
 - **T58 docs.** Phase 8 done in reduced form in `docs/snapgene-parity-plan.md` (B vs `MapLayout`, arrowhead
   bug, PDF decision) and the CLAUDE.md "Siguiente" line.
-- **T59 (go/no-go) `ui/pdf_writer.rs`.** `to_pdf(shapes, size, title) -> Vec<u8>`: Catalog, Pages, one Page
+- **T59 (SUPERSEDED by `docs/phase8-pdf-spec.md`; not built as written) (go/no-go) `ui/pdf_writer.rs`.** `to_pdf(shapes, size, title) -> Vec<u8>`: Catalog, Pages, one Page
   `MediaBox [0 0 W*0.75 H*0.75]`, uncompressed content stream, F1 Helvetica / F2 Courier (WinAnsi), Info
   `/Title`, no dates; content starts `0.75 0 0 -0.75 0 H*0.75 cm`; paths `m l h S|f`, `w`, `RG`/`rg` (alpha
   blended onto white); circles as 4 Béziers (k=0.5523); rects `re`; text `BT /F1 s Tf cosθ sinθ sinθ -cosθ
