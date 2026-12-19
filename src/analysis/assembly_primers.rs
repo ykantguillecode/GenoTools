@@ -5,6 +5,7 @@
 //! fragmento y la cola 5′ introduce el solapamiento con el fragmento vecino.
 
 use crate::analysis::anneal::{self, BindingSite, MatchOptions};
+use crate::analysis::iupac::is_acgt;
 use crate::analysis::iupac::revcomp;
 use crate::analysis::overlap::{Assembly, AssemblyFragment, JunctionKind, Orientation};
 use crate::analysis::primer_design::DesignOptions;
@@ -180,9 +181,7 @@ pub fn validate_external_primers(
 }
 
 fn valid_binding(binding: &str) -> bool {
-    binding
-        .bytes()
-        .all(|base| matches!(base.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T'))
+    is_acgt(&binding.to_ascii_uppercase())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -554,6 +553,7 @@ fn validate_design_options(options: &DesignOptions) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures::primer;
 
     use crate::analysis::overlap::{self, AssemblyOptions};
 
@@ -564,15 +564,6 @@ mod tests {
         sequence.residues = residues.to_owned();
 
         sequence
-    }
-
-    fn primer(name: &str, sequence: &str, tail_len: usize) -> Primer {
-        Primer {
-            name: name.to_owned(),
-            sequence: sequence.to_owned(),
-            tail_len,
-            color: None,
-        }
     }
 
     fn permissive_options() -> DesignOptions {

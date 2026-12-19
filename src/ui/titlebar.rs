@@ -3,9 +3,8 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, PointerButton, Rect, Sense, ViewportCommand, vec2,
 };
 
-use crate::ui::commands::{self, Command, MenuEntry};
-use crate::ui::doc_tabs::DocTab;
-use crate::ui::home::HomeAction;
+use crate::ui::commands::{self, Command, HomeAction, MenuEntry, MenuState};
+use crate::ui::help_window::HelpPage;
 use crate::ui::icons;
 use crate::ui::layout::{SMALL_BUTTON, TITLEBAR_H, ellipsis_galley, svg_button};
 use crate::ui::theme::spacing;
@@ -85,28 +84,7 @@ pub(crate) fn maximize_label() -> &'static str {
     tr!("Maximize", "Maximizar")
 }
 
-/// Lo que los menús necesitan saber del estado de la aplicación.
-pub struct MenuState<'a> {
-    pub has_doc: bool,
-    pub can_undo: bool,
-    pub can_redo: bool,
-    pub has_selection: bool,
-    pub tab: Option<DocTab>,
-    pub tabs: &'a [String],
-    pub active: usize,
-    pub has_session_path: bool,
-    pub sequence_docs: usize,
-    pub pcr_panel_open: bool,
-    pub gel_panel_open: bool,
-    pub common_features_open: bool,
-    pub project_panel_open: bool,
-    pub circular: bool,
-    pub nucleotide: bool,
-    /// Hay cursor o selección desde donde fijar el origen.
-    pub has_origin_target: bool,
-}
-
-/// El botón rojo y File → Quit piden cerrar con `HomeAction::Quit`.
+/// El botón rojo y File → Quit piden cerrar con `Command::Quit`.
 pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut HomeAction) {
     let p = palette(ui);
     egui::Panel::top("title_bar")
@@ -158,7 +136,7 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
             }
 
             if traffic_lights(ui, rect, maximized) {
-                *action = HomeAction::Quit;
+                *action = HomeAction::Command(Command::Quit);
             }
 
             let menu_rect = Rect::from_min_max(
@@ -186,7 +164,7 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
         });
 }
 
-fn shortcut_label(ctx: &egui::Context, command: Command) -> String {
+pub(crate) fn shortcut_label(ctx: &egui::Context, command: Command) -> String {
     [command.shortcut(), command.alt_shortcut()]
         .into_iter()
         .flatten()
@@ -210,29 +188,11 @@ fn check_item(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> 
 
 /// Dibuja los menús.
 fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) {
-    ui.menu_button(menu_title(Menu::File), |ui| {
-        menu_entries(ui, commands::FILE_MENU, st, action);
-    });
-
-    ui.menu_button(menu_title(Menu::Edit), |ui| {
-        menu_entries(ui, commands::EDIT_MENU, st, action);
-    });
-
-    ui.menu_button(menu_title(Menu::View), |ui| {
-        menu_entries(ui, commands::VIEW_MENU, st, action);
-    });
-
-    ui.menu_button(menu_title(Menu::Features), |ui| {
-        menu_entries(ui, commands::FEATURES_MENU, st, action);
-    });
-
-    ui.menu_button(menu_title(Menu::Actions), |ui| {
-        menu_entries(ui, commands::ACTIONS_MENU, st, action);
-    });
-
-    ui.menu_button(menu_title(Menu::Tools), |ui| {
-        menu_entries(ui, commands::TOOLS_MENU, st, action);
-    });
+    for (menu, entries) in commands::MENU_ENTRIES {
+        ui.menu_button(menu_title(menu), |ui| {
+            menu_entries(ui, entries, st, action);
+        });
+    }
 
     ui.menu_button(menu_title(Menu::Window), |ui| {
         for (i, name) in st.tabs.iter().enumerate() {
@@ -243,8 +203,18 @@ fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) {
     });
 
     ui.menu_button(menu_title(Menu::Help), |ui| {
-        let version = env!("CARGO_PKG_VERSION");
-        ui.label(trf!("GenoTools {version}", "GenoTools {version}"));
+        if ui
+            .button(tr!("Keyboard shortcuts…", "Atajos de teclado…"))
+            .clicked()
+        {
+            *action = HomeAction::OpenHelp(HelpPage::Shortcuts);
+        }
+        if ui
+            .button(tr!("About GenoTools", "Acerca de GenoTools"))
+            .clicked()
+        {
+            *action = HomeAction::OpenHelp(HelpPage::About);
+        }
     });
 }
 

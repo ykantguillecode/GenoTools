@@ -30,6 +30,7 @@ use crate::ui::pcr_page::{self, PcrDerived, PcrState};
 use crate::ui::primers_page::{self, PrimerDerived, PrimersState};
 use crate::ui::sequence_page;
 use crate::ui::settings;
+use crate::ui::settings::EnzymeFilter;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::WindowFrame;
 use crate::ui::{display_panel, doc_tabs, overlay, search_bar, status_bar};
@@ -43,42 +44,62 @@ pub(crate) const TM_MAX_LEN: usize = 100;
 
 // ---------- Filtro de enzimas ----------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EnzymeFilter {
+/// Marcos de lectura que se dibujan bajo la secuencia; no se guarda.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum FrameMode {
+    #[default]
     Off,
-    Unique6,
-    Unique,
-    UniqueDual,
-    All,
+    One,
+    Three,
+    Six,
 }
 
-impl EnzymeFilter {
-    pub(crate) const MODES: [Self; 5] = [
-        Self::Off,
-        Self::Unique6,
-        Self::Unique,
-        Self::UniqueDual,
-        Self::All,
-    ];
+impl FrameMode {
+    pub const ALL: [FrameMode; 4] = [Self::Off, Self::One, Self::Three, Self::Six];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn frames(self) -> &'static [i8] {
         match self {
-            Self::Off => tr!("None", "Ninguno"),
-            Self::Unique6 => tr!("Single cutters, 6+ bp", "Corte único de 6+ pb"),
-            Self::Unique => tr!("Single cutters", "Corte único"),
-            Self::UniqueDual => tr!("Single and double cutters", "Corte único y doble"),
-            Self::All => tr!("All cutters", "Todos los cortes"),
+            Self::Off => &[],
+            Self::One => &[1],
+            Self::Three => &[1, 2, 3],
+            Self::Six => &[1, 2, 3, -1, -2, -3],
         }
     }
 
-    pub(crate) fn accepts(self, count: usize, specific_len: usize) -> bool {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Off => false,
-            Self::Unique6 => count == 1 && specific_len >= 6,
-            Self::Unique => count == 1,
-            Self::UniqueDual => count == 1 || count == 2,
-            Self::All => count >= 1,
+            Self::Off => tr!("Off", "Ninguno"),
+            Self::One => tr!("Frame 1", "Marco 1"),
+            Self::Three => tr!("3 forward frames", "3 marcos directos"),
+            Self::Six => tr!("6 frames", "6 marcos"),
+        }
+    }
+}
+
+/// Colores de las letras de la secuencia; no se guarda.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum BaseColors {
+    #[default]
+    Off,
+    Nucleotide,
+    Hydrophobicity,
+    Charge,
+}
+
+impl BaseColors {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => tr!("Off", "Ninguno"),
+            Self::Nucleotide => tr!("Nucleotides", "Nucleótidos"),
+            Self::Hydrophobicity => tr!("Hydrophobicity", "Hidrofobicidad"),
+            Self::Charge => tr!("Charge", "Carga"),
+        }
+    }
+
+    pub fn for_kind(kind: SeqKind) -> &'static [BaseColors] {
+        match kind {
+            SeqKind::Dna | SeqKind::Rna => &[Self::Off, Self::Nucleotide],
+            SeqKind::Protein => &[Self::Off, Self::Hydrophobicity, Self::Charge],
         }
     }
 }
@@ -167,9 +188,6 @@ pub(crate) struct DocumentDerived {
 
     pub pcr: PcrDerived,
 
-    /// PCR panel UI state (primers, options, lanes)
-    pub pcr_state: PcrState,
-
     /// Aviso (`Ok`) o error (`Err`) que la aplicación recoge tras el frame.
     pub pending_message: Option<Result<String, String>>,
 
@@ -196,8 +214,6 @@ impl DocumentDerived {
             primer_sites: PrimerDerived::default(),
 
             pcr: PcrDerived::default(),
-
-            pcr_state: PcrState::default(),
 
             pending_message: None,
 
@@ -267,9 +283,7 @@ impl Document {
     ///
     /// No presupone que esos datos estén guardados.
     pub fn from_data(mut data: DocumentData) -> Self {
-        if data.uid.is_none() {
-            data.uid = Some(crate::model::provenance::new_uid(&data.sequence.residues));
-        }
+        data.ensure_uid();
 
         let mut view = SeqViewState::new(&data.sequence);
 
@@ -341,8 +355,6 @@ impl Document {
     /// No debe llamarse tras exportar solo Sequence.
     pub fn mark_saved(&mut self) {
         self.storage.saved_content = Some(self.snapshot());
-
-        self.history.mark_saved();
     }
 
     /// Registra una exportación sin declarar guardados
@@ -419,12 +431,7 @@ impl Document {
     }
 
     fn apply_feature_move(&mut self, edit: crate::ui::feature_menu::FeatureMove) {
-        let len = self.data.sequence.len();
-        if edit
-            .ranges
-            .iter()
-            .any(|range| range.start > range.end || range.end > len)
-        {
+        if !Feature::ranges_fit(&edit.ranges, self.data.sequence.len()) {
             return;
         }
 
@@ -438,12 +445,7 @@ impl Document {
 
         let before = self.data.sequence.features.clone();
         self.data.sequence.features[edit.index].ranges = edit.ranges;
-        let after = self.data.sequence.features.clone();
-        self.history.record_feature_change(before, after);
-
-        self.derived.rebuild_display(&self.data.sequence);
-        relayout(&self.view, &mut self.derived);
-        self.search.dirty = true;
+        self.commit_features(before);
 
         if self.view.feature_ui.properties_index() == Some(edit.index)
             && let Some(feature) = self.data.sequence.features.get(edit.index)
@@ -467,12 +469,7 @@ impl Document {
 
         let before = self.data.sequence.features.clone();
         self.data.sequence.features.remove(index);
-        let after = self.data.sequence.features.clone();
-        self.history.record_feature_change(before, after);
-
-        self.derived.rebuild_display(&self.data.sequence);
-        relayout(&self.view, &mut self.derived);
-        self.search.dirty = true;
+        self.commit_features(before);
         if self.view.feature_ui.properties_index() == Some(index) {
             self.view.feature_ui.close_properties();
         }
@@ -502,27 +499,17 @@ impl Document {
             return;
         };
 
-        let len = self.data.sequence.len();
-        if edit
-            .updated
-            .ranges
-            .iter()
-            .any(|range| range.start > range.end || range.end > len)
-        {
+        if !Feature::ranges_fit(&edit.updated.ranges, self.data.sequence.len()) {
             return;
         }
 
         let before = self.data.sequence.features.clone();
         self.data.sequence.features[index] = edit.updated.clone();
-        let after = self.data.sequence.features.clone();
 
-        if !self.history.record_feature_change(before, after) {
+        if !self.commit_features(before) {
             return;
         }
 
-        self.derived.rebuild_display(&self.data.sequence);
-        relayout(&self.view, &mut self.derived);
-        self.search.dirty = true;
         self.view
             .feature_ui
             .set_properties(Some(index), &edit.updated);
@@ -559,12 +546,8 @@ impl Document {
     }
 
     pub(crate) fn add_annotation(&mut self, feature: Feature) -> bool {
-        let len = self.data.sequence.len();
         if feature.ranges.is_empty()
-            || feature
-                .ranges
-                .iter()
-                .any(|range| range.start > range.end || range.end > len)
+            || !Feature::ranges_fit(&feature.ranges, self.data.sequence.len())
         {
             return false;
         }
@@ -585,18 +568,26 @@ impl Document {
 
         let before = self.data.sequence.features.clone();
         self.data.sequence.features.push(feature.clone());
-        let after = self.data.sequence.features.clone();
-        self.history.record_feature_change(before, after);
-
-        self.derived.rebuild_display(&self.data.sequence);
-        relayout(&self.view, &mut self.derived);
-        self.search.dirty = true;
+        self.commit_features(before);
         self.view.feature_ui.common.message = Some(trf!(
             "“{}” added to the document.",
             "«{}» añadida al documento.",
             feature.name
         ));
 
+        true
+    }
+
+    /// Registra el cambio de features respecto de `before` y, si cambió algo,
+    /// reconstruye la vista. Devuelve si hubo cambio.
+    fn commit_features(&mut self, before: Vec<Feature>) -> bool {
+        let after = self.data.sequence.features.clone();
+        if !self.history.record_feature_change(before, after) {
+            return false;
+        }
+        self.derived.rebuild_display(&self.data.sequence);
+        relayout(&self.view, &mut self.derived);
+        self.search.dirty = true;
         true
     }
 
@@ -821,6 +812,48 @@ impl Document {
         true
     }
 
+    /// Aplica cambios de codones sinónimos (la longitud no cambia). Un tramo contiguo pasa por
+    /// `History::apply`; si están dispersos, `replace_all` con las anotaciones sin tocar.
+    pub fn apply_codon_changes(
+        &mut self,
+        changes: &[crate::analysis::silent::CodonChange],
+    ) -> bool {
+        let rna = self.data.sequence.kind == SeqKind::Rna;
+        let mut changes: Vec<_> = changes
+            .iter()
+            .cloned()
+            .map(|mut c| {
+                if rna {
+                    c.to = c.to.replace('T', "U");
+                }
+                c
+            })
+            .collect();
+        changes.sort_by_key(|c| c.at);
+        let (Some(first), Some(last)) = (changes.first(), changes.last()) else {
+            return false;
+        };
+        let (start, end) = (first.at, last.at + last.to.len());
+        let residues = &self.data.sequence.residues;
+        let new = crate::analysis::silent::apply_changes(residues, &changes);
+        let contiguous = changes
+            .windows(2)
+            .all(|w| w[0].at + w[0].to.len() == w[1].at);
+        let applied = if contiguous && end <= residues.len() {
+            let text = new[start..end].to_owned();
+            self.history
+                .apply(&mut self.data.sequence, start, end, &text)
+        } else {
+            let features = self.data.sequence.features.clone();
+            self.history
+                .replace_all(&mut self.data.sequence, new, features)
+        };
+        if applied {
+            self.schedule_analysis();
+        }
+        applied
+    }
+
     /// Posición para "fijar origen": el cursor o el inicio de la selección.
     pub fn origin_target(&self) -> Option<usize> {
         let n = self.data.sequence.len();
@@ -965,6 +998,10 @@ pub struct SeqViewState {
     pub(crate) alt_starts: bool,
     pub(crate) show_truncated: bool,
     pub(crate) organism: Organism,
+    /// No se guarda en el `.grsx`.
+    pub(crate) frames: FrameMode,
+    /// No se guarda en el `.grsx`.
+    pub(crate) base_colors: BaseColors,
 
     pub(crate) display_open: bool,
 
@@ -995,11 +1032,20 @@ pub struct SeqViewState {
     /// Diálogo de mutagénesis abierto; no se guarda.
     pub(crate) mutagenesis: Option<crate::ui::mutagenesis::MutagenesisState>,
 
+    /// Diálogo de herramientas de codones abierto; no se guarda.
+    pub(crate) codon_tools: Option<crate::ui::codon_tools::CodonToolsState>,
+
     pub request_tab: Option<DocTab>,
 
     /// Árbol de linaje; la aplicación lo rellena solo con la pestaña History visible. No se guarda.
     pub(crate) history: Vec<crate::ui::history_page::HistoryNode>,
     pub(crate) history_action: Option<crate::ui::history_page::HistoryAction>,
+
+    /// Plegamiento de la pestaña Structure; no se guarda.
+    pub(crate) structure: crate::ui::structure_page::StructureState,
+
+    /// Estado del panel de PCR (primers elegidos, opciones, carriles del gel).
+    pub(crate) pcr_state: PcrState,
 }
 
 impl SeqViewState {
@@ -1010,8 +1056,7 @@ impl SeqViewState {
             .iter()
             .filter(|feature| feature.kind == "CDS")
             .find_map(|feature| feature.qualifier("transl_table"))
-            .and_then(|value| value.trim().parse::<u8>().ok())
-            .and_then(|id| CODES.iter().position(|code| code.id == id))
+            .and_then(crate::analysis::genetic_code::position_of_table)
             .or_else(|| {
                 CODES
                     .iter()
@@ -1050,6 +1095,8 @@ impl SeqViewState {
             alt_starts: false,
             show_truncated: false,
             organism: Organism::default(),
+            frames: FrameMode::Off,
+            base_colors: BaseColors::Off,
 
             display_open: false,
 
@@ -1072,10 +1119,13 @@ impl SeqViewState {
             primers: PrimersState::default(),
 
             mutagenesis: None,
+            codon_tools: None,
 
             request_tab: None,
             history: Vec::new(),
             history_action: None,
+            structure: Default::default(),
+            pcr_state: PcrState::default(),
         }
     }
 
@@ -1159,6 +1209,40 @@ impl SeqViewState {
 }
 
 impl Document {
+    /// Recalcula las coincidencias de la búsqueda si quedaron obsoletas y salta a la pedida.
+    pub(crate) fn refresh_search(&mut self) {
+        if !self.search.dirty || self.pending.is_some() {
+            return;
+        }
+
+        let from = self
+            .view
+            .selection(self.data.sequence.len())
+            .map(|span| span.start)
+            .or(self.view.caret)
+            .unwrap_or(0);
+
+        self.search.refresh(
+            &self.derived.display_sequence,
+            &self.derived.digest,
+            &self.data.primers,
+            from,
+        );
+
+        if self.search.jump {
+            self.search.jump = false;
+
+            if let Some(index) = self.search.current {
+                self.goto_hit(index);
+            }
+        }
+    }
+
+    /// Cambia a la vista de mapa, donde se ven los paneles y resultados que abren los menús.
+    pub fn show_on_map(&mut self) {
+        self.view.tab = DocTab::Map;
+    }
+
     /// Builds a document from an already validated stored document.
     pub fn from_stored(stored: StoredDocument) -> Self {
         let mut document = Document::from_data(stored.data);
@@ -1263,7 +1347,11 @@ pub(crate) fn refresh_orfs(
 ) {
     derived.predicted_orfs.clear();
 
-    if view.layers.orfs && sequence.kind != SeqKind::Protein && !sequence.is_empty() {
+    if view.layers.orfs
+        && sequence.kind != SeqKind::Protein
+        && !sequence.is_empty()
+        && sequence.len() <= AUTO_DIGEST_LIMIT
+    {
         let code_idx = view.code_idx.min(CODES.len() - 1);
 
         let code = &CODES[code_idx];
@@ -1310,7 +1398,15 @@ pub(crate) fn refresh_orfs(
 
 // ---------- Punto de entrada ----------
 
-pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
+/// Documento que una vista pide abrir en una pestaña nueva, con su aviso.
+pub struct NewDocument {
+    pub document: Document,
+    pub notice: String,
+    /// El producto de PCR siempre es una «copia»; los demás traen su nombre.
+    pub as_copy: bool,
+}
+
+pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<NewDocument> {
     // shortcut: per-frame primer clone, fine below ~1k primers; route through Document methods if it ever profiles
     let primers_before = document.data.primers.clone();
     let topology_before = document.data.sequence.topology;
@@ -1357,7 +1453,8 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     );
 
     let with_history = !document.data.parents.is_empty();
-    doc_tabs::view_tabs(ui, &mut document.view.tab, with_history);
+    let with_structure = document.view.structure.result.is_some();
+    doc_tabs::view_tabs(ui, &mut document.view.tab, with_history, with_structure);
 
     if matches!(document.view.tab, DocTab::Map | DocTab::Sequence) {
         let strip = display_panel::side_strip(ui, &document.data.sequence, &mut document.view);
@@ -1390,6 +1487,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
     let mut command = None;
     let mut new_document = None;
     let mut host_changed = false;
+    let revision = document.history.version;
 
     {
         let Document {
@@ -1461,6 +1559,10 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                     DocTab::History => {
                         view.history_action = crate::ui::history_page::show(ui, &view.history);
                     }
+
+                    DocTab::Structure => {
+                        crate::ui::structure_page::show(ui, &data.sequence, view, revision);
+                    }
                 }
             });
 
@@ -1495,14 +1597,56 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                 Some(Outcome::Create(edit)) => {
                     let (document, name) =
                         mutagenesis::mutated_document(data, &edit, &state.original);
-                    derived.pending_message = Some(Ok(trf!(
-                        "Mutated document created: {}",
-                        "Documento mutado creado: {}",
-                        name
-                    )));
-                    new_document = Some(document);
+                    new_document = Some(NewDocument {
+                        document,
+                        notice: trf!(
+                            "Mutated document created: {}",
+                            "Documento mutado creado: {}",
+                            name
+                        ),
+                        as_copy: false,
+                    });
                     ui.ctx().request_repaint();
                 }
+            }
+        }
+    }
+
+    if let Some(mut state) = document.view.codon_tools.take() {
+        use crate::ui::codon_tools::{self, CodonOutcome};
+        match codon_tools::show(
+            ui.ctx(),
+            &mut state,
+            &document.data,
+            document.view.code_idx,
+            document.history.version,
+        ) {
+            None => document.view.codon_tools = Some(state),
+            Some(CodonOutcome::Cancel) => ui.ctx().request_repaint(),
+            Some(CodonOutcome::Apply(changes)) => {
+                if document.apply_codon_changes(&changes) {
+                    document.derived.pending_message = Some(Ok(trn!(
+                        changes.len(),
+                        "{} codon changed",
+                        "{} codons changed",
+                        "{} codón cambiado",
+                        "{} codones cambiados",
+                        changes.len()
+                    )));
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(CodonOutcome::NewDocument(sequence)) => {
+                new_document = Some(NewDocument {
+                    notice: trf!(
+                        "Document created: {}",
+                        "Documento creado: {}",
+                        sequence.name
+                    ),
+                    document: Document::new(sequence),
+                    as_copy: false,
+                });
+                ui.ctx().request_repaint();
             }
         }
     }
@@ -1534,7 +1678,15 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
                     &mut document.derived,
                     document.storage.source.clone(),
                 ) {
-                    new_document = Some(document);
+                    new_document = Some(NewDocument {
+                        document,
+                        notice: tr!(
+                            "PCR product opened in a new tab.",
+                            "Producto de PCR abierto en una pestaña nueva."
+                        )
+                        .to_owned(),
+                        as_copy: true,
+                    });
                 }
             },
         );
@@ -1584,23 +1736,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<Document> {
         .record_meta_change(&document.data, primers_before, topology_before);
 
     if let Some(command) = command {
-        match command {
-            EditCmd::Replace { start, end, text } => {
-                document.replace(start, end, &text);
-            }
-
-            EditCmd::ReplaceSpan { span, text } => {
-                document.replace_span(span, &text);
-            }
-
-            EditCmd::Undo => {
-                document.undo();
-            }
-
-            EditCmd::Redo => {
-                document.redo();
-            }
-        }
+        document.apply_edit(command);
 
         ui.ctx().request_repaint();
     }
@@ -1740,6 +1876,53 @@ mod tests {
         document.data.reaction.oligo_nm = 100.0;
 
         assert!(document.is_dirty());
+    }
+
+    fn codon_change(at: usize, from: &str, to: &str) -> crate::analysis::silent::CodonChange {
+        crate::analysis::silent::CodonChange {
+            at,
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    #[test]
+    fn codon_changes_go_through_history_and_undo_restores_the_sequence() {
+        let mut sequence = sequence();
+        sequence.residues = "GAGTTCAAA".to_owned();
+        let mut document = Document::new(sequence);
+        assert!(document.apply_codon_changes(&[codon_change(0, "GAG", "GAA")]));
+        assert_eq!(document.data.sequence.residues, "GAATTCAAA");
+        document.undo();
+        assert_eq!(document.data.sequence.residues, "GAGTTCAAA");
+        document.redo();
+        assert_eq!(document.data.sequence.residues, "GAATTCAAA");
+    }
+
+    #[test]
+    fn scattered_codon_changes_keep_the_features() {
+        let mut sequence = sequence();
+        sequence.residues = "GAGTTCAAA".to_owned();
+        sequence.features.push(Feature {
+            name: "gene".to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..9),
+            qualifiers: Vec::new(),
+        });
+        let features = sequence.features.clone();
+        let mut document = Document::new(sequence);
+        assert!(
+            document.apply_codon_changes(&[
+                codon_change(0, "GAG", "GAA"),
+                codon_change(6, "AAA", "AAG"),
+            ])
+        );
+        assert_eq!(document.data.sequence.residues, "GAATTCAAG");
+        assert_eq!(document.data.sequence.features, features);
+        document.undo();
+        assert_eq!(document.data.sequence.residues, "GAGTTCAAA");
+        assert_eq!(document.data.sequence.features, features);
     }
 
     #[test]
@@ -2158,6 +2341,42 @@ mod tests {
     }
 
     #[test]
+    fn commit_features_skips_rebuild_when_nothing_changed() {
+        let mut document = Document::new(sequence());
+        document.search.dirty = false;
+        let before = document.data.sequence.features.clone();
+        assert!(!document.commit_features(before));
+        assert!(!document.search.dirty);
+    }
+
+    #[test]
+    fn undo_and_redo_to_the_saved_residues_are_clean() {
+        let mut document = Document::new(sequence());
+        document.mark_saved();
+
+        document
+            .history
+            .apply(&mut document.data.sequence, 0, 0, "GG");
+        assert!(document.is_dirty());
+
+        document.undo();
+        assert!(!document.is_dirty());
+
+        document.redo();
+        assert!(document.is_dirty());
+
+        // Una rama nueva tras deshacer no se confunde con lo guardado.
+        document.redo();
+        document.mark_saved();
+        document.undo();
+        assert!(document.is_dirty());
+        document
+            .history
+            .apply(&mut document.data.sequence, 0, 0, "TT");
+        assert!(document.is_dirty());
+    }
+
+    #[test]
     fn selection_copy_across_origin_is_four_bp_linear() {
         let mut sequence = circular_ten();
         sequence.features = vec![Feature {
@@ -2425,5 +2644,17 @@ mod tests {
         let copy = document.selection_copy("copy".to_owned()).unwrap();
 
         assert!(copy.data.sequence.features.is_empty());
+    }
+
+    #[test]
+    fn orfs_are_not_scanned_above_the_auto_limit() {
+        let mut big = Sequence::new_empty(SeqKind::Dna);
+        big.residues = "ATG".repeat(AUTO_DIGEST_LIMIT / 3 + 1);
+        assert!(big.len() > AUTO_DIGEST_LIMIT);
+        let mut view = SeqViewState::new(&big);
+        view.layers.orfs = true;
+        let mut derived = DocumentDerived::new(&big);
+        refresh_orfs(&big, &view, &mut derived);
+        assert!(derived.predicted_orfs.is_empty());
     }
 }

@@ -6,11 +6,52 @@
 
 use eframe::egui::{Context, ImageSource, KeyboardShortcut};
 
+use crate::model::SeqKind;
 use crate::ui::doc_tabs::DocTab;
-use crate::ui::home::HomeAction;
+use crate::ui::help_window::HelpPage;
 use crate::ui::icons;
 use crate::ui::shortcuts;
-use crate::ui::titlebar::MenuState;
+use crate::ui::titlebar::Menu;
+use std::path::PathBuf;
+
+/// Lo que los menús necesitan saber del estado de la aplicación.
+#[derive(Default)]
+pub struct MenuState<'a> {
+    pub has_doc: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub has_selection: bool,
+    pub tab: Option<DocTab>,
+    pub tabs: &'a [String],
+    pub active: usize,
+    pub has_session_path: bool,
+    pub sequence_docs: usize,
+    pub pcr_panel_open: bool,
+    pub gel_panel_open: bool,
+    pub common_features_open: bool,
+    pub project_panel_open: bool,
+    pub circular: bool,
+    pub nucleotide: bool,
+    /// Hay cursor o selección desde donde fijar el origen.
+    pub has_origin_target: bool,
+}
+
+/// Lo que una pulsación, un menú o un atajo pide a la aplicación: un comando
+/// del registro o una acción con datos.
+#[derive(Debug, PartialEq)]
+pub enum HomeAction {
+    None,
+    Command(Command),
+    OpenHelp(HelpPage),
+    CreateSequence(SeqKind),
+    OpenRecentFile(PathBuf),
+    OpenRecentProject(PathBuf),
+    OpenRecentSession(PathBuf),
+    RemoveRecentSession(PathBuf),
+    RefreshProjectFiles,
+    SelectTab(usize),
+    CloseTab(usize),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -47,6 +88,7 @@ pub enum Command {
     ShowFeatures,
     ShowEnzymes,
     ShowPrimers,
+    ShowStructure,
     TogglePcrPanel,
     ToggleGelPanel,
     ToggleCommonFeatures,
@@ -59,10 +101,14 @@ pub enum Command {
     OpenGoldenGate,
     OpenRecombination,
     OpenMutagenesis,
+    MakeProteinDocument,
+    OpenReverseTranslate,
+    OpenCodonTools,
     SetOrigin,
     ReverseComplementDocument,
     CreateFeature,
     OpenAlignmentDialog,
+    AnnealOligos,
     ScanCommonFeatures,
     OpenFeatureLibrary,
     OpenSequencingDialog,
@@ -117,6 +163,7 @@ pub const VIEW_MENU: &[MenuEntry] = &[
     Cmd(ShowFeatures),
     Cmd(ShowEnzymes),
     Cmd(ShowPrimers),
+    Cmd(ShowStructure),
     Separator,
     Cmd(ToggleProjectPanel),
     Cmd(TogglePcrPanel),
@@ -138,11 +185,36 @@ pub const ACTIONS_MENU: &[MenuEntry] = &[
     Cmd(OpenGoldenGate),
     Cmd(OpenRecombination),
     Cmd(OpenMutagenesis),
+    Cmd(MakeProteinDocument),
+    Cmd(OpenReverseTranslate),
+    Cmd(OpenCodonTools),
     Cmd(SetOrigin),
     Cmd(ReverseComplementDocument),
+    Cmd(AnnealOligos),
 ];
 
 pub const TOOLS_MENU: &[MenuEntry] = &[Cmd(OpenAlignmentDialog), Cmd(OpenSequencingDialog)];
+
+/// Menús que se rellenan desde el registro, en el orden de la barra de título.
+pub(crate) const MENU_ENTRIES: [(Menu, &[MenuEntry]); 6] = [
+    (Menu::File, FILE_MENU),
+    (Menu::Edit, EDIT_MENU),
+    (Menu::View, VIEW_MENU),
+    (Menu::Features, FEATURES_MENU),
+    (Menu::Actions, ACTIONS_MENU),
+    (Menu::Tools, TOOLS_MENU),
+];
+
+/// Todos los comandos de los menús, en orden.
+pub fn menu_commands() -> impl Iterator<Item = Command> {
+    MENU_ENTRIES
+        .into_iter()
+        .flat_map(|(_, entries)| entries.iter())
+        .filter_map(|entry| match entry {
+            MenuEntry::Command(command) => Some(*command),
+            MenuEntry::Separator => None,
+        })
+}
 
 /// Iconos de la barra superior; Ajustes va aparte, a la derecha.
 pub const TOOLBAR: &[MenuEntry] = &[
@@ -195,6 +267,7 @@ impl Command {
             ShowFeatures => tr!("Features", "Features"),
             ShowEnzymes => tr!("Enzymes", "Enzimas"),
             ShowPrimers => tr!("Primers", "Primers"),
+            ShowStructure => tr!("Secondary structure", "Estructura secundaria"),
             TogglePcrPanel => tr!("PCR panel", "Panel de PCR"),
             ToggleGelPanel => tr!("Gel panel", "Panel de gel"),
             ToggleCommonFeatures => tr!("Common features panel", "Features comunes"),
@@ -205,6 +278,9 @@ impl Command {
             OpenGoldenGate => tr!("Golden Gate…", "Golden Gate…"),
             OpenRecombination => tr!("Gateway, TA/GC, TOPO…", "Gateway, TA/GC, TOPO…"),
             OpenMutagenesis => tr!("Site-directed mutagenesis…", "Mutagénesis dirigida…"),
+            MakeProteinDocument => tr!("Make protein document", "Crear documento de proteína"),
+            OpenReverseTranslate => tr!("Reverse translate…", "Traducción inversa…"),
+            OpenCodonTools => tr!("Codon tools…", "Herramientas de codones…"),
             CreateFeature => tr!("Create feature here…", "Crear feature aquí…"),
             SetOrigin => tr!("Set origin here", "Fijar origen aquí"),
             ReverseComplementDocument => tr!(
@@ -212,11 +288,12 @@ impl Command {
                 "Complemento inverso del documento"
             ),
             OpenAlignmentDialog => tr!("Align sequences…", "Alinear secuencias…"),
+            AnnealOligos => tr!("Anneal two oligos…", "Anillar dos oligos…"),
             ScanCommonFeatures => tr!("Detect common features", "Buscar features comunes"),
             OpenFeatureLibrary => tr!("Feature library…", "Biblioteca de features…"),
             OpenSequencingDialog => tr!(
                 "Analyze sequencing (FASTQ/ABI)…",
-                "Analizar secuenciación (FASTQ)…"
+                "Analizar secuenciación (FASTQ/ABI)…"
             ),
         }
     }
@@ -235,7 +312,6 @@ impl Command {
             ShowPrimers => icons::primer(),
             OpenAlignmentDialog => icons::align(),
             OpenAssembly => icons::assembly(),
-            OpenRestrictionCloning | OpenGoldenGate | OpenRecombination => icons::enzymes(),
             OpenSequencingDialog => icons::sequencing(),
             OpenSettings => icons::settings(),
             _ => return None,
@@ -257,6 +333,12 @@ impl Command {
             Copy => Some(shortcuts::COPY),
             SelectAll => Some(shortcuts::SELECT_ALL),
             Find => Some(shortcuts::FIND),
+            ShowMap => Some(shortcuts::VIEW_MAP),
+            ShowSequence => Some(shortcuts::VIEW_SEQUENCE),
+            ShowFeatures => Some(shortcuts::VIEW_FEATURES),
+            ShowEnzymes => Some(shortcuts::VIEW_ENZYMES),
+            ShowPrimers => Some(shortcuts::VIEW_PRIMERS),
+            ShowStructure => Some(shortcuts::VIEW_STRUCTURE),
             _ => None,
         }
     }
@@ -286,8 +368,12 @@ impl Command {
                 st.has_doc
             }
             OpenSelection | OpenMutagenesis | CreateFeature => st.has_selection,
+            OpenReverseTranslate => st.has_doc && !st.nucleotide,
+            OpenCodonTools => st.has_selection && st.nucleotide,
             SetOrigin => st.circular && st.nucleotide && st.has_origin_target,
-            ReverseComplementDocument => st.has_doc && st.nucleotide,
+            ReverseComplementDocument | MakeProteinDocument | ShowStructure => {
+                st.has_doc && st.nucleotide
+            }
             SaveVersionedCopy => st.has_session_path,
             ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.has_doc,
             ToggleProjectPanel => true,
@@ -295,18 +381,29 @@ impl Command {
                 st.sequence_docs >= 2
             }
             OpenAlignmentDialog => st.sequence_docs >= 1,
-            OpenSequencingDialog => true,
+            OpenSequencingDialog | AnnealOligos => true,
+        }
+    }
+
+    /// Pestaña del documento que abre un comando `Show*`.
+    pub fn doc_tab(self) -> Option<DocTab> {
+        match self {
+            ShowMap => Some(DocTab::Map),
+            ShowSequence => Some(DocTab::Sequence),
+            ShowFeatures => Some(DocTab::Features),
+            ShowEnzymes => Some(DocTab::Enzymes),
+            ShowPrimers => Some(DocTab::Primers),
+            ShowStructure => Some(DocTab::Structure),
+            _ => None,
         }
     }
 
     /// Estado de check para comandos conmutables o de pestaña.
     pub fn selected(self, st: &MenuState<'_>) -> Option<bool> {
         match self {
-            ShowMap => Some(st.tab == Some(DocTab::Map)),
-            ShowSequence => Some(st.tab == Some(DocTab::Sequence)),
-            ShowFeatures => Some(st.tab == Some(DocTab::Features)),
-            ShowEnzymes => Some(st.tab == Some(DocTab::Enzymes)),
-            ShowPrimers => Some(st.tab == Some(DocTab::Primers)),
+            ShowMap | ShowSequence | ShowFeatures | ShowEnzymes | ShowPrimers | ShowStructure => {
+                Some(st.tab.is_some() && st.tab == self.doc_tab())
+            }
             TogglePcrPanel => Some(st.pcr_panel_open),
             ToggleGelPanel => Some(st.gel_panel_open),
             ToggleCommonFeatures => Some(st.common_features_open),
@@ -315,51 +412,11 @@ impl Command {
         }
     }
 
+    /// `CloseTab` fija la pestaña al pulsar: el panel puede cambiar la activa antes de ejecutarse.
     pub fn action(self, st: &MenuState<'_>) -> HomeAction {
         match self {
-            NewSequence => HomeAction::NewSequence,
-            OpenFile => HomeAction::OpenFile,
-            OpenFolder => HomeAction::OpenFolder,
-            OpenSession => HomeAction::OpenSession,
-            SaveSession => HomeAction::SaveSession,
-            SaveSessionAs => HomeAction::SaveSessionAs,
-            SaveAll => HomeAction::SaveAll,
-            Export => HomeAction::Export,
-            OpenSettings => HomeAction::OpenSettings,
             CloseTab => HomeAction::CloseTab(st.active),
-            Quit => HomeAction::Quit,
-            Undo => HomeAction::Undo,
-            Redo => HomeAction::Redo,
-            Copy => HomeAction::Copy,
-            SelectAll => HomeAction::SelectAll,
-            Find => HomeAction::Find,
-            DuplicateDocument => HomeAction::DuplicateDocument,
-            OpenSelection => HomeAction::OpenSelection,
-            CreateVersionedCopy => HomeAction::CreateVersionedCopy,
-            SaveVersionedCopy => HomeAction::SaveVersionedCopy,
-            GenerateReport => HomeAction::GenerateReport,
-            ShowMap => HomeAction::SetDocTab(DocTab::Map),
-            ShowSequence => HomeAction::SetDocTab(DocTab::Sequence),
-            ShowFeatures => HomeAction::SetDocTab(DocTab::Features),
-            ShowEnzymes => HomeAction::SetDocTab(DocTab::Enzymes),
-            ShowPrimers => HomeAction::SetDocTab(DocTab::Primers),
-            TogglePcrPanel => HomeAction::TogglePcrPanel,
-            ToggleGelPanel => HomeAction::ToggleGelPanel,
-            ToggleCommonFeatures => HomeAction::ToggleCommonFeaturesPanel,
-            ToggleProjectPanel => HomeAction::ToggleProjectPanel,
-            ResetZoom => HomeAction::ResetZoom,
-            OpenAssembly => HomeAction::OpenAssembly,
-            OpenRestrictionCloning => HomeAction::OpenRestrictionCloning,
-            OpenGoldenGate => HomeAction::OpenGoldenGate,
-            OpenRecombination => HomeAction::OpenRecombination,
-            OpenMutagenesis => HomeAction::OpenMutagenesis,
-            CreateFeature => HomeAction::CreateFeature,
-            SetOrigin => HomeAction::SetOrigin,
-            ReverseComplementDocument => HomeAction::ReverseComplementDocument,
-            OpenAlignmentDialog => HomeAction::OpenAlignmentDialog,
-            ScanCommonFeatures => HomeAction::ScanCommonFeatures,
-            OpenFeatureLibrary => HomeAction::OpenFeatureLibrary,
-            OpenSequencingDialog => HomeAction::OpenSequencingDialog,
+            command => HomeAction::Command(command),
         }
     }
 }
@@ -389,16 +446,14 @@ pub fn shortcut_action(ctx: &Context, st: &MenuState<'_>, typing: bool) -> Optio
         return Some(SaveSession.action(st));
     }
 
-    for command in [
-        NewSequence,
-        OpenFile,
-        Find,
-        Export,
-        OpenSettings,
-        CloseTab,
-        Quit,
-    ] {
-        if !command.enabled(st) || (command == Find && typing) {
+    // Los de edición se atienden más abajo, en su orden propio.
+    for command in menu_commands() {
+        if matches!(
+            command,
+            SaveSession | SaveSessionAs | Undo | Redo | Copy | SelectAll
+        ) || !command.enabled(st)
+            || (command == Find && typing)
+        {
             continue;
         }
 
@@ -407,6 +462,41 @@ pub fn shortcut_action(ctx: &Context, st: &MenuState<'_>, typing: bool) -> Optio
         {
             return Some(command.action(st));
         }
+    }
+
+    // En la vista Secuencia, `edit_input` y `sequence_page` ya leen estas
+    // teclas; aquí solo se atienden en las demás vistas para no duplicar.
+    if typing || st.tab == Some(DocTab::Sequence) {
+        return None;
+    }
+
+    // Rehacer (con Mayús) antes que Deshacer: `consume` ignora modificadores sobrantes.
+    if (shortcuts::consume(ctx, shortcuts::REDO_ALT) || shortcuts::consume(ctx, shortcuts::REDO))
+        && Redo.enabled(st)
+    {
+        return Some(Redo.action(st));
+    }
+
+    if shortcuts::consume(ctx, shortcuts::UNDO) && Undo.enabled(st) {
+        return Some(Undo.action(st));
+    }
+
+    // En Linux/Windows Ctrl+C llega como `Event::Copy`, sin evento de tecla.
+    let copy = shortcuts::consume(ctx, shortcuts::COPY)
+        || ctx.input_mut(|input| {
+            let before = input.events.len();
+            input
+                .events
+                .retain(|event| !matches!(event, eframe::egui::Event::Copy));
+            input.events.len() != before
+        });
+
+    if copy && Copy.enabled(st) {
+        return Some(Copy.action(st));
+    }
+
+    if shortcuts::consume(ctx, shortcuts::SELECT_ALL) && SelectAll.enabled(st) {
+        return Some(SelectAll.action(st));
     }
 
     None
@@ -419,14 +509,9 @@ mod tests {
     use std::collections::HashSet;
 
     fn all_entries() -> impl Iterator<Item = MenuEntry> {
-        FILE_MENU
-            .iter()
-            .chain(EDIT_MENU)
-            .chain(VIEW_MENU)
-            .chain(FEATURES_MENU)
-            .chain(ACTIONS_MENU)
-            .chain(TOOLS_MENU)
-            .copied()
+        MENU_ENTRIES
+            .into_iter()
+            .flat_map(|(_, entries)| entries.iter().copied())
     }
 
     #[test]
@@ -477,22 +562,8 @@ mod tests {
     #[test]
     fn common_feature_commands_need_an_active_document() {
         let st = MenuState {
-            has_doc: false,
-            can_undo: false,
-            can_redo: false,
-            has_selection: false,
-            tab: None,
-            tabs: &[],
-            active: 0,
-            has_session_path: false,
             sequence_docs: 1,
-            pcr_panel_open: false,
-            gel_panel_open: false,
-            common_features_open: false,
-            project_panel_open: false,
-            circular: false,
-            nucleotide: false,
-            has_origin_target: false,
+            ..Default::default()
         };
 
         for command in [ToggleCommonFeatures, ScanCommonFeatures, OpenFeatureLibrary] {
@@ -505,21 +576,11 @@ mod tests {
     fn document_commands_need_a_suitable_document() {
         let mut st = MenuState {
             has_doc: true,
-            can_undo: false,
-            can_redo: false,
-            has_selection: false,
-            tab: None,
-            tabs: &[],
-            active: 0,
-            has_session_path: false,
             sequence_docs: 1,
-            pcr_panel_open: false,
-            gel_panel_open: false,
-            common_features_open: false,
-            project_panel_open: false,
             circular: true,
             nucleotide: true,
             has_origin_target: true,
+            ..Default::default()
         };
         assert!(SetOrigin.enabled(&st) && ReverseComplementDocument.enabled(&st));
         st.has_origin_target = false;
@@ -536,12 +597,74 @@ mod tests {
     fn create_feature_needs_a_selection() {
         let mut st = MenuState {
             has_doc: true,
-            can_undo: false,
-            can_redo: false,
-            has_selection: false,
-            tab: None,
+            sequence_docs: 1,
+            nucleotide: true,
+            ..Default::default()
+        };
+        assert!(!CreateFeature.enabled(&st));
+        st.has_selection = true;
+        assert!(CreateFeature.enabled(&st));
+    }
+
+    #[test]
+    fn show_structure_needs_a_nucleotide_document() {
+        let mut st = MenuState {
+            has_doc: true,
+            tab: Some(DocTab::Structure),
+            sequence_docs: 1,
+            nucleotide: true,
+            ..Default::default()
+        };
+        assert!(ShowStructure.enabled(&st));
+        assert_eq!(ShowStructure.selected(&st), Some(true));
+        st.nucleotide = false;
+        assert!(!ShowStructure.enabled(&st));
+        st.has_doc = false;
+        st.nucleotide = true;
+        assert!(!ShowStructure.enabled(&st));
+    }
+
+    #[test]
+    fn protein_command_needs_a_nucleotide_document() {
+        let mut st = MenuState {
+            has_doc: true,
+            sequence_docs: 1,
+            nucleotide: true,
+            ..Default::default()
+        };
+        assert!(MakeProteinDocument.enabled(&st));
+        st.nucleotide = false;
+        assert!(!MakeProteinDocument.enabled(&st));
+    }
+
+    fn press(ctx: &Context, shortcut: KeyboardShortcut, st: &MenuState<'_>) -> Option<HomeAction> {
+        let mut found = None;
+        let mut out = ctx.run_ui(
+            eframe::egui::RawInput {
+                events: vec![eframe::egui::Event::Key {
+                    key: shortcut.logical_key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: shortcut.modifiers,
+                }],
+                ..Default::default()
+            },
+            |ui| found = shortcut_action(ui.ctx(), st, false),
+        );
+        out.textures_delta.clear();
+        found
+    }
+
+    fn state(has_doc: bool, tab: Option<DocTab>) -> MenuState<'static> {
+        MenuState {
+            has_doc,
+            can_undo: true,
+            can_redo: true,
+            has_selection: true,
+            tab,
             tabs: &[],
-            active: 0,
+            active: 1,
             has_session_path: false,
             sequence_docs: 1,
             pcr_panel_open: false,
@@ -551,9 +674,55 @@ mod tests {
             circular: false,
             nucleotide: true,
             has_origin_target: false,
-        };
-        assert!(!CreateFeature.enabled(&st));
-        st.has_selection = true;
-        assert!(CreateFeature.enabled(&st));
+        }
+    }
+
+    #[test]
+    fn every_enabled_command_with_a_shortcut_returns_its_action() {
+        let mut st = state(true, Some(DocTab::Map));
+        st.sequence_docs = 2;
+        st.has_session_path = true;
+        st.circular = true;
+
+        let mut checked = 0;
+        for command in menu_commands() {
+            for shortcut in [command.shortcut(), command.alt_shortcut()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(command.enabled(&st), "{command:?}");
+                let ctx = Context::default();
+                assert_eq!(
+                    press(&ctx, shortcut, &st),
+                    Some(command.action(&st)),
+                    "{command:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 20, "{checked}");
+    }
+
+    #[test]
+    fn ctrl_1_selects_the_map_tab() {
+        let ctx = Context::default();
+        let st = state(true, Some(DocTab::Sequence));
+        assert!(matches!(
+            press(&ctx, shortcuts::VIEW_MAP, &st),
+            Some(HomeAction::Command(ShowMap))
+        ));
+        assert!(matches!(
+            press(&ctx, shortcuts::VIEW_STRUCTURE, &st),
+            Some(HomeAction::Command(ShowStructure))
+        ));
+    }
+
+    #[test]
+    fn view_shortcuts_need_a_document() {
+        let ctx = Context::default();
+        let st = state(false, None);
+        for shortcut in [shortcuts::VIEW_MAP, shortcuts::VIEW_PRIMERS] {
+            assert!(press(&ctx, shortcut, &st).is_none());
+        }
     }
 }

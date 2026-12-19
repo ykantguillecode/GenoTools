@@ -116,19 +116,19 @@ pub(crate) fn show_pcr_panel(
                 return;
             }
 
-            let forward_index = derived
+            let forward_index = view
                 .pcr_state
                 .forward
                 .filter(|&index| index < primer_count)
                 .unwrap_or(0);
-            let reverse_index = derived
+            let reverse_index = view
                 .pcr_state
                 .reverse
                 .filter(|&index| index < primer_count)
                 .unwrap_or(1);
 
-            derived.pcr_state.forward = Some(forward_index);
-            derived.pcr_state.reverse = Some(reverse_index);
+            view.pcr_state.forward = Some(forward_index);
+            view.pcr_state.reverse = Some(reverse_index);
 
             let result = derived.pcr.results_for_parts(
                 PcrParts {
@@ -136,7 +136,7 @@ pub(crate) fn show_pcr_panel(
                     primers,
                     reaction,
                 },
-                &derived.pcr_state,
+                &view.pcr_state,
                 forward_index,
                 reverse_index,
                 Some(derived.content_revision),
@@ -197,7 +197,7 @@ pub(crate) fn show_pcr_panel(
                 product.template_start + product.span_len
             ));
 
-            let lane_count = derived.pcr_state.lanes().len();
+            let lane_count = view.pcr_state.lanes().len();
             if lane_count > 0 {
                 ui.weak(trn!(
                     lane_count,

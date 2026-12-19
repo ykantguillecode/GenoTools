@@ -8,9 +8,10 @@ use crate::analysis::gel::{
 };
 use crate::analysis::iupac::revcomp;
 use crate::analysis::methylation::{self, Effect, Host};
-use crate::analysis::restriction::{ENZYMES, Enzyme, Site};
+use crate::analysis::restriction::{self, ENZYMES, Enzyme, Site};
 use crate::model::{SeqKind, Sequence, Topology};
 use crate::ui::doc_tabs::DocTab;
+use crate::ui::png_export::{gel_save_message, png_save_id, save_png};
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
 use crate::ui::settings::{self, EnzymeSet};
 use crate::ui::theme::{palette, spacing};
@@ -21,101 +22,6 @@ const GEL_WELL: Color32 = Color32::from_gray(8);
 const GEL_LABEL: Color32 = Color32::from_gray(150);
 const GEL_LANE_LABEL: Color32 = Color32::from_gray(210);
 const GEL_SELECTION: Color32 = Color32::from_rgb(255, 200, 0);
-
-/// Id temporal con el resultado de «Guardar PNG…», que consume la aplicación.
-pub(crate) fn png_save_id() -> egui::Id {
-    egui::Id::unique("gel_save_result")
-}
-
-type SaveMessage =
-    fn(&std::path::Path, Option<Result<(), image::ImageError>>) -> Result<String, String>;
-
-/// Pide el nombre del archivo y guarda `rect` (lo que hay en pantalla) como PNG; el resultado
-/// llega a la aplicación por `png_save_id`.
-pub(crate) fn save_png(ctx: &egui::Context, rect: Rect, default_name: &str, message: SaveMessage) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("PNG", &["png"])
-        .set_file_name(default_name)
-        .save_file()
-    else {
-        return;
-    };
-    let path = if path.extension().is_none() {
-        path.with_extension("png")
-    } else {
-        path
-    };
-    screenshot_png(ctx, rect, path, message);
-}
-
-/// Guarda `rect` (lo que hay en pantalla) como PNG en `path`, sin pedir nombre.
-pub(crate) fn screenshot_png(
-    ctx: &egui::Context,
-    rect: Rect,
-    path: std::path::PathBuf,
-    message: SaveMessage,
-) {
-    let ctx = ctx.clone();
-    let pixels_per_point = ctx.pixels_per_point();
-    let callback = egui::ScreenshotCallback::new({
-        let ctx = ctx.clone();
-        move |shot| {
-            let screen = Rect::from_min_size(
-                Pos2::ZERO,
-                vec2(
-                    shot.width() as f32 / pixels_per_point,
-                    shot.height() as f32 / pixels_per_point,
-                ),
-            )
-            .shrink(1.0);
-
-            // shortcut: a figure wider than the window cannot be saved, render it
-            // off-screen if users hit it.
-            let written = screen.contains_rect(rect).then(|| {
-                let image = shot.region(&rect, Some(pixels_per_point));
-
-                image::save_buffer(
-                    &path,
-                    image.as_raw(),
-                    image.width() as u32,
-                    image.height() as u32,
-                    image::ColorType::Rgba8,
-                )
-            });
-
-            ctx.data_mut(|data| {
-                data.insert_temp(png_save_id(), Some(message(&path, written)));
-            });
-
-            ctx.request_repaint();
-        }
-    });
-
-    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
-}
-
-/// `written` es `None` si el gel no se veía y no se intentó escribir.
-fn gel_save_message<E: std::fmt::Display>(
-    path: &std::path::Path,
-    written: Option<Result<(), E>>,
-) -> Result<String, String> {
-    match written {
-        Some(Ok(())) => Ok(trf!(
-            "Gel saved to {}",
-            "Gel guardado en {}",
-            path.display()
-        )),
-        Some(Err(error)) => Err(trf!(
-            "Could not save the gel: {error}",
-            "No se pudo guardar el gel: {error}"
-        )),
-        None => Err(tr!(
-            "The whole gel must be visible to save it. Scroll or enlarge the window and try again.",
-            "El gel tiene que verse entero para guardarlo. Desplázate o amplía la ventana y vuelve a intentarlo."
-        )
-        .to_owned()),
-    }
-}
 
 fn matches_query(enzyme: &Enzyme, query: &str) -> bool {
     query.is_empty()
@@ -131,20 +37,58 @@ fn analysis_available(sequence: &Sequence, derived: &DocumentDerived) -> bool {
 // ---------- Enzymes ----------
 
 /// Conjuntos integrados: se calculan del catálogo y del digesto, sin datos.
-const BUILTIN_SETS: [&str; 4] = [
-    "builtin:single",
-    "builtin:long",
-    "builtin:blunt",
-    "builtin:iis",
-];
+/// Los ids se guardan en los ajustes: no se cambian.
+#[derive(Clone, Copy)]
+enum Builtin {
+    Single,
+    Long,
+    Blunt,
+    Iis,
+}
+
+impl Builtin {
+    const ALL: [Builtin; 4] = [Builtin::Single, Builtin::Long, Builtin::Blunt, Builtin::Iis];
+
+    fn id(self) -> &'static str {
+        match self {
+            Builtin::Single => "builtin:single",
+            Builtin::Long => "builtin:long",
+            Builtin::Blunt => "builtin:blunt",
+            Builtin::Iis => "builtin:iis",
+        }
+    }
+
+    fn parse(id: &str) -> Option<Builtin> {
+        Builtin::ALL.into_iter().find(|set| set.id() == id)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Builtin::Single => tr!("Single cutters", "Cortadores únicos"),
+            Builtin::Long => tr!("Recognition 6+ bp", "Reconocimiento de 6+ pb"),
+            Builtin::Blunt => tr!("Blunt cutters", "Extremos romos"),
+            Builtin::Iis => tr!("Type IIS", "Tipo IIS"),
+        }
+    }
+
+    fn contains(
+        self,
+        enzyme: &crate::analysis::restriction::Enzyme,
+        count: Option<&usize>,
+    ) -> bool {
+        match self {
+            Builtin::Single => count == Some(&1),
+            Builtin::Long => enzyme.specific_len() >= 6,
+            Builtin::Blunt => enzyme.top == enzyme.bottom,
+            Builtin::Iis => enzyme.type_iis(),
+        }
+    }
+}
 
 fn set_label(id: &str) -> &str {
-    match id {
-        "builtin:single" => tr!("Single cutters", "Cortadores únicos"),
-        "builtin:long" => tr!("Recognition 6+ bp", "Reconocimiento de 6+ pb"),
-        "builtin:blunt" => tr!("Blunt cutters", "Extremos romos"),
-        "builtin:iis" => tr!("Type IIS", "Tipo IIS"),
-        user => user,
+    match Builtin::parse(id) {
+        Some(set) => set.label(),
+        None => id,
     }
 }
 
@@ -153,14 +97,13 @@ fn in_set(set: Option<&str>, user: &[EnzymeSet], index: usize, counts: &[usize])
     let enzyme = &ENZYMES[index];
     match set {
         None => true,
-        Some("builtin:single") => counts.get(index) == Some(&1),
-        Some("builtin:long") => enzyme.specific_len() >= 6,
-        Some("builtin:blunt") => enzyme.top == enzyme.bottom,
-        Some("builtin:iis") => enzyme.type_iis(),
-        Some(name) => user
-            .iter()
-            .find(|set| set.name == name)
-            .is_none_or(|set| set.enzymes.iter().any(|e| e == enzyme.name)),
+        Some(name) => match Builtin::parse(name) {
+            Some(builtin) => builtin.contains(enzyme, counts.get(index)),
+            None => user
+                .iter()
+                .find(|set| set.name == name)
+                .is_none_or(|set| set.enzymes.iter().any(|e| e == enzyme.name)),
+        },
     }
 }
 
@@ -171,6 +114,14 @@ pub(crate) fn enzymes_page(
     view: &mut SeqViewState,
     derived: &DocumentDerived,
 ) -> bool {
+    if sequence.len() > crate::ui::seqview::AUTO_DIGEST_LIMIT {
+        ui.weak(trf!(
+            "Restriction analysis is off above {} bp.",
+            "El análisis de restricción está desactivado por encima de {} pb.",
+            crate::ui::seqview::AUTO_DIGEST_LIMIT
+        ));
+        return false;
+    }
     if !analysis_available(sequence, derived) {
         ui.weak(tr!(
             "There is no restriction analysis for this sequence.",
@@ -206,7 +157,9 @@ pub(crate) fn enzymes_page(
         let known: Option<String> = view
             .enzyme_set
             .as_deref()
-            .filter(|id| BUILTIN_SETS.contains(id) || user_sets.iter().any(|set| set.name == *id))
+            .filter(|id| {
+                Builtin::parse(id).is_some() || user_sets.iter().any(|set| set.name == *id)
+            })
             .map(str::to_owned);
         egui::ComboBox::from_id_salt("enzyme_set")
             .width(140.0)
@@ -221,8 +174,12 @@ pub(crate) fn enzymes_page(
                     None,
                     tr!("All enzymes", "Todas las enzimas"),
                 );
-                for id in BUILTIN_SETS {
-                    ui.selectable_value(&mut view.enzyme_set, Some(id.to_owned()), set_label(id));
+                for set in Builtin::ALL {
+                    ui.selectable_value(
+                        &mut view.enzyme_set,
+                        Some(set.id().to_owned()),
+                        set.label(),
+                    );
                 }
                 for set in &user_sets {
                     ui.selectable_value(&mut view.enzyme_set, Some(set.name.clone()), &set.name);
@@ -262,7 +219,7 @@ pub(crate) fn enzymes_page(
         }
         let user_chosen = known
             .as_deref()
-            .is_some_and(|id| !BUILTIN_SETS.contains(&id));
+            .is_some_and(|id| Builtin::parse(id).is_none());
         delete_set = ui
             .add_enabled(
                 user_chosen,
@@ -360,8 +317,9 @@ pub(crate) fn enzymes_page(
     if import_set {
         let notice = match import_set_file(&mut user_sets) {
             Some((name, notice)) => {
+                let mut notice = notice;
                 if name.is_some() {
-                    store_sets(&user_sets);
+                    notice = store_sets(&user_sets).unwrap_or(notice);
                     view.enzyme_set = name;
                 }
                 notice
@@ -374,7 +332,9 @@ pub(crate) fn enzymes_page(
     }
     if delete_set && let Some(name) = view.enzyme_set.take() {
         user_sets.retain(|set| set.name != name);
-        store_sets(&user_sets);
+        if let Some(failed) = store_sets(&user_sets) {
+            ui.data_mut(|data| data.insert_temp(notice_id, failed));
+        }
     }
     if let Some(name) = save_name {
         let enzymes = view
@@ -387,7 +347,9 @@ pub(crate) fn enzymes_page(
             name: name.clone(),
             enzymes,
         });
-        store_sets(&user_sets);
+        if let Some(failed) = store_sets(&user_sets) {
+            ui.data_mut(|data| data.insert_temp(notice_id, failed));
+        }
         view.enzyme_set = Some(name);
     }
 
@@ -449,11 +411,14 @@ pub(crate) fn enzymes_page(
                             toggled = Some(index);
                         }
 
-                        if ui.link(enzyme.name).clicked()
+                        let iso = isoschizomer_note(enzyme.name);
+                        let link = ui.link(enzyme.name);
+                        if link.clicked()
                             && let Some(site) = sites.first()
                         {
                             pick = Some(site.span());
                         }
+                        link.on_hover_text(iso);
 
                         ui.monospace(&enzyme.site);
                         ui.label(enzyme.ends());
@@ -501,9 +466,7 @@ pub(crate) fn enzymes_page(
                         } else if sites.len() <= 6 {
                             sites
                                 .iter()
-                                .map(|site| {
-                                    (if site.top_cut == 0 { n } else { site.top_cut }).to_string()
-                                })
+                                .map(|site| site.display_cut(n).to_string())
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         } else {
@@ -575,7 +538,7 @@ fn export_set_file(set: &EnzymeSet) -> (bool, String) {
     else {
         return Default::default();
     };
-    match std::fs::write(&path, set_to_text(set)) {
+    match crate::export::write_atomically(&path, set_to_text(set).as_bytes()) {
         Ok(()) => (
             false,
             trf!("Set saved to {}", "Conjunto guardado en {}", path.display()),
@@ -656,14 +619,13 @@ fn apply_import(
     (Some(name), (!unknown.is_empty(), msg))
 }
 
-fn store_sets(sets: &[EnzymeSet]) {
+/// Guarda los conjuntos; si no se pudo escribir, devuelve el aviso (es_aviso, mensaje).
+fn store_sets(sets: &[EnzymeSet]) -> Option<(bool, String)> {
     let mut current = settings::current();
     current.enzyme_sets = sets.to_vec();
     let current = current.sanitized();
     settings::set_current(current.clone());
-    if let Err(error) = settings::save(&current) {
-        eprintln!("{error}");
-    }
+    settings::save(&current).err().map(|error| (true, error))
 }
 
 // ---------- Digest ----------
@@ -674,9 +636,9 @@ pub(crate) fn digest_page(
     view: &mut SeqViewState,
     derived: &mut DocumentDerived,
 ) {
-    derived.pcr_state.retain_for_template(sequence);
+    view.pcr_state.retain_for_template(sequence);
 
-    let has_pcr_lanes = !derived.pcr_state.lanes().is_empty();
+    let has_pcr_lanes = !view.pcr_state.lanes().is_empty();
 
     if !analysis_available(sequence, derived) && !has_pcr_lanes {
         ui.weak(tr!(
@@ -727,11 +689,11 @@ pub(crate) fn digest_page(
         }
     });
 
-    if !derived.pcr_state.lanes().is_empty() {
+    if !view.pcr_state.lanes().is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label("PCR:");
 
-            for (index, lane) in derived.pcr_state.lanes().iter().enumerate() {
+            for (index, lane) in view.pcr_state.lanes().iter().enumerate() {
                 if ui.small_button(format!("{} ×", lane.label)).clicked() {
                     remove_pcr = Some(index);
                 }
@@ -913,7 +875,7 @@ pub(crate) fn digest_page(
         });
 
     if let Some(index) = remove_pcr {
-        derived.pcr_state.remove_lane(index);
+        view.pcr_state.remove_lane(index);
     }
 
     if clear {
@@ -959,7 +921,7 @@ pub(crate) fn gel_lanes(
         lanes.insert(0, lane);
     }
 
-    for lane in derived.pcr_state.lanes() {
+    for lane in view.pcr_state.lanes() {
         if let Some(gel_lane) = product_lane(
             lane.label.clone(),
             n,
@@ -1190,6 +1152,20 @@ pub(crate) fn gel(
     (picked, rect)
 }
 
+/// Texto de la información de enzima con sus isoesquizómeros del catálogo.
+pub(crate) fn isoschizomer_note(name: &str) -> String {
+    let iso = restriction::isoschizomers(name);
+    if iso.is_empty() {
+        tr!(
+            "Isoschizomers: none in the catalog",
+            "Isoesquizómeros: ninguno en el catálogo"
+        )
+        .to_owned()
+    } else {
+        trf!("Isoschizomers: {}", "Isoesquizómeros: {}", iso.join(", "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1197,38 +1173,6 @@ mod tests {
     use crate::model::{DocumentData, SeqKind, Sequence};
     use crate::ui::pcr_page::PcrLane;
     use crate::ui::seqview::Document;
-
-    #[test]
-    fn gel_save_messages_follow_the_language() {
-        let path = std::path::Path::new("/tmp/g.png");
-
-        assert_eq!(
-            gel_save_message::<&str>(path, Some(Ok(()))),
-            Ok("Gel saved to /tmp/g.png".to_owned()),
-        );
-        assert_eq!(
-            gel_save_message::<&str>(path, None),
-            Err(
-                "The whole gel must be visible to save it. Scroll or enlarge the window and try again."
-                    .to_owned()
-            ),
-        );
-        assert_eq!(
-            gel_save_message(path, Some(Err("disco lleno"))),
-            Err("Could not save the gel: disco lleno".to_owned()),
-        );
-
-        crate::i18n::set_lang(crate::i18n::Lang::Es);
-        assert_eq!(
-            gel_save_message::<&str>(path, Some(Ok(()))),
-            Ok("Gel guardado en /tmp/g.png".to_owned()),
-        );
-        assert_eq!(
-            gel_save_message::<&str>(path, None),
-            Err("El gel tiene que verse entero para guardarlo. Desplázate o amplía la ventana y vuelve a intentarlo.".to_owned()),
-        );
-        crate::i18n::set_lang(crate::i18n::Lang::En);
-    }
 
     fn pcr_only_document(topology: Topology) -> Document {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
@@ -1244,7 +1188,7 @@ mod tests {
         let template_topology = document.data.sequence.topology;
         let template_kind = document.data.sequence.kind;
 
-        document.derived.pcr_state.add_lane(PcrLane {
+        document.view.pcr_state.add_lane(PcrLane {
             label: "PCR 5".to_owned(),
             template_start: 4,
             span_len: 8,
@@ -1372,7 +1316,7 @@ mod tests {
     #[test]
     fn all_sites_blocked_reports_instead_of_fragments() {
         use crate::analysis::methylation::{Host, Table, set_test_table};
-        set_test_table(
+        let _table = set_test_table(
             Table::from_json(r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#)
                 .unwrap(),
         );
@@ -1418,7 +1362,7 @@ mod tests {
     #[test]
     fn enzymes_page_marks_a_blocked_site_with_its_methylase() {
         use crate::analysis::methylation::{Host, Table, set_test_table};
-        set_test_table(
+        let _table = set_test_table(
             Table::from_json(r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#)
                 .unwrap(),
         );
@@ -1432,7 +1376,7 @@ mod tests {
     #[test]
     fn methylation_strings_are_translated() {
         use crate::analysis::methylation::{Host, Table, set_test_table};
-        set_test_table(
+        let _table = set_test_table(
             Table::from_json(r#"{"entries":[{"enzyme":"ClaI","dam":"blocked","source":"test"}]}"#)
                 .unwrap(),
         );
@@ -1446,7 +1390,7 @@ mod tests {
     #[test]
     fn enzymes_page_says_not_modelled_for_an_enzyme_without_data() {
         use crate::analysis::methylation::{Host, Table, set_test_table};
-        set_test_table(Table::from_json(r#"{"entries":[]}"#).unwrap());
+        let _table = set_test_table(Table::from_json(r#"{"entries":[]}"#).unwrap());
         let text = enzymes_text(Host::EcoliDamDcm, "ClaI");
         assert!(text.contains("not modelled"), "{text:?}");
     }
@@ -1497,6 +1441,24 @@ mod tests {
             );
         harness.run();
         harness
+    }
+
+    #[test]
+    fn builtin_set_ids_are_stable() {
+        let ids: Vec<&str> = Builtin::ALL.iter().map(|set| set.id()).collect();
+        assert_eq!(
+            ids,
+            [
+                "builtin:single",
+                "builtin:long",
+                "builtin:blunt",
+                "builtin:iis"
+            ]
+        );
+        for set in Builtin::ALL {
+            assert!(Builtin::parse(set.id()).is_some());
+        }
+        assert!(Builtin::parse("builtin:other").is_none());
     }
 
     #[test]
@@ -1584,5 +1546,34 @@ mod tests {
         let (known, unknown) = parse_set_text("# c\n\n  EcoRI  \n   # x\n\nHindIII\n");
         assert_eq!(known, vec!["EcoRI", "HindIII"]);
         assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn enzymes_page_names_the_size_limit() {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "A".repeat(crate::ui::seqview::AUTO_DIGEST_LIMIT + 1);
+        let mut document = Document::from_data(DocumentData::new(sequence));
+        let mut text = |lang| {
+            crate::i18n::set_lang(lang);
+            let context = egui::Context::default();
+            crate::ui::fonts::setup(&context);
+            let mut output = context.run_ui(egui::RawInput::default(), |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    enzymes_page(
+                        ui,
+                        &mut document.data.sequence,
+                        &mut document.view,
+                        &document.derived,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            visible_text(&output)
+        };
+        let en = text(crate::i18n::Lang::En);
+        let es = text(crate::i18n::Lang::Es);
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert!(en.contains("off above 1000000 bp"), "{en}");
+        assert!(es.contains("por encima de 1000000 pb"), "{es}");
     }
 }

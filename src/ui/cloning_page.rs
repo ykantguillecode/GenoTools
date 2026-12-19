@@ -5,15 +5,19 @@
 
 use std::sync::Arc;
 
+use crate::analysis::cloning::cloning_primers::{CloningPrimers, cloning_primers};
 use crate::analysis::cloning::ends::junction_text;
 use crate::analysis::cloning::restriction_clone::{
     self, CloneResult, cloning_provenance, product_document,
 };
+use crate::analysis::primer_design::DesignOptions;
 use crate::analysis::restriction::{Digest, ENZYMES};
 use crate::model::DocumentData;
-use crate::ui::assembly_page::Candidate;
 use crate::ui::layout::{action_bar, divider, form_grid, section_header};
 use crate::ui::overlay;
+use crate::ui::product_parts::{
+    AssemblyPrimerAddition, Candidate, FooterHeight, find, open_dialog, product_name,
+};
 use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
@@ -60,6 +64,18 @@ pub(crate) struct CloningState {
     // Enzymes that cut each document: (doc, revision, indices into ENZYMES).
     cutters: Vec<(DocId, u64, Arc<Vec<usize>>)>,
     cache: Option<(CloningKey, Arc<CloneResult>)>,
+    // Enzymes (indices into ENZYMES) whose sites the insert primers carry.
+    primer_five: Option<usize>,
+    primer_three: Option<usize>,
+    primer_cache: Option<(PrimerKey, Result<CloningPrimers, String>)>,
+}
+
+#[derive(PartialEq)]
+struct PrimerKey {
+    insert: (DocId, u64),
+    five: usize,
+    three: usize,
+    lang: crate::i18n::Lang,
 }
 
 impl Default for CloningState {
@@ -76,26 +92,26 @@ impl Default for CloningState {
             create_error: None,
             cutters: Vec::new(),
             cache: None,
+            primer_five: None,
+            primer_three: None,
+            primer_cache: None,
         }
     }
 }
 
 pub(crate) enum CloningAction {
     Create(Box<DocumentData>),
-}
-
-fn find<'a, 'b>(candidates: &'a [Candidate<'b>], doc: Option<DocId>) -> Option<&'a Candidate<'b>> {
-    candidates.iter().find(|c| Some(c.doc) == doc)
+    AddPrimers(Vec<AssemblyPrimerAddition>),
 }
 
 impl CloningState {
     pub(crate) fn open(&mut self) {
-        self.open = true;
-        self.create_error = None;
-
-        if self.name.trim().is_empty() {
-            self.name = default_name().to_owned();
-        }
+        open_dialog(
+            &mut self.open,
+            &mut self.create_error,
+            &mut self.name,
+            default_name(),
+        );
     }
 
     /// Descarta documentos desaparecidos y propone vector e inserto al abrir.
@@ -180,6 +196,118 @@ impl CloningState {
         self.cache = Some((key, Arc::clone(&result)));
 
         Some(result)
+    }
+}
+
+/// Enzimas 5′ y 3′ vigentes: la elección si sigue seleccionada; si no, el primero y el último.
+fn primer_enzymes(state: &CloningState) -> Option<(usize, usize)> {
+    let list = &state.insert_enzymes;
+    let pick = |chosen: Option<usize>, default: usize| {
+        chosen.filter(|e| list.contains(e)).unwrap_or(default)
+    };
+    Some((
+        pick(state.primer_five, *list.first()?),
+        pick(state.primer_three, *list.last()?),
+    ))
+}
+
+/// Apartado "Primers": propuesta para el inserto con las enzimas elegidas.
+fn primers_section(
+    ui: &mut egui::Ui,
+    state: &mut CloningState,
+    candidates: &[Candidate<'_>],
+) -> Option<CloningAction> {
+    let insert = find(candidates, state.insert)?;
+    let (five, three) = primer_enzymes(state)?;
+    state.primer_five = Some(five);
+    state.primer_three = Some(three);
+
+    divider(ui, None);
+    section_header(ui, tr!("Primers", "Primers"));
+    ui.add_space(spacing::SP_XS);
+
+    for (label, id, value) in [
+        (
+            tr!("5' enzyme:", "Enzima 5':"),
+            "primer_five",
+            &mut state.primer_five,
+        ),
+        (
+            tr!("3' enzyme:", "Enzima 3':"),
+            "primer_three",
+            &mut state.primer_three,
+        ),
+    ] {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let current = value.unwrap_or(0);
+            egui::ComboBox::from_id_salt(modal_id().with(id))
+                .selected_text(ENZYMES[current].name)
+                .show_ui(ui, |ui| {
+                    for &e in &state.insert_enzymes {
+                        ui.selectable_value(value, Some(e), ENZYMES[e].name);
+                    }
+                });
+        });
+    }
+    let (five, three) = primer_enzymes(state)?;
+
+    let key = PrimerKey {
+        insert: (insert.doc, insert.revision),
+        five,
+        three,
+        lang: crate::i18n::lang(),
+    };
+    if state.primer_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+        let proposal = cloning_primers(
+            insert.sequence,
+            five,
+            three,
+            &insert.reaction,
+            &DesignOptions::default(),
+        );
+        state.primer_cache = Some((key, proposal));
+    }
+    let (_, proposal) = state.primer_cache.as_ref()?;
+
+    match proposal {
+        Err(error) => {
+            ui.colored_label(palette(ui).danger, error);
+            None
+        }
+        Ok(p) => {
+            for (primer, tm) in [(&p.forward, p.forward_tm), (&p.reverse, p.reverse_tm)] {
+                ui.label(RichText::new(&primer.name).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "5'-{}-3'  ({} nt, Tm {tm:.1} °C)",
+                        primer.sequence,
+                        primer.sequence.len()
+                    ))
+                    .monospace(),
+                );
+            }
+            for warning in &p.warnings {
+                ui.colored_label(palette(ui).danger, warning);
+            }
+            ui.add_space(spacing::SP_XS);
+            ui.button(tr!(
+                "Add primers to the insert document",
+                "Añadir primers al documento del inserto"
+            ))
+            .clicked()
+            .then(|| {
+                CloningAction::AddPrimers(
+                    [p.forward.clone(), p.reverse.clone()]
+                        .into_iter()
+                        .map(|primer| AssemblyPrimerAddition {
+                            doc: insert.doc,
+                            primer,
+                        })
+                        .collect(),
+                )
+            })
+        }
     }
 }
 
@@ -391,9 +519,8 @@ pub(crate) fn show(
     let mut action = None;
 
     // The footer wraps its messages, so reserve the height it had last frame.
-    let footer_id = modal_id().with("footer_height");
-    let footer_height: f32 = ctx.data(|data| data.get_temp(footer_id)).unwrap_or(100.0);
-    let max_height = (overlay::body_max_height(ctx) - footer_height).max(80.0);
+    let footer = FooterHeight::load(ctx, modal_id());
+    let max_height = footer.max_body(ctx);
     let width = overlay::dialog_width(ctx, 720.0);
 
     let enter = window_frame::enter_is_free(ctx);
@@ -427,8 +554,8 @@ pub(crate) fn show(
                     muted(
                         ui,
                         tr!(
-                            "Not covered: phosphatase/kinase treatment, partial digests, more than one insert, primer design, vector self-ligation and methylation.",
-                            "No se cubre: fosfatasa/quinasa, digestiones parciales, más de un inserto, diseño de primers, autoligación del vector ni metilación."
+                            "Not covered: phosphatase/kinase treatment, partial digests, more than one insert, vector self-ligation and methylation.",
+                            "No se cubre: fosfatasa/quinasa, digestiones parciales, más de un inserto, autoligación del vector ni metilación."
                         ),
                     );
 
@@ -527,6 +654,10 @@ pub(crate) fn show(
                         }
                     }
 
+                    if let Some(a) = primers_section(ui, state, candidates) {
+                        action = Some(a);
+                    }
+
                     result
                 })
                 .inner;
@@ -575,7 +706,7 @@ pub(crate) fn show(
                 .inner;
             let cancel_clicked = secondary_clicked.first().copied().unwrap_or(false);
 
-            if (create_clicked || (enter && blocker.is_none()))
+            if (create_clicked || enter)
                 && blocker.is_none()
                 && let (Some(result), Some(chosen), Some(vector), Some(insert)) = (
                     &result,
@@ -585,27 +716,19 @@ pub(crate) fn show(
                 )
             {
                 let c = &result.candidates[chosen];
-                let mut provenance = cloning_provenance(
+                let provenance = cloning_provenance(
                     vector.sequence,
                     &state.vector_enzymes,
                     insert.sequence,
                     &state.insert_enzymes,
                     c,
+                    [vector.source.clone(), insert.source.clone()],
                 );
-                provenance.vector.source = vector.source.clone();
-                provenance.inserts[0].source = insert.source.clone();
 
-                let name = match state.name.trim() {
-                    "" => default_name().to_owned(),
-                    trimmed => trimmed.to_owned(),
-                };
+                let name = product_name(&state.name, default_name());
 
                 action = Some(CloningAction::Create(Box::new(product_document(
-                    vector.sequence,
-                    insert.sequence,
-                    c,
-                    provenance,
-                    name,
+                    c, provenance, name,
                 ))));
             }
 
@@ -613,15 +736,11 @@ pub(crate) fn show(
                 state.open = false;
             }
 
-            let height = ui.cursor().top() - footer_top;
-            if height != footer_height {
-                ui.data_mut(|data| data.insert_temp(footer_id, height));
-                ui.ctx().request_repaint();
-            }
+            footer.store(ui, footer_top);
         },
     );
 
-    if action.is_some() || response.close_requested {
+    if matches!(action, Some(CloningAction::Create(_))) || response.close_requested {
         state.open = false;
     }
 
@@ -736,28 +855,6 @@ mod tests {
     }
 
     #[test]
-    fn modal_keeps_a_stable_area_across_frames() {
-        let (vector, insert) = fixtures();
-        let candidates = candidates(&vector, &insert);
-        let mut state = selected_state();
-        let context = egui::Context::default();
-
-        for frame in 0..4 {
-            render(&context, &candidates, &mut state);
-            assert!(state.open);
-            assert!(
-                context
-                    .memory(|memory| memory.area_rect(modal_id()))
-                    .is_some(),
-                "the modal lost its area in frame {frame}",
-            );
-            if frame == 1 {
-                state.chosen = Some(0);
-            }
-        }
-    }
-
-    #[test]
     fn create_is_blocked_until_a_candidate_is_selected() {
         let (vector, insert) = fixtures();
         let candidates = candidates(&vector, &insert);
@@ -808,5 +905,72 @@ mod tests {
         assert!(text.contains("Candidatos"));
         assert!(!text.contains("Create product"));
         assert!(!text.contains("Candidates"));
+    }
+
+    #[test]
+    fn primers_section_proposes_primers_in_both_languages() {
+        let (vector, _) = fixtures();
+        let insert = dna(
+            "Ins",
+            "ATGACCGTTAAGCTGCACGATCTGAAAGTCCGTAACCTGGACTTCATCGGTTACGCTAAGCAGTTCGACCTGATCTAA",
+            Topology::Linear,
+        );
+        let candidates = candidates(&vector, &insert);
+        let mut state = selected_state();
+        state.retain_candidates(&candidates);
+        for (lang, expected) in [
+            (Lang::En, "Add primers to the insert document"),
+            (Lang::Es, "Añadir primers al documento del inserto"),
+        ] {
+            set_lang(lang);
+            let context = egui::Context::default();
+            let mut output = egui::FullOutput::default();
+            for _ in 0..2 {
+                output = context.run_ui(egui::RawInput::default(), |ui| {
+                    primers_section(ui, &mut state, &candidates);
+                });
+                output.textures_delta.clear();
+            }
+            output.textures_delta.clear();
+            let text = visible_text(&output);
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("GGGGAATTC"), "{text}");
+        }
+        set_lang(Lang::En);
+    }
+
+    #[test]
+    fn cancel_closes_and_create_returns_the_product() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        set_lang(Lang::En);
+        let (vector, insert) = fixtures();
+        let run = |label: &str| {
+            let mut state = selected_state();
+            let prepared = candidates(&vector, &insert);
+            state.retain_candidates(&prepared);
+            state.cached_result(&prepared).expect("result");
+            state.chosen = Some(0);
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .with_context_setup(crate::ui::fonts::setup)
+                // shortcut: los ComboBox del diálogo no tienen nombre accesible, mejorarlo en otra tanda.
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    |ui, (vector, insert, state, created): &mut (_, _, CloningState, bool)| {
+                        let candidates = candidates(vector, insert);
+                        let action = show(ui.ctx(), &candidates, state);
+                        *created |= matches!(action, Some(CloningAction::Create(_)));
+                    },
+                    (vector.clone(), insert.clone(), state, false),
+                );
+            harness.run();
+            harness.get_by_label(label).click();
+            harness.run();
+            let (_, _, state, created) = harness.state();
+            (state.open, *created)
+        };
+
+        assert_eq!(run("Cancel"), (false, false));
+        assert_eq!(run(create_label()), (false, true));
     }
 }

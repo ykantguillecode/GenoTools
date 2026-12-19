@@ -12,7 +12,7 @@
 //! - Debe avisar cuando no pueda conservar primers, PCR o estado de trabajo.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::analysis::anneal::{MatchOptions, find_matches};
 use crate::formats::genbank::{feature_name, location_string};
@@ -62,11 +62,7 @@ pub fn write_path(sequence: &Sequence, path: &Path) -> io::Result<()> {
 /// Copia de la secuencia con cada primer como `primer_bind` en sus sitios exactos
 /// (solo la región de unión, sin la cola 5′).
 pub fn with_primer_features(sequence: &Sequence, primers: &[Primer]) -> Sequence {
-    let exact = MatchOptions {
-        max_mismatches: 0,
-        three_prime_window: 0,
-        max_three_prime_mismatches: None,
-    };
+    let exact = MatchOptions::exact();
     let n = sequence.len();
     let mut output = sequence.clone();
 
@@ -112,6 +108,40 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 
     result
+}
+
+/// `path` si está libre; si no, el primer `{stem}-{tag}{n}.{ext}` (n desde 2) que no exista.
+pub(crate) fn first_free_path(
+    path: &Path,
+    tag: &str,
+    default_stem: &str,
+    default_extension: &str,
+) -> PathBuf {
+    if !path.exists() {
+        return path.to_owned();
+    }
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or(default_stem);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or(default_extension);
+
+    let mut index = 2u64;
+
+    loop {
+        let candidate = parent.join(format!("{stem}-{tag}{index}.{extension}"));
+
+        if !candidate.exists() {
+            return candidate;
+        }
+
+        index += 1;
+    }
 }
 
 pub fn to_fasta(sequence: &Sequence) -> String {
@@ -910,5 +940,27 @@ ORIGIN
         assert_eq!(date.len(), 11,);
 
         assert_eq!(&date[2..3], "-",);
+    }
+
+    #[test]
+    fn custom_kind_exports_under_its_own_genbank_key() {
+        let mut sequence = Sequence::new_empty(crate::model::SeqKind::Dna);
+        sequence.residues = "ACGTACGTACGTACGTACGT".into();
+        for kind in ["my_part", "123456789012345"] {
+            sequence.features.push(Feature {
+                name: "x".into(),
+                kind: kind.into(),
+                strand: Strand::Forward,
+                ranges: crate::model::single_range(0..5),
+                qualifiers: Vec::new(),
+            });
+        }
+        for text in [to_genbank(&sequence), to_embl(&sequence).unwrap()] {
+            assert!(text.contains("my_part        1..5") || text.contains("my_part         1..5"));
+            assert!(text.contains("123456789012345 1..5"));
+        }
+        let back = formats::genbank::parse(&to_genbank(&sequence)).unwrap();
+        assert_eq!(back[0].features[0].kind, "my_part");
+        assert_eq!(back[0].features[1].kind, "123456789012345");
     }
 }

@@ -7,14 +7,13 @@ use eframe::egui::{self, RichText, Ui, emath::Numeric};
 use crate::analysis::genetic_code::CODES;
 use crate::i18n::Lang;
 use crate::model::Topology;
-use crate::ui::display_panel::ORF_PRESETS;
 use crate::ui::layout::{self, SETTINGS_SIDEBAR_W};
 use crate::ui::overlay;
-use crate::ui::seqview::EnzymeFilter;
 use crate::ui::settings::{
     AUTOSAVE_MINUTES, GC_PERCENT, PRIMER_LEN, PRIMER_TM, PRODUCT_LEN, RECENT_LIMITS, Settings,
     TM_DIFFERENCE, ThemeChoice,
 };
+use crate::ui::settings::{EnzymeFilter, ORF_PRESETS};
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 
@@ -28,14 +27,16 @@ pub(crate) enum Section {
     Files,
     NewSequences,
     Primers,
+    Features,
 }
 
 impl Section {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::General,
         Self::Files,
         Self::NewSequences,
         Self::Primers,
+        Self::Features,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -44,6 +45,7 @@ impl Section {
             Self::Files => tr!("Files", "Archivos"),
             Self::NewSequences => tr!("New sequences", "Secuencias nuevas"),
             Self::Primers => tr!("Primers & PCR", "Primers y PCR"),
+            Self::Features => tr!("Feature types", "Tipos de feature"),
         }
     }
 
@@ -53,6 +55,10 @@ impl Section {
             Self::Files => tr!(
                 "Recovery copies and recent lists.",
                 "Copias de recuperación y listas de recientes."
+            ),
+            Self::Features => tr!(
+                "Your own feature types and their colours. A type that already exists changes its colour everywhere.",
+                "Tus propios tipos de feature y sus colores. Un tipo que ya existe cambia su color en todas partes."
             ),
             Self::NewSequences | Self::Primers => tr!(
                 "Used for sequences you create or open from now on. Open sequences keep their own settings (Display menu).",
@@ -190,6 +196,7 @@ fn section_body(ui: &mut Ui, section: Section, settings: &mut Settings) {
         Section::Files => files(ui, settings),
         Section::NewSequences => new_sequences(ui, settings),
         Section::Primers => primers(ui, settings),
+        Section::Features => features(ui, settings),
     });
 }
 
@@ -301,6 +308,61 @@ fn new_sequences(ui: &mut Ui, settings: &mut Settings) {
                 .map_or_else(|| id.to_string(), |code| code.label().to_owned())
         },
     );
+}
+
+fn features(ui: &mut Ui, settings: &mut Settings) {
+    let mut remove = None;
+    for (i, kind) in settings.feature_kinds.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgb(&mut kind.color);
+            ui.label(&kind.name);
+        });
+        if ui.button(tr!("Remove", "Quitar")).clicked() {
+            remove = Some(i);
+        }
+        ui.end_row();
+    }
+    if let Some(i) = remove {
+        settings.feature_kinds.remove(i);
+    }
+
+    let id = ui.scope_id().with("new_feature_kind");
+    let (mut name, mut color) = ui
+        .data_mut(|d| d.get_temp::<(String, [u8; 3])>(id))
+        .unwrap_or_else(|| (String::new(), [120, 160, 220]));
+    let trimmed = name.trim();
+    let valid = crate::ui::settings::valid_kind_name(trimmed)
+        && !settings.feature_kinds.iter().any(|k| k.name == trimmed)
+        && settings.feature_kinds.len() < crate::ui::settings::MAX_FEATURE_KINDS;
+    let mut added = false;
+    ui.horizontal(|ui| {
+        ui.color_edit_button_srgb(&mut color);
+        ui.add(
+            egui::TextEdit::singleline(&mut name)
+                .hint_text(tr!("New type (no spaces)", "Tipo nuevo (sin espacios)"))
+                .desired_width(140.0),
+        );
+    });
+    if ui
+        .add_enabled(valid, egui::Button::new(tr!("Add", "Añadir")))
+        .clicked()
+    {
+        settings
+            .feature_kinds
+            .push(crate::ui::settings::FeatureKind {
+                name: name.trim().to_owned(),
+                color,
+            });
+        added = true;
+    }
+    ui.end_row();
+    ui.data_mut(|d| {
+        if added {
+            d.remove::<(String, [u8; 3])>(id);
+        } else {
+            d.insert_temp(id, (name, color));
+        }
+    });
 }
 
 fn primers(ui: &mut Ui, settings: &mut Settings) {
@@ -469,4 +531,46 @@ fn combo<T: Copy + PartialEq>(
         .response
         .labelled_by(label.id);
     ui.end_row();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn settings_window_adds_and_removes_a_feature_kind() {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, settings: &mut Settings| layout::form_grid(ui, |ui| features(ui, settings)),
+                Settings::default(),
+            );
+        harness.run();
+        harness.get_by_label("Add");
+        crate::i18n::set_lang(Lang::Es);
+        harness.run();
+        harness.get_by_label("Añadir");
+        crate::i18n::set_lang(Lang::En);
+        harness.run();
+
+        let field = harness.get_by_role(egui::accesskit::Role::TextInput);
+        field.click();
+        harness.run();
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .type_text("my_part");
+        harness.run();
+        harness.run();
+        harness.get_by_label("Add").click();
+        harness.run();
+        assert_eq!(harness.state().feature_kinds.len(), 1);
+        assert_eq!(harness.state().feature_kinds[0].name, "my_part");
+
+        harness.get_by_label("Remove").click();
+        harness.run();
+        assert!(harness.state().feature_kinds.is_empty());
+    }
 }

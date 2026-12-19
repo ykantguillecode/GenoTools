@@ -12,6 +12,7 @@
 //!
 //! Nunca se simula más de una vuelta de una plantilla circular.
 
+use crate::analysis::iupac::is_acgt;
 use std::ops::Range;
 
 use crate::analysis::anneal::{self, AnnealMatch, BindingSite, MatchOptions, Mismatch};
@@ -407,10 +408,7 @@ fn validate_primer(primer: &Primer) -> Result<(), PcrError> {
         });
     }
 
-    if !binding
-        .bytes()
-        .all(|base| matches!(base.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T'))
-    {
+    if !is_acgt(&binding.to_ascii_uppercase()) {
         return Err(PcrError::InvalidPrimer {
             name: primer.name.clone(),
         });
@@ -742,6 +740,7 @@ fn compare_products(first: &PcrProduct, second: &PcrProduct) -> std::cmp::Orderi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures::primer;
 
     use crate::model::Strand;
 
@@ -754,15 +753,6 @@ mod tests {
         sequence.topology = topology;
 
         sequence
-    }
-
-    fn primer(name: &str, sequence: &str, tail_len: usize) -> Primer {
-        Primer {
-            name: name.to_owned(),
-            sequence: sequence.to_owned(),
-            tail_len,
-            color: None,
-        }
     }
 
     fn permissive() -> PcrOptions {

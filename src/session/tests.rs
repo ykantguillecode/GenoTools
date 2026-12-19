@@ -135,6 +135,8 @@ fn session_round_trip_preserves_documents() {
 
     third.storage.source = Some(PathBuf::from("/tmp/source.gb"));
 
+    third.storage.save_path = Some(PathBuf::from("/tmp/project.grsx"));
+
     third.storage.export_path = Some(PathBuf::from("/tmp/export.gb"));
 
     save_documents(&path, &[&first, &second, &third], Some(2), &[]).unwrap();
@@ -180,6 +182,11 @@ fn session_round_trip_preserves_documents() {
     );
 
     assert_eq!(
+        loaded.documents[2].storage.save_path,
+        Some(PathBuf::from("/tmp/project.grsx")),
+    );
+
+    assert_eq!(
         loaded.documents[2].storage.export_path,
         Some(PathBuf::from("/tmp/export.gb")),
     );
@@ -214,31 +221,6 @@ fn edited_session_restores_clean_state() {
     assert_eq!(restored.data.reaction.oligo_nm, 500.0,);
 
     assert!(!restored.is_dirty(),);
-
-    let _ = std::fs::remove_file(&path);
-
-    let _ = std::fs::remove_dir(directory);
-}
-
-#[test]
-fn session_does_not_persist_warnings() {
-    let directory = temporary_directory();
-
-    let path = directory.join("warnings.grsx");
-
-    let mut original = document("Warnings");
-
-    original
-        .data
-        .sequence
-        .warnings
-        .push("Aviso temporal de ejecución".to_owned());
-
-    save_documents(&path, &[&original], Some(0), &[]).unwrap();
-
-    let loaded = load_session(&path).unwrap();
-
-    assert!(loaded.documents[0].data.sequence.warnings.is_empty(),);
 
     let _ = std::fs::remove_file(&path);
 

@@ -1,6 +1,7 @@
 //! Reparto de features en carriles sin solapes.
 
 use crate::analysis::codons::is_orf_kind;
+use crate::analysis::orf::qualifier;
 use crate::analysis::orf_score::Verdict;
 use crate::model::{Feature, Sequence};
 
@@ -17,7 +18,7 @@ pub struct LaneFilter {
 
 fn frame_of(feature: &Feature) -> i32 {
     feature
-        .qualifier("frame")
+        .qualifier(qualifier::FRAME)
         .and_then(|value| value.trim().parse::<i32>().ok())
         .unwrap_or(0)
 }
@@ -63,7 +64,7 @@ fn compute_lanes_internal(
             && if predicted(index) {
                 filter.orfs
                     && !(filter.hide_unlikely
-                        && feature.qualifier("orf_verdict") == Some(Verdict::Unlikely.label()))
+                        && feature.qualifier(qualifier::VERDICT) == Some(Verdict::Unlikely.label()))
             } else {
                 filter.annotations
             }

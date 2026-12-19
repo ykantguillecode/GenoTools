@@ -1,7 +1,10 @@
 use std::ops::Range;
 
 use crate::analysis::iupac::{complement, revcomp};
-use crate::model::{Feature, Strand};
+use crate::analysis::overlap::Orientation;
+use crate::analysis::restriction::ENZYMES;
+use crate::model::Feature;
+use crate::model::provenance::fingerprint;
 
 /// Extremo de un fragmento bicatenario; el voladizo se lee 5'->3'.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,18 +72,7 @@ impl DsFragment {
             bottom: mirror(&self.top),
             parent: self.parent.clone(),
             parent_start: self.parent_start,
-            features: self
-                .features
-                .iter()
-                .map(|f| Feature {
-                    ranges: f.ranges.iter().rev().map(mirror).collect(),
-                    strand: match f.strand {
-                        Strand::Forward => Strand::Reverse,
-                        Strand::Reverse => Strand::Forward,
-                    },
-                    ..f.clone()
-                })
-                .collect(),
+            features: self.features.iter().map(|f| f.mirrored(n)).collect(),
             left_enzyme: self.right_enzyme,
             right_enzyme: self.left_enzyme,
             left_forward: self.right_forward.map(|f| !f),
@@ -114,11 +106,66 @@ pub fn junction_text(top: &str, bottom_offset: usize, at: usize, flank: usize) -
     (window.to_owned(), bottom)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Junction {
+    pub position: usize,
+    pub end: String,
+    pub left_enzyme: Option<&'static str>,
+    pub right_enzyme: Option<&'static str>,
+}
+
+/// Menor rotación lexicográfica (O(n^2); las construcciones son pequeñas).
+fn min_rotation(s: &str) -> String {
+    let doubled = format!("{s}{s}");
+    (0..s.len())
+        .map(|i| &doubled[i..i + s.len()])
+        .min()
+        .unwrap_or("")
+        .to_owned()
+}
+
+pub(super) fn canonical_fingerprint(top: &str) -> String {
+    fingerprint(&min_rotation(top).min(min_rotation(&revcomp(top))))
+}
+
+/// Rasgos del fragmento en coordenadas de su hebra superior, desplazados `offset`.
+pub(super) fn shifted(f: &DsFragment, offset: usize) -> impl Iterator<Item = Feature> + '_ {
+    f.features.iter().filter_map(move |feat| {
+        let ok = feat
+            .ranges
+            .iter()
+            .all(|r| r.start >= f.top.start && r.end <= f.top.end);
+        ok.then(|| Feature {
+            ranges: feat
+                .ranges
+                .iter()
+                .map(|r| r.start - f.top.start + offset..r.end - f.top.start + offset)
+                .collect(),
+            ..feat.clone()
+        })
+    })
+}
+
+/// El fragmento del inserto en la orientación pedida.
+pub(super) fn oriented(f: &DsFragment, o: Orientation) -> DsFragment {
+    match o {
+        Orientation::Forward => f.clone(),
+        Orientation::Reverse => f.reverse_complement(),
+    }
+}
+
+pub(super) fn enzyme_names(enzymes: &[usize]) -> Vec<String> {
+    enzymes
+        .iter()
+        .map(|&e| ENZYMES[e].name.to_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analysis::restriction::{Digest, ENZYMES};
-    use crate::model::{SeqKind, Sequence, Topology};
+    use crate::model::{SeqKind, Sequence, Strand, Topology};
 
     fn frag(residues: &str, top: Range<usize>, bottom: Range<usize>) -> DsFragment {
         DsFragment {

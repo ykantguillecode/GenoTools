@@ -4,6 +4,8 @@
 use egui::epaint::ClippedShape;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Vec2, pos2, vec2};
 
+use svg2pdf::usvg;
+
 use crate::analysis::layout::HIDDEN;
 use crate::analysis::search::Marks;
 use crate::model::Topology;
@@ -182,6 +184,56 @@ pub(crate) fn map_file_stem(name: &str) -> String {
     if name.is_empty() { "map" } else { name }.to_owned()
 }
 
+/// Fuentes propias solamente (Inter sans-serif, Hack monospace): las del sistema romperían el determinismo.
+fn pdf_options() -> usvg::Options<'static> {
+    // shortcut: sin fuentes de respaldo, caracteres fuera de Inter/Hack no se dibujan; añadir una fuente si hace falta
+    let mut db = usvg::fontdb::Database::new();
+    db.load_font_data(crate::ui::fonts::INTER_REGULAR.to_vec());
+    let hack = egui::FontDefinitions::default().font_data["Hack"].clone();
+    db.load_font_data((*hack.font).as_ref().to_vec());
+    let family =
+        |db: &usvg::fontdb::Database, i: usize| db.faces().nth(i).map(|f| f.families[0].0.clone());
+    if let Some(n) = family(&db, 0) {
+        db.set_sans_serif_family(n);
+    }
+    if let Some(n) = family(&db, 1) {
+        db.set_monospace_family(n);
+    }
+    usvg::Options {
+        fontdb: std::sync::Arc::new(db),
+        ..Default::default()
+    }
+}
+
+fn pdf_tree(svg: &str) -> Result<usvg::Tree, String> {
+    usvg::Tree::from_str(svg, &pdf_options()).map_err(|e| pdf_error(&e))
+}
+
+fn pdf_error(e: &dyn std::fmt::Display) -> String {
+    trf!(
+        "Could not create the PDF: {e}",
+        "No se pudo crear el PDF: {e}"
+    )
+}
+
+/// Page = SVG size at 96 dpi (1 px = 0.75 pt).
+pub(crate) fn svg_to_pdf(svg: &str) -> Result<Vec<u8>, String> {
+    let tree = pdf_tree(svg)?;
+    svg2pdf::to_pdf(
+        &tree,
+        svg2pdf::ConversionOptions::default(),
+        svg2pdf::PageOptions { dpi: 96.0 },
+    )
+    .map_err(|e| pdf_error(&e))
+}
+
+pub(crate) fn map_pdf(
+    view: &SeqViewState,
+    derived: &DocumentDerived,
+) -> Option<Result<Vec<u8>, String>> {
+    map_svg(view, derived).map(|svg| svg_to_pdf(&svg))
+}
+
 /// Writes the map to `path` and returns the notice or error text. PNG is a screenshot of the
 /// on-screen map, so it is handled by `save_map_dialog`, not here.
 pub(crate) fn write_map(
@@ -205,15 +257,22 @@ pub(crate) fn write_map(
             "El PNG se guarda desde el mapa en pantalla."
         )
         .to_owned()),
-        MapFormat::Pdf => Err(tr!(
-            "PDF export is not available yet",
-            "La exportación a PDF aún no está disponible"
-        )
-        .to_owned()),
+        MapFormat::Pdf => {
+            let pdf = map_pdf(view, derived).ok_or_else(|| {
+                tr!("There is no map to save.", "No hay mapa que guardar.").to_owned()
+            })??;
+            crate::ui::mapview::map_save_message(
+                path,
+                Some(crate::export::write_atomically(path, &pdf)),
+            )
+        }
     }
 }
 
-/// Asks for a file name (SVG, then PNG) and saves. SVG reports through
+/// The dialog filter is the format selector.
+const MAP_FILTERS: [(&str, &[&str]); 3] = [("SVG", &["svg"]), ("PDF", &["pdf"]), ("PNG", &["png"])];
+
+/// Asks for a file name (SVG, PDF, then PNG) and saves. SVG reports through
 /// `derived.pending_message`; PNG through the screenshot callback.
 pub(crate) fn save_map_dialog(
     ctx: &egui::Context,
@@ -222,12 +281,12 @@ pub(crate) fn save_map_dialog(
     screen_rect: Option<Rect>,
 ) {
     let stem = map_file_stem(&derived.display_sequence.name);
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("SVG", &["svg"])
-        .add_filter("PNG", &["png"])
-        .set_file_name(format!("{stem}.svg"))
-        .save_file()
-    else {
+    let dialog = MAP_FILTERS
+        .iter()
+        .fold(rfd::FileDialog::new(), |d, (name, exts)| {
+            d.add_filter(*name, exts)
+        });
+    let Some(path) = dialog.set_file_name(format!("{stem}.svg")).save_file() else {
         return;
     };
     let format = MapFormat::from_path(&path);
@@ -239,7 +298,7 @@ pub(crate) fn save_map_dialog(
     };
     if format == MapFormat::Png {
         match screen_rect {
-            Some(rect) => crate::ui::digest_ui::screenshot_png(
+            Some(rect) => crate::ui::png_export::screenshot_png(
                 ctx,
                 rect,
                 path,
@@ -263,6 +322,7 @@ mod tests {
     use crate::model::{Feature, Sequence, Strand};
     use crate::ui::seqview::Document;
     use egui::epaint::{ColorMode, Shape};
+    use std::path::Path;
 
     fn feature(
         name: &str,
@@ -323,6 +383,107 @@ mod tests {
 
     fn svg_of(doc: &Document) -> String {
         map_svg(&doc.view, &doc.derived).expect("svg")
+    }
+
+    fn pdf_of(doc: &Document) -> Vec<u8> {
+        map_pdf(&doc.view, &doc.derived).unwrap().expect("pdf")
+    }
+
+    fn contains(hay: &[u8], needle: &str) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+    }
+
+    #[test]
+    fn pdf_starts_with_header_and_ends_with_eof() {
+        let pdf = pdf_of(&Document::new(plasmid()));
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(contains(&pdf[pdf.len().saturating_sub(32)..], "%%EOF"));
+    }
+
+    #[test]
+    fn pdf_page_size_is_export_size_at_96_dpi() {
+        let doc = Document::new(plasmid());
+        let pdf = pdf_of(&doc);
+        let text = String::from_utf8_lossy(&pdf);
+        let i = text.find("/MediaBox [").expect("MediaBox") + "/MediaBox [".len();
+        let nums: Vec<f32> = text[i..]
+            .split(']')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        assert_eq!(nums.len(), 4);
+        let size = export_size(&doc.derived);
+        assert!((nums[2] - size.x * 0.75).abs() < 0.5, "{nums:?} {size:?}");
+        assert!((nums[3] - size.y * 0.75).abs() < 0.5, "{nums:?} {size:?}");
+    }
+
+    #[test]
+    fn pdf_text_uses_bundled_fonts() {
+        let pdf = pdf_of(&Document::new(plasmid()));
+        for needle in ["/FontFile2", "/ToUnicode", "Inter"] {
+            assert!(contains(&pdf, needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn map_pdf_contains_feature_names() {
+        let doc = Document::new(plasmid());
+        let tree = pdf_tree(&svg_of(&doc)).unwrap();
+        let mut texts = Vec::new();
+        fn walk(g: &usvg::Group, out: &mut Vec<usvg::Text>) {
+            for n in g.children() {
+                match n {
+                    usvg::Node::Group(g) => walk(g, out),
+                    usvg::Node::Text(t) => out.push((**t).clone()),
+                    _ => {}
+                }
+            }
+        }
+        walk(tree.root(), &mut texts);
+        assert!(!texts.is_empty());
+        assert!(texts.iter().all(|t| !t.layouted().is_empty()));
+        let all: String = texts
+            .iter()
+            .flat_map(|t| t.chunks().iter().map(|c| c.text().to_owned()))
+            .collect();
+        for f in &doc.derived.display_sequence.features {
+            assert!(all.contains(&f.name), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn monospace_text_resolves_to_hack() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"40\">\
+            <text x=\"5\" y=\"20\" font-size=\"12\" font-family=\"monospace\">ACGT</text></svg>";
+        let tree = pdf_tree(svg).unwrap();
+        let usvg::Node::Text(t) = &tree.root().children()[0] else {
+            panic!("no text node");
+        };
+        assert!(!t.layouted().is_empty());
+        assert!(contains(&svg_to_pdf(svg).unwrap(), "Hack"));
+    }
+
+    #[test]
+    fn pdf_is_deterministic() {
+        // svg2pdf escribe los recursos de página desde un HashMap: el orden de las entradas del
+        // diccionario varía entre ejecuciones; el contenido (líneas y objetos) es el mismo.
+        let lines = |pdf: Vec<u8>| {
+            let mut l: Vec<Vec<u8>> = pdf.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect();
+            l.sort();
+            l
+        };
+        let a = pdf_of(&Document::new(plasmid()));
+        let b = pdf_of(&Document::new(plasmid()));
+        assert_eq!(a.len(), b.len());
+        assert_eq!(lines(a), lines(b));
+    }
+
+    #[test]
+    fn invalid_svg_reports_error() {
+        let e = svg_to_pdf("<svg").unwrap_err();
+        assert!(e.contains("Could not create the PDF") || e.contains("No se pudo crear el PDF"));
     }
 
     #[test]
@@ -472,8 +633,9 @@ mod tests {
 
     #[test]
     fn map_format_follows_extension() {
-        use std::path::Path;
         assert_eq!(MapFormat::from_path(Path::new("a.PNG")), MapFormat::Png);
+        assert_eq!(MapFormat::from_path(Path::new("a.PDF")), MapFormat::Pdf);
+        assert_eq!(MapFormat::from_path(Path::new("noext")), MapFormat::Svg);
         assert_eq!(MapFormat::from_path(Path::new("a.Pdf")), MapFormat::Pdf);
         assert_eq!(MapFormat::from_path(Path::new("a.svg")), MapFormat::Svg);
         assert_eq!(MapFormat::from_path(Path::new("a")), MapFormat::Svg);
@@ -493,6 +655,41 @@ mod tests {
         let svg = std::fs::read_to_string(&path).unwrap();
         usvg::Tree::from_str(&svg, &Default::default()).expect("valid svg");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_map_writes_pdf_and_reports_path() {
+        let doc = Document::new(plasmid());
+        let dir = std::env::temp_dir().join(format!("genotools_pdf_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.pdf");
+        let message = write_map(&path, MapFormat::Pdf, &doc.view, &doc.derived).unwrap();
+        assert!(message.contains(&path.display().to_string()));
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF-"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_map_pdf_of_empty_sequence_reports_no_map() {
+        let doc = Document::new(Sequence::new_empty(SeqKind::Dna));
+        let path = std::env::temp_dir().join("genotools_never_written.pdf");
+        let error = write_map(&path, MapFormat::Pdf, &doc.view, &doc.derived).unwrap_err();
+        assert!(error.contains("no map"), "{error}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn save_dialog_filters_offer_svg_pdf_png() {
+        let expected = [MapFormat::Svg, MapFormat::Pdf, MapFormat::Png];
+        for ((name, exts), format) in MAP_FILTERS.iter().zip(expected) {
+            assert_eq!(
+                MapFormat::from_path(Path::new(&format!("x.{}", exts[0]))),
+                format,
+                "{name}"
+            );
+        }
+        let names: Vec<_> = MAP_FILTERS.iter().map(|f| f.0).collect();
+        assert_eq!(names, ["SVG", "PDF", "PNG"]);
     }
 
     #[test]

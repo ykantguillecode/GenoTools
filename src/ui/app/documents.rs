@@ -66,6 +66,44 @@ impl GenoTools {
         self.active = self.tabs.len() - 1;
     }
 
+    /// Traduce la selección (o toda la secuencia) en el marco 1 a un documento de proteína nuevo.
+    pub(super) fn create_protein_document(&mut self) {
+        let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
+            return;
+        };
+        let sequence = &document.data.sequence;
+        if sequence.kind == crate::model::SeqKind::Protein {
+            return;
+        }
+        let bases = match document.view.selection(sequence.len()) {
+            Some(span) => sequence.span_residues(span).unwrap_or_default(),
+            None => sequence.residues.clone(),
+        };
+        let code = &crate::analysis::genetic_code::CODES[document.view.code_idx];
+        let protein = crate::analysis::translate::translate_bases(&bases, code, 0);
+        let protein = protein.strip_suffix('*').unwrap_or(&protein).to_owned();
+        if protein.is_empty() {
+            self.error = Some(
+                tr!(
+                    "Nothing to translate: select at least 3 bases.",
+                    "Nada que traducir: selecciona al menos 3 bases."
+                )
+                .to_owned(),
+            );
+            return;
+        }
+        let name = self.available_document_name(&trf!(
+            "{} (protein)",
+            "{} (proteína)",
+            document.data.sequence.name
+        ));
+        let mut translated = crate::model::Sequence::new_empty(crate::model::SeqKind::Protein);
+        translated.name = name;
+        translated.residues = protein;
+        self.tabs.push(Tab::sequence(Document::new(translated)));
+        self.active = self.tabs.len() - 1;
+    }
+
     pub(super) fn create_versioned_copy(&mut self) {
         let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
             return;
@@ -145,7 +183,10 @@ impl GenoTools {
                     .and_then(|value| value.to_str())
                     .unwrap_or("session-v2.grsx"),
             )
-            .add_filter(tr!("GenoTools session", "Sesión de GenoTools"), &["grsx"])
+            .add_filter(
+                tr!("GenoTools session", "Sesión de GenoTools"),
+                &[session::SESSION_EXTENSION],
+            )
             .save_file()
         else {
             return;
@@ -480,10 +521,7 @@ impl GenoTools {
                 .iter()
                 .map(|file| file.path().to_path_buf())
                 .filter(|path| {
-                    matches!(
-                        formats::lowercase_extension(path).as_str(),
-                        "fastq" | "fq" | "gz" | "ab1" | "abi"
-                    )
+                    formats::READ_EXTENSIONS.contains(&formats::lowercase_extension(path).as_str())
                 })
                 .collect();
             if !reads.is_empty() {
@@ -493,7 +531,7 @@ impl GenoTools {
         }
         let extension = formats::lowercase_extension(&path);
         match extension.as_str() {
-            "grsx" => self.open_session(path),
+            e if e == session::SESSION_EXTENSION => self.open_session(path),
             e if formats::openable_extensions().contains(&e) => self.open_sequence(path),
             _ => {
                 self.error = Some(trf!(

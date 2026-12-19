@@ -1,6 +1,8 @@
 //! Comparación de lecturas Sanger con una referencia: diálogo y pestaña de resultados.
 
-use crate::analysis::sequencing::reference::{Diff, ReadAlignment, diffs_to_csv};
+use crate::analysis::sequencing::reference::{
+    self, Diff, ReadAlignment, align_read_cancellable, diffs_to_csv,
+};
 use crate::analysis::sequencing::report::SequencingReadView;
 use crate::model::SeqKind;
 use crate::ui::alignment_results_page::{export_text, show_alignment_viewer};
@@ -10,6 +12,7 @@ use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, RichText, Ui};
+use std::sync::atomic::AtomicBool;
 
 const LIST_HEIGHT: f32 = 150.0;
 const VIEWER_HEIGHT: f32 = 140.0;
@@ -115,10 +118,19 @@ pub fn show_dialog(
 
 // ---------------------------------------------------------------- pestaña
 
+/// Construcción (documento nucleótido) contra la que se verifica la lectura.
+pub struct Construct<'a> {
+    pub name: &'a str,
+    pub residues: &'a str,
+    pub circular: bool,
+}
+
 pub struct ReadComparisonState {
     pub reference_doc: DocId,
     pub reference_name: String,
     pub reads: Vec<ReadAlignment>,
+    /// Nombre, secuencia y calidad de cada lectura, para volver a alinearla.
+    inputs: Vec<(String, String, Vec<u8>)>,
     /// Vista con el cromatograma de cada lectura, si lo tiene.
     editors: Vec<Option<SequenceEditorState>>,
     pub selected_read: usize,
@@ -136,6 +148,10 @@ impl ReadComparisonState {
         reads: Vec<SequencingReadView>,
         alignments: Vec<ReadAlignment>,
     ) -> Self {
+        let inputs = reads
+            .iter()
+            .map(|r| (r.name.clone(), r.sequence.clone(), r.quality.clone()))
+            .collect();
         let editors = reads
             .into_iter()
             .map(|read| {
@@ -152,6 +168,7 @@ impl ReadComparisonState {
             reference_doc,
             reference_name,
             reads: alignments,
+            inputs,
             editors,
             selected_read: 0,
             selected: None,
@@ -225,6 +242,34 @@ impl ReadComparisonState {
         }
     }
 
+    /// Alinea la lectura elegida contra la construcción (sin cancelación: el
+    /// presupuesto de celdas se comprueba antes).
+    /// shortcut: se ejecuta en el hilo de la interfaz, mover a un trabajo si el presupuesto sube.
+    pub fn verify_against(&self, construct: &Construct) -> Result<ReadAlignment, String> {
+        let (name, sequence, quality) = self.inputs.get(self.selected_read).ok_or_else(|| {
+            tr!("No reads to compare.", "No hay lecturas que comparar.").to_owned()
+        })?;
+        if !reference::fits_budget(sequence.len(), construct.residues.len()) {
+            return Err(trf!(
+                "The alignment is too large ({} × {} residues; limit of {} cells). Reduce the selection or align shorter sequences.",
+                "El alineamiento es demasiado grande ({} × {} residuos; límite de {} celdas). Reduce la selección o alinea secuencias más cortas.",
+                sequence.len(),
+                construct.residues.len(),
+                crate::analysis::alignment::MAX_DP_CELLS
+            ));
+        }
+        align_read_cancellable(
+            name,
+            construct.residues,
+            construct.circular,
+            sequence,
+            quality,
+            true,
+            &AtomicBool::new(false),
+        )
+        .ok_or_else(|| tr!("Cancelled.", "Cancelado.").to_owned())
+    }
+
     /// Base de la referencia que el usuario pidió seleccionar en su documento.
     pub fn take_goto(&mut self) -> Option<(DocId, usize)> {
         self.goto.take().map(|pos| (self.reference_doc, pos))
@@ -245,7 +290,7 @@ fn base(b: Option<u8>) -> String {
 }
 
 /// Dibuja la pestaña. Devuelve `true` al pedir cerrarla.
-pub fn show(ui: &mut Ui, state: &mut ReadComparisonState) -> bool {
+pub fn show(ui: &mut Ui, state: &mut ReadComparisonState, construct: Option<&Construct>) -> bool {
     let mut close = false;
     let p = palette(ui);
 
@@ -278,6 +323,7 @@ pub fn show(ui: &mut Ui, state: &mut ReadComparisonState) -> bool {
     let mut new_diff = None;
     let mut step = 0isize;
     let mut export = false;
+    let mut verify = false;
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -392,6 +438,29 @@ pub fn show(ui: &mut Ui, state: &mut ReadComparisonState) -> bool {
                 if action_button(ui, csv, ActionKind::Secondary, n > 0).clicked() {
                     export = true;
                 }
+                let verify_label = tr!(
+                    "Verify against this construct…",
+                    "Verificar contra esta construcción…"
+                );
+                let hint = construct.map_or(
+                    tr!(
+                        "Open a nucleotide document first.",
+                        "Abre antes un documento de nucleótidos."
+                    ),
+                    |_| {
+                        tr!(
+                            "Align this read to the open construct and export the report.",
+                            "Alinea esta lectura con la construcción abierta y exporta el informe."
+                        )
+                    },
+                );
+                if action_button(ui, verify_label, ActionKind::Secondary, construct.is_some())
+                    .on_hover_text(hint)
+                    .on_disabled_hover_text(hint)
+                    .clicked()
+                {
+                    verify = true;
+                }
                 if let Some(i) = at {
                     ui.weak(format!("{} / {}", i + 1, n));
                 }
@@ -490,6 +559,29 @@ pub fn show(ui: &mut Ui, state: &mut ReadComparisonState) -> bool {
     if step != 0 {
         state.step(step);
     }
+    if verify && let Some(construct) = construct {
+        match state.verify_against(construct) {
+            Ok(ra) => {
+                let csv = diffs_to_csv(&ra);
+                let stem = format!("{}_vs_{}", ra.read_name, construct.name);
+                export_text(
+                    tr!(
+                        "Verify against construct",
+                        "Verificar contra la construcción"
+                    ),
+                    &stem,
+                    "verification",
+                    "csv",
+                    "CSV",
+                    &["csv"],
+                    &csv,
+                    &mut state.status,
+                    &mut state.error,
+                );
+            }
+            Err(error) => state.error = Some(error),
+        }
+    }
     if export && let Some(ra) = state.reads.get(state.selected_read) {
         let csv = diffs_to_csv(ra);
         let stem = format!("{}_discrepancies", ra.read_name);
@@ -552,5 +644,66 @@ mod tests {
         assert_eq!(csv.lines().count(), 3);
         assert!(csv.contains("7,C,3,A,30,substitution"));
         assert!(csv.contains("11,G,7,A,30,substitution"));
+    }
+
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn harness_disabled(construct: Option<Construct<'static>>) -> bool {
+        let mut state = two_diff_state();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui(move |ui| {
+                show(ui, &mut state, construct.as_ref());
+            });
+        harness.run();
+        harness
+            .get_by_label("Verify against this construct…")
+            .accesskit_node()
+            .is_disabled()
+    }
+
+    fn construct_with_one_change() -> String {
+        let mut c = REFERENCE.as_bytes().to_vec();
+        c[6] = b'A';
+        String::from_utf8(c).unwrap()
+    }
+
+    #[test]
+    fn verify_against_active_document_reports_one_substitution() {
+        let state = two_diff_state();
+        let residues = construct_with_one_change();
+        let construct = Construct {
+            name: "construct",
+            residues: &residues,
+            circular: false,
+        };
+        let ra = state.verify_against(&construct).unwrap();
+        assert_eq!(ra.diffs.len(), 1);
+        assert_eq!(ra.substitutions(), 1);
+        assert!(diffs_to_csv(&ra).contains("11,G,7,A,30,substitution"));
+    }
+
+    #[test]
+    fn verify_is_disabled_without_a_nucleotide_document() {
+        assert!(harness_disabled(None));
+        let enabled = harness_disabled(Some(Construct {
+            name: "c",
+            residues: REFERENCE,
+            circular: false,
+        }));
+        assert!(!enabled);
+    }
+
+    #[test]
+    fn verify_respects_the_budget_check() {
+        let state = two_diff_state();
+        let huge = "A".repeat(3_000_000);
+        let construct = Construct {
+            name: "huge",
+            residues: &huge,
+            circular: false,
+        };
+        assert!(state.verify_against(&construct).is_err());
     }
 }

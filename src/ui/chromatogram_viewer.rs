@@ -742,6 +742,8 @@ mod tests {
             forward_h: 0.0,
             reverse_h: 0.0,
             chromatogram_h: 140.0,
+            frames: Vec::new(),
+            frames_h: 0.0,
         }
     }
 

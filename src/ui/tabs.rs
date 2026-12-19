@@ -5,7 +5,7 @@ use eframe::egui;
 
 use crate::ui::app::{GenoTools, Tab};
 use crate::ui::commands::Command;
-use crate::ui::home::HomeAction;
+use crate::ui::commands::HomeAction;
 
 pub(crate) fn all_tabs_label() -> &'static str {
     tr!("All tabs", "Todas las pestañas")
@@ -111,7 +111,7 @@ fn strip(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
                     }
                     let new = Command::NewSequence.label();
                     if crate::ui::layout::icon_button(ui, "+", new).clicked() {
-                        *action = HomeAction::NewSequence;
+                        *action = HomeAction::Command(Command::NewSequence);
                     }
                 });
             });

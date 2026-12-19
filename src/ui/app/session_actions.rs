@@ -239,33 +239,51 @@ impl GenoTools {
         }
     }
 
+    /// Conserva Home y sustituye los documentos abiertos por `documents`; descarta lo que
+    /// apuntaba a pestañas anteriores (cierres, exportaciones y el diálogo de comparar lecturas).
+    fn replace_documents(
+        &mut self,
+        documents: impl IntoIterator<Item = Document>,
+        active_document: Option<usize>,
+    ) {
+        self.tabs.retain(|tab| matches!(tab, Tab::Home));
+        self.pending_close = None;
+        self.pending_export = None;
+        self.quit_exports = None;
+        self.read_compare_dialog = ReadCompareDialogState::default();
+
+        self.tabs.extend(documents.into_iter().map(Tab::sequence));
+
+        self.active = active_document.map(|index| index + 1).unwrap_or(1);
+    }
+
     pub(super) fn restore_recovery(&mut self, path: &Path) {
         match session::load_session(path) {
             Ok(LoadedSession {
                 documents,
                 active_document,
                 ancestors,
+                dropped_ancestors,
             }) => {
                 self.ancestors = ancestors.into_iter().map(|a| (a.uid, a.data)).collect();
-                self.tabs.retain(|tab| matches!(tab, Tab::Home));
-                self.pending_close = None;
-                self.pending_export = None;
-                self.quit_exports = None;
-
-                for mut document in documents.into_iter().map(Document::from_stored) {
-                    // La copia no es un guardado: el usuario debe decidir.
-                    document.storage.saved_content = None;
-                    self.tabs.push(Tab::sequence(document));
-                }
-
-                self.active = active_document.map(|index| index + 1).unwrap_or(1);
+                let documents =
+                    documents
+                        .into_iter()
+                        .map(Document::from_stored)
+                        .map(|mut document| {
+                            // La copia no es un guardado: el usuario debe decidir.
+                            document.storage.saved_content = None;
+                            document
+                        });
+                self.replace_documents(documents, active_document);
 
                 self.notice = Some(
                     tr!(
                         "Recovery copy restored.",
                         "Copia de recuperación restaurada."
                     )
-                    .to_owned(),
+                    .to_owned()
+                        + &dropped_ancestors_note(dropped_ancestors),
                 );
             }
 
@@ -311,6 +329,7 @@ impl GenoTools {
                 documents,
                 active_document,
                 ancestors,
+                dropped_ancestors,
             }) => {
                 if documents.is_empty() {
                     self.error = Some(
@@ -331,25 +350,21 @@ impl GenoTools {
 
                 // Conservamos Home y sustituimos los documentos abiertos
                 // por los contenidos en la sesión.
-                self.tabs.retain(|tab| matches!(tab, Tab::Home));
-                self.pending_close = None;
-                self.pending_export = None;
-                self.quit_exports = None;
+                self.replace_documents(
+                    documents.into_iter().map(Document::from_stored),
+                    active_document,
+                );
 
-                for document in documents.into_iter().map(Document::from_stored) {
-                    self.tabs.push(Tab::sequence(document));
-                }
-
-                self.active = active_document.map(|index| index + 1).unwrap_or(1);
-
-                self.notice = Some(trn!(
-                    self.tabs.len() - 1,
-                    "Session opened: {} document.",
-                    "Session opened: {} documents.",
-                    "Sesión abierta: {} documento.",
-                    "Sesión abierta: {} documentos.",
-                    self.tabs.len() - 1
-                ));
+                self.notice = Some(
+                    trn!(
+                        self.tabs.len() - 1,
+                        "Session opened: {} document.",
+                        "Session opened: {} documents.",
+                        "Sesión abierta: {} documento.",
+                        "Sesión abierta: {} documentos.",
+                        self.tabs.len() - 1
+                    ) + &dropped_ancestors_note(dropped_ancestors),
+                );
                 self.remember_session(&path);
             }
 
@@ -422,11 +437,20 @@ impl GenoTools {
 
         let mut dialog = rfd::FileDialog::new()
             .set_title(tr!("Save session", "Guardar sesión"))
-            .add_filter(tr!("GenoTools session", "Sesión de GenoTools"), &["grsx"]);
+            .add_filter(
+                tr!("GenoTools session", "Sesión de GenoTools"),
+                &[session::SESSION_EXTENSION],
+            );
 
         let default_name = document
-            .map(|document| format!("{}.grsx", document.data.sequence.name,))
-            .unwrap_or_else(|| "session.grsx".to_owned());
+            .map(|document| {
+                format!(
+                    "{}.{}",
+                    document.data.sequence.name,
+                    session::SESSION_EXTENSION
+                )
+            })
+            .unwrap_or_else(|| format!("session.{}", session::SESSION_EXTENSION));
 
         dialog = dialog.set_file_name(default_name);
 
@@ -720,4 +744,20 @@ impl GenoTools {
 thread_local! {
     pub(super) static TEST_DIALOG: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Aviso (con espacio inicial) de ancestros que la sesión no pudo cargar; vacío si no hubo.
+fn dropped_ancestors_note(dropped: usize) -> String {
+    if dropped == 0 {
+        return String::new();
+    }
+
+    trn!(
+        dropped,
+        " {} ancestor could not be read and was skipped.",
+        " {} ancestors could not be read and were skipped.",
+        " No se pudo leer {} ancestro y se omitió.",
+        " No se pudo leer {} ancestros y se omitieron.",
+        dropped
+    )
 }

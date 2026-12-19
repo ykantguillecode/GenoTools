@@ -13,6 +13,7 @@ use crate::analysis::codons::{
 };
 use crate::analysis::genetic_code::CODES;
 use crate::analysis::iupac::complement;
+use crate::analysis::orf::qualifier;
 use crate::model::primer::Primer;
 use crate::model::{DocumentData, Feature, SeqKind, Sequence, Strand, format_location};
 use crate::services::blast::{self, BlastJob, BlastKind};
@@ -55,7 +56,8 @@ enum PropsTab {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FeatureAlignmentHit {
-    name: String,
+    /// `None` = el propio documento; se traduce al dibujar para no cachear texto en un idioma.
+    name: Option<String>,
     start: usize,
     end: usize,
     identity: f32,
@@ -646,30 +648,33 @@ fn perform(
 ) {
     match action {
         Action::CopyDna => {
-            ctx.copy_text(top_strand(sequence, feature));
+            if let Some(top) = top_strand(sequence, feature) {
+                ctx.copy_text(top.to_ascii_uppercase());
+            }
         }
 
         Action::CopyComplement => {
             let rna = sequence.kind == SeqKind::Rna;
 
-            let copied: String = top_strand(sequence, feature)
-                .chars()
-                .map(|base| complement(base, rna))
-                .collect();
+            if let Some(top) = top_strand(sequence, feature) {
+                let copied: String = top
+                    .to_ascii_uppercase()
+                    .chars()
+                    .map(|base| complement(base, rna))
+                    .collect();
 
-            ctx.copy_text(copied);
+                ctx.copy_text(copied);
+            }
         }
 
         Action::CopyReverseComplement => {
-            let rna = sequence.kind == SeqKind::Rna;
-
-            let copied: String = top_strand(sequence, feature)
-                .chars()
-                .rev()
-                .map(|base| complement(base, rna))
-                .collect();
-
-            ctx.copy_text(copied);
+            if let Some(top) = top_strand(sequence, feature) {
+                let rna = sequence.kind == SeqKind::Rna;
+                ctx.copy_text(crate::analysis::iupac::reverse_complement(
+                    &top.to_ascii_uppercase(),
+                    rna,
+                ));
+            }
         }
 
         Action::CopyAminoAcids => {
@@ -835,38 +840,30 @@ fn add_primer(view: &mut SeqViewState, data: &DocumentData, feature: &Feature, f
 
 // ---------- Secuencias ----------
 
-fn top_strand(sequence: &Sequence, feature: &Feature) -> String {
-    let residues = sequence.residues.as_bytes();
-
-    feature
-        .ranges
-        .iter()
-        .flat_map(|range| residues.get(range.clone()).unwrap_or(&[]).iter())
-        .map(|&base| (base as char).to_ascii_uppercase())
-        .collect()
-}
-
-/// Devuelve la secuencia de una feature en su orientación de lectura.
-pub fn feature_sequence(sequence: &Sequence, feature: &Feature) -> Option<String> {
-    if feature.ranges.is_empty() {
+/// Residuos de la feature en la hebra superior (mayúsculas/minúsculas como en el documento).
+/// `None` si no tiene rangos o alguno es inválido.
+fn top_strand(sequence: &Sequence, feature: &Feature) -> Option<String> {
+    if feature.ranges.is_empty() || !Feature::ranges_fit(&feature.ranges, sequence.len()) {
         return None;
     }
 
     let mut residues = String::new();
     for range in &feature.ranges {
-        if range.start > range.end || range.end > sequence.len() {
-            return None;
-        }
         residues.push_str(sequence.residues.get(range.clone())?);
     }
 
-    if residues.is_empty() {
-        return None;
-    }
+    (!residues.is_empty()).then_some(residues)
+}
+
+/// Devuelve la secuencia de una feature en su orientación de lectura.
+pub fn feature_sequence(sequence: &Sequence, feature: &Feature) -> Option<String> {
+    let residues = top_strand(sequence, feature)?;
 
     if sequence.kind != SeqKind::Protein && feature.strand == Strand::Reverse {
-        residues =
-            crate::analysis::iupac::reverse_complement(&residues, sequence.kind == SeqKind::Rna);
+        return Some(crate::analysis::iupac::reverse_complement(
+            &residues,
+            sequence.kind == SeqKind::Rna,
+        ));
     }
 
     Some(residues)
@@ -881,50 +878,20 @@ fn amino_acids(sequence: &Sequence, feature: &Feature) -> Option<String> {
         return None;
     }
 
-    let mut nucleotides: Vec<char> = top_strand(sequence, feature).chars().collect();
+    let nucleotides = feature_sequence(sequence, feature)?.to_ascii_uppercase();
 
-    if feature.strand == Strand::Reverse {
-        let rna = sequence.kind == SeqKind::Rna;
+    let skip = crate::analysis::codons::codon_skip(feature);
 
-        nucleotides = nucleotides
-            .iter()
-            .rev()
-            .map(|&base| complement(base, rna))
-            .collect();
+    if skip > nucleotides.len() {
+        return None;
     }
-
-    let skip = feature
-        .qualifier("codon_start")
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .map_or(0, |value| value.clamp(1, 3) - 1);
 
     let code = feature
         .qualifier("transl_table")
-        .and_then(|value| value.trim().parse::<u8>().ok())
-        .and_then(|id| CODES.iter().find(|code| code.id == id))
-        .unwrap_or(&CODES[0]);
+        .and_then(crate::analysis::genetic_code::position_of_table)
+        .map_or(&CODES[0], |index| &CODES[index]);
 
-    let index = |base: char| match base.to_ascii_uppercase() {
-        'T' | 'U' => Some(0),
-        'C' => Some(1),
-        'A' => Some(2),
-        'G' => Some(3),
-        _ => None,
-    };
-
-    let mut protein = String::new();
-
-    for codon in nucleotides.get(skip..)?.as_chunks::<3>().0 {
-        match (index(codon[0]), index(codon[1]), index(codon[2])) {
-            (Some(first), Some(second), Some(third)) => {
-                protein.push(code.aa(16 * first + 4 * second + third));
-            }
-
-            _ => {
-                protein.push('X');
-            }
-        }
-    }
+    let protein = crate::analysis::translate::translate_bases(&nucleotides, code, skip);
 
     Some(protein.trim_end_matches('*').to_owned())
 }
@@ -1016,7 +983,9 @@ fn properties(
                                     trf!("{length} bp", "{length} pb"),
                                 );
 
-                                let top = top_strand(sequence, &feature);
+                                let top = top_strand(sequence, &feature)
+                                    .unwrap_or_default()
+                                    .to_ascii_uppercase();
 
                                 if !top.is_empty() {
                                     let gc = top
@@ -1088,10 +1057,10 @@ fn properties(
                                 }
 
                                 for (key, label) in [
-                                    ("frame", tr!("Frame", "Marco")),
-                                    ("start_signal", tr!("Start signal", "Señal de inicio")),
-                                    ("chance_e", tr!("Expected E", "E esperado")),
-                                    ("orf_verdict", tr!("Verdict", "Veredicto")),
+                                    (qualifier::FRAME, tr!("Frame", "Marco")),
+                                    (qualifier::START_SIGNAL, tr!("Start signal", "Señal de inicio")),
+                                    (qualifier::CHANCE_E, tr!("Expected E", "E esperado")),
+                                    (qualifier::VERDICT, tr!("Verdict", "Veredicto")),
                                 ] {
                                     if let Some(value) = feature.qualifier(key) {
                                         row(ui, label, value.to_owned());
@@ -1099,15 +1068,12 @@ fn properties(
                                 }
 
                                 for (key, value) in &feature.qualifiers {
-                                    let shown = [
-                                        "translation",
-                                        "frame",
-                                        "start_signal",
-                                        "chance_e",
-                                        "orf_verdict",
-                                    ];
+                                    let shown = |key: &str| {
+                                        key == "translation" || qualifier::DETAIL.contains(&key)
+                                    };
 
-                                    if !shown.contains(&key.as_str()) {
+
+                                    if !shown(key) {
                                         row(ui, key, value.clone());
                                     }
                                 }
@@ -1289,6 +1255,12 @@ fn render_alignments_tab(ui: &mut egui::Ui, state: &mut FeatureUi, feature: &Fea
     }
 }
 
+fn hit_name(hit: &FeatureAlignmentHit) -> &str {
+    hit.name
+        .as_deref()
+        .unwrap_or(tr!("This document", "Este documento"))
+}
+
 fn show_hit_list(ui: &mut egui::Ui, id: &str, hits: &[FeatureAlignmentHit], empty_message: &str) {
     if hits.is_empty() {
         ui.weak(empty_message);
@@ -1307,7 +1279,7 @@ fn show_hit_list(ui: &mut egui::Ui, id: &str, hits: &[FeatureAlignmentHit], empt
             ui.end_row();
 
             for hit in hits {
-                ui.label(&hit.name);
+                ui.label(hit_name(hit));
                 ui.monospace(format!("{}..{}", hit.start + 1, hit.end));
                 ui.monospace(format!("{:.1}%", hit.identity));
                 ui.monospace(format!("{:.1}%", hit.coverage));
@@ -1369,9 +1341,7 @@ fn compute_feature_alignments_impl(
     let self_hits = self_matches
         .into_iter()
         .filter(|alignment| !overlaps_feature(alignment, feature))
-        .filter_map(|alignment| {
-            alignment_hit(alignment, tr!("This document", "Este documento"), query_len)
-        })
+        .filter_map(|alignment| alignment_hit(alignment, None, query_len))
         .take(20)
         .collect();
 
@@ -1391,7 +1361,9 @@ fn compute_feature_alignments_impl(
             None => crate::analysis::alignment::find_best_local_match(&query, residues, &config),
         };
 
-        if let Some(hit) = best.and_then(|alignment| alignment_hit(alignment, name, query_len)) {
+        if let Some(hit) =
+            best.and_then(|alignment| alignment_hit(alignment, Some(name), query_len))
+        {
             cross_hits.push(hit);
         }
     }
@@ -1410,7 +1382,7 @@ fn compute_feature_alignments_impl(
 
 fn alignment_hit(
     alignment: crate::analysis::alignment::Alignment,
-    name: &str,
+    name: Option<&str>,
     query_len: usize,
 ) -> Option<FeatureAlignmentHit> {
     let covered = alignment.query_end.saturating_sub(alignment.query_start);
@@ -1421,7 +1393,7 @@ fn alignment_hit(
     }
 
     Some(FeatureAlignmentHit {
-        name: name.to_owned(),
+        name: name.map(str::to_owned),
         start: alignment.target_start,
         end: alignment.target_end,
         identity: alignment.identity,
@@ -1439,20 +1411,10 @@ fn overlaps_feature(alignment: &crate::analysis::alignment::Alignment, feature: 
 // ---------- BLAST ----------
 
 fn reading_dna(sequence: &Sequence, feature: &Feature) -> String {
-    let top = top_strand(sequence, feature);
-
-    let copied: String = if feature.strand == Strand::Reverse {
-        let rna = sequence.kind == SeqKind::Rna;
-
-        top.chars()
-            .rev()
-            .map(|base| complement(base, rna))
-            .collect()
-    } else {
-        top
-    };
-
-    copied.replace('U', "T")
+    feature_sequence(sequence, feature)
+        .unwrap_or_default()
+        .to_ascii_uppercase()
+        .replace('U', "T")
 }
 
 fn start_blast(action: Action, feature: &Feature, sequence: &Sequence, view: &mut SeqViewState) {
@@ -1592,22 +1554,6 @@ fn blast_status(ctx: &egui::Context, view: &mut SeqViewState) {
 
 // ---------- Selección temporal ----------
 
-/// lo y hi son inclusivos.
-#[cfg(test)]
-pub fn selection_feature(lo: usize, hi: usize) -> Feature {
-    Feature {
-        name: trf!("Selection {}..{}", "Selección {}..{}", lo + 1, hi + 1),
-
-        kind: "selection".to_owned(),
-
-        strand: Strand::Forward,
-
-        ranges: crate::model::single_range(lo..hi + 1),
-
-        qualifiers: Vec::new(),
-    }
-}
-
 /// Selección posible con origen circular: varios rangos.
 pub fn selection_feature_ranges(ranges: Vec<Range<usize>>) -> Feature {
     let lo = ranges.first().map_or(0, |range| range.start);
@@ -1639,7 +1585,7 @@ mod tests {
     fn design_uses_selection_coordinates() {
         let sequence = template();
 
-        let feature = selection_feature(20, 39);
+        let feature = selection_feature_ranges(vec![20..40]);
 
         assert_eq!(design_target(&sequence, &feature,), Some(20..40),);
     }
@@ -1648,7 +1594,7 @@ mod tests {
     fn design_accepts_single_base_target() {
         let sequence = template();
 
-        let feature = selection_feature(20, 20);
+        let feature = selection_feature_ranges(vec![20..21]);
 
         assert_eq!(design_target(&sequence, &feature,), Some(20..21),);
     }
@@ -1659,14 +1605,14 @@ mod tests {
 
         sequence.kind = SeqKind::Protein;
 
-        assert!(design_target(&sequence, &selection_feature(20, 39),).is_none());
+        assert!(design_target(&sequence, &selection_feature_ranges(vec![20..40]),).is_none());
     }
 
     #[test]
     fn design_accepts_regular_features() {
         let sequence = template();
 
-        let mut feature = selection_feature(20, 39);
+        let mut feature = selection_feature_ranges(vec![20..40]);
 
         feature.kind = "gene".to_owned();
 
@@ -1676,7 +1622,7 @@ mod tests {
     #[test]
     fn feature_sequence_uses_reading_orientation() {
         let sequence = template();
-        let mut feature = selection_feature(0, 3);
+        let mut feature = selection_feature_ranges(vec![0..4]);
         feature.strand = Strand::Reverse;
         feature.ranges = crate::model::single_range(0..3);
 
@@ -1693,12 +1639,59 @@ mod tests {
     }
 
     #[test]
+    fn feature_sequence_reverse_uses_u_for_rna() {
+        for (kind, residues, expected) in [
+            (SeqKind::Dna, "acgttagc", "TAACGT"),
+            (SeqKind::Rna, "acguuagc", "UAACGU"),
+        ] {
+            let mut sequence = Sequence::new_empty(kind);
+            sequence.residues = residues.into();
+            let mut feature = selection_feature_ranges(vec![0..6]);
+            feature.strand = Strand::Reverse;
+            assert_eq!(
+                feature_sequence(&sequence, &feature)
+                    .unwrap()
+                    .to_ascii_uppercase(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn amino_acids_honours_codon_start() {
+        let mut sequence = template();
+        sequence.residues = "GATGAAATAA".into();
+        let mut feature = selection_feature_ranges(vec![0..10]);
+        feature.kind = "CDS".to_owned();
+        feature.qualifiers = vec![("codon_start".into(), "2".into())];
+        assert_eq!(amino_acids(&sequence, &feature).as_deref(), Some("MK"));
+
+        feature.qualifiers = vec![("codon_start".into(), "9".into())];
+        feature.ranges = vec![0..2];
+        assert_eq!(amino_acids(&sequence, &feature), Some(String::new()));
+    }
+
+    #[test]
     fn feature_sequence_rejects_invalid_ranges() {
         let sequence = template();
-        let mut feature = selection_feature(0, 3);
+        let mut feature = selection_feature_ranges(vec![0..4]);
         feature.ranges = vec![0..4, 200..210];
 
         assert!(feature_sequence(&sequence, &feature).is_none());
+    }
+
+    #[test]
+    fn feature_alignment_self_hits_follow_language() {
+        let query = "ACGTACGT";
+        let mut sequence = template();
+        sequence.residues = format!("{query}TTTT{query}");
+        let feature = selection_feature_ranges(vec![0..8]);
+        // Se calcula en inglés y se muestra en español: el nombre no puede venir ya traducido.
+        let alignments = compute_feature_alignments(&sequence, &feature, &[]);
+        let hit = alignments.self_hits.first().expect("self hit");
+        assert_eq!(hit_name(hit), "This document");
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(hit_name(hit), "Este documento");
     }
 
     #[test]
@@ -1708,7 +1701,7 @@ mod tests {
         sequence.name = "source".to_owned();
         sequence.residues = format!("{query}TTTT{query}");
 
-        let feature = selection_feature(0, 7);
+        let feature = selection_feature_ranges(vec![0..8]);
         let docs = vec![
             (
                 DocId(1),
@@ -1737,7 +1730,7 @@ mod tests {
         let cross = alignments
             .cross_hits
             .iter()
-            .find(|hit| hit.name == "other")
+            .find(|hit| hit.name.as_deref() == Some("other"))
             .expect("cross-document hit");
         assert_eq!(cross.start, 4);
         assert_eq!(cross.end, 12);
@@ -1781,7 +1774,7 @@ mod tests {
     fn design_rejects_multiple_ranges() {
         let sequence = template();
 
-        let mut feature = selection_feature(20, 39);
+        let mut feature = selection_feature_ranges(vec![20..40]);
 
         feature.ranges = vec![20..30, 40..50];
 
@@ -1792,7 +1785,7 @@ mod tests {
     fn design_rejects_outdated_selection() {
         let sequence = template();
 
-        let feature = selection_feature(100, 150);
+        let feature = selection_feature_ranges(vec![100..151]);
 
         assert!(design_target(&sequence, &feature,).is_none());
     }
@@ -1801,7 +1794,7 @@ mod tests {
     fn design_rejects_empty_range() {
         let sequence = template();
 
-        let mut feature = selection_feature(20, 39);
+        let mut feature = selection_feature_ranges(vec![20..40]);
 
         feature.ranges = crate::model::single_range(20..20);
 
@@ -1812,7 +1805,7 @@ mod tests {
     fn feature_sequence_skips_insertion_parts() {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
         sequence.residues = "AACCGGTT".to_owned();
-        let mut feature = selection_feature(0, 1);
+        let mut feature = selection_feature_ranges(vec![0..2]);
 
         feature.ranges = vec![0..2, 5..5];
         assert_eq!(feature_sequence(&sequence, &feature).as_deref(), Some("AA"));
@@ -1825,7 +1818,7 @@ mod tests {
     fn selecting_an_insertion_then_delete_keeps_residues() {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
         sequence.residues = "AACCGGTTAA".to_owned();
-        let mut feature = selection_feature(0, 1);
+        let mut feature = selection_feature_ranges(vec![0..2]);
         feature.ranges = crate::model::single_range(5..5);
         let data = DocumentData::new(sequence.clone());
         let mut view = SeqViewState::new(&sequence);

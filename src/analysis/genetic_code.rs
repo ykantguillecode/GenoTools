@@ -7,6 +7,12 @@ pub struct GeneticCode {
     starts: &'static str,
 }
 
+/// Posición en `CODES` del código que nombra un qualifier `transl_table`.
+pub fn position_of_table(value: &str) -> Option<usize> {
+    let id = value.trim().parse::<u8>().ok()?;
+    CODES.iter().position(|code| code.id == id)
+}
+
 impl GeneticCode {
     /// Nombre para mostrar; `name` es el nombre NCBI.
     pub fn label(&self) -> &'static str {
@@ -48,6 +54,14 @@ impl GeneticCode {
 
     pub fn aa(&self, idx: usize) -> char {
         self.aas.as_bytes()[idx] as char
+    }
+
+    /// Codones (con T) que codifican `amino_acid`, en orden NCBI.
+    pub fn codons_for(&self, amino_acid: char) -> Vec<String> {
+        (0..64)
+            .filter(|&index| self.aa(index) == amino_acid)
+            .map(crate::analysis::codon_usage::codon_text)
+            .collect()
     }
 
     pub fn is_stop(&self, idx: usize) -> bool {
@@ -225,6 +239,13 @@ mod tests {
                 c.id
             );
         }
+    }
+
+    #[test]
+    fn codons_for_lists_synonyms_in_ncbi_order() {
+        assert_eq!(CODES[0].codons_for('M'), ["ATG"]);
+        assert_eq!(CODES[0].codons_for('F'), ["TTT", "TTC"]);
+        assert_eq!(CODES[1].codons_for('W'), ["TGA", "TGG"]);
     }
 
     #[test]

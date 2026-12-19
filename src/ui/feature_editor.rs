@@ -31,6 +31,17 @@ const COMMON_KINDS: &[&str] = &[
     "3'UTR",
 ];
 
+/// Tipos habituales seguidos de los propios del usuario.
+fn preset_kinds() -> Vec<String> {
+    let mut kinds: Vec<String> = COMMON_KINDS.iter().map(|k| (*k).to_owned()).collect();
+    for name in crate::ui::settings::custom_kind_names() {
+        if !kinds.contains(&name) {
+            kinds.push(name);
+        }
+    }
+    kinds
+}
+
 const COMMON_QUALIFIERS: &[&str] = &[
     "label",
     "note",
@@ -186,12 +197,12 @@ impl FeatureEditor {
                                     egui::ComboBox::from_id_salt("feature_kind_preset")
                                         .selected_text(tr!("Common…", "Comunes…"))
                                         .show_ui(ui, |ui| {
-                                            for kind in COMMON_KINDS {
+                                            for kind in preset_kinds() {
                                                 if ui
-                                                    .selectable_label(self.kind == *kind, *kind)
+                                                    .selectable_label(self.kind == kind, &kind)
                                                     .clicked()
                                                 {
-                                                    self.kind = (*kind).to_owned();
+                                                    self.kind = kind;
                                                 }
                                             }
                                         });
@@ -397,6 +408,17 @@ impl FeatureEditor {
             .to_owned());
         }
 
+        // Un tipo importado más largo que la columna GenBank se puede editar si no se toca el tipo.
+        if (self.creating || kind != self.original.kind)
+            && !crate::ui::settings::valid_kind_name(kind)
+        {
+            return Err(trf!(
+                "The type cannot be longer than {} characters",
+                "El tipo no puede tener más de {} caracteres",
+                crate::ui::settings::MAX_KIND_LEN
+            ));
+        }
+
         let (ranges, strand) = parse_location(&self.location)?;
         if ranges.is_empty() {
             return Err(tr!(
@@ -431,7 +453,7 @@ impl FeatureEditor {
         }
 
         let mut warnings = Vec::new();
-        if !COMMON_KINDS.contains(&kind) {
+        if !preset_kinds().iter().any(|k| k == kind) {
             warnings.push(trf!(
                 "Type “{kind}” is not a common GenBank type",
                 "El tipo «{kind}» no es un tipo GenBank habitual"
@@ -515,6 +537,27 @@ mod tests {
     }
 
     #[test]
+    fn a_type_longer_than_the_genbank_column_is_rejected() {
+        let mut editor = FeatureEditor::new(Some(2), &feature());
+        editor.kind = "x".repeat(crate::ui::settings::MAX_KIND_LEN + 1);
+        assert!(editor.build(100).is_err());
+        editor.kind = "x".repeat(crate::ui::settings::MAX_KIND_LEN);
+        assert!(editor.build(100).is_ok());
+    }
+
+    #[test]
+    fn an_imported_long_type_can_be_saved_unchanged() {
+        let long = Feature {
+            kind: "transcriptional_cis_regulatory_region".to_owned(),
+            ..feature()
+        };
+        let mut editor = FeatureEditor::new(Some(2), &long);
+        assert!(editor.build(100).is_ok());
+        editor.kind = "y".repeat(crate::ui::settings::MAX_KIND_LEN + 1);
+        assert!(editor.build(100).is_err());
+    }
+
+    #[test]
     fn editor_round_trips_location_and_qualifiers() {
         let editor = FeatureEditor::new(Some(2), &feature());
         let (updated, warning) = editor.build(100).unwrap();
@@ -589,5 +632,23 @@ mod tests {
             Some("beta-gal"),
             "el label debe seguir al nombre editado"
         );
+    }
+
+    #[test]
+    fn feature_editor_offers_custom_kinds() {
+        crate::ui::settings::set_current(crate::ui::settings::Settings {
+            feature_kinds: vec![crate::ui::settings::FeatureKind {
+                name: "my_part".into(),
+                color: [1, 2, 3],
+            }],
+            ..Default::default()
+        });
+        assert!(preset_kinds().contains(&"my_part".to_owned()));
+        assert_eq!(preset_kinds()[0], "CDS");
+        let mut editor = FeatureEditor::new(None, &feature());
+        editor.kind = "my_part".to_owned();
+        assert!(editor.build(100).unwrap().1.is_none());
+        editor.kind = "other_part".to_owned();
+        assert!(editor.build(100).unwrap().1.is_some());
     }
 }

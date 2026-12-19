@@ -1,19 +1,21 @@
 //! Geometría y dibujo compartidos del visor de secuencias.
 
-use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, TextFormat};
 
 use crate::analysis::anneal::{BindingSite, Mismatch};
 use crate::analysis::codons::translation_of;
+use crate::analysis::genetic_code::GeneticCode;
 use crate::analysis::iupac::complement;
 use crate::analysis::layout::HIDDEN;
-use crate::model::{SeqKind, Sequence, Strand};
+use crate::analysis::translate::frame_letters;
+use crate::model::{SeqKind, Sequence, Strand, Topology};
 use crate::ui::colors::display_color;
 use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, draw_insertion};
 
 pub(crate) const GROUP_SIZE: usize = 10;
 
-/// Cached metrics for the sequence viewer geometry.
-/// Computed once and reused across frames unless invalidated.
+/// Geometría de la vista de secuencia, calculada en cada fotograma por `sequence_page::show`.
 #[derive(Clone)]
 pub struct Metrics {
     pub cw: f32,
@@ -33,9 +35,28 @@ pub struct Metrics {
     pub reverse_h: f32,
     /// Height of chromatogram track (0 if not shown).
     pub chromatogram_h: f32,
+    /// Marcos de lectura bajo la secuencia (vacío si no se muestran).
+    pub frames: Vec<i8>,
+    pub frames_h: f32,
 }
 
 impl Metrics {
+    /// Completa `block_h` (la altura de un bloque sin la línea de enzimas) a partir del resto
+    /// de campos. El orden de las sumas de floats no se toca: los snapshots dependen de él.
+    pub fn finish(mut self) -> Self {
+        self.block_h = self.ruler_h
+            + self.chromatogram_h
+            + self.forward_h
+            + self.n_rows as f32 * self.row_h
+            + 4.0
+            + self.frames_h
+            + self.reverse_h
+            + 2.0
+            + self.n_lanes as f32 * self.lane_h
+            + 14.0;
+        self
+    }
+
     pub fn n_blocks(&self) -> usize {
         self.len.div_ceil(self.bpl)
     }
@@ -82,8 +103,13 @@ impl Metrics {
         self.forward_top(block) + self.forward_h
     }
 
+    pub fn frames_top(&self, block: usize) -> f32 {
+        self.sequence_top(block) + self.n_rows as f32 * self.row_h + 2.0
+    }
+
     pub fn reverse_top(&self, block: usize) -> f32 {
-        self.sequence_top(block) + self.n_rows as f32 * self.row_h + 4.0
+        // Con `frames_h == 0` el valor es el de siempre (+4.0), bit a bit.
+        self.sequence_top(block) + self.n_rows as f32 * self.row_h + 4.0 + self.frames_h
     }
 
     pub fn lanes_top(&self, block: usize) -> f32 {
@@ -227,6 +253,7 @@ impl SequenceBlock {
     }
 }
 
+/// `colors`: color por letra; con `None` se dibuja con un solo color por hebra.
 pub(crate) fn draw_strands(
     painter: &Painter,
     seq: &Sequence,
@@ -234,6 +261,7 @@ pub(crate) fn draw_strands(
     font: &FontId,
     reference_color: Color32,
     complement_color: Color32,
+    colors: Option<&dyn Fn(u8) -> Color32>,
 ) {
     if block.start >= block.end {
         return;
@@ -241,24 +269,80 @@ pub(crate) fn draw_strands(
 
     let slice = &seq.residues[block.start..block.end];
 
-    painter.text(
-        Pos2::new(block.left, block.top),
-        Align2::LEFT_TOP,
-        grouped(slice.chars()),
-        font.clone(),
-        reference_color,
-    );
+    let strand = |y: f32, text: String, color: Color32| {
+        let pos = Pos2::new(block.left, y);
+        let Some(colors) = colors else {
+            painter.text(pos, Align2::LEFT_TOP, text, font.clone(), color);
+            return;
+        };
+        let mut job = LayoutJob::default();
+        for ch in text.chars() {
+            let color = if ch.is_ascii_graphic() {
+                colors(ch as u8)
+            } else {
+                color
+            };
+            job.append(
+                ch.encode_utf8(&mut [0; 4]),
+                0.0,
+                TextFormat::simple(font.clone(), color),
+            );
+        }
+        painter.galley(pos, painter.layout_job(job), color);
+    };
+
+    strand(block.top, grouped(slice.chars()), reference_color);
 
     if seq.kind != SeqKind::Protein {
         let rna = seq.kind == SeqKind::Rna;
 
-        painter.text(
-            Pos2::new(block.left, block.top + block.row_height),
-            Align2::LEFT_TOP,
+        strand(
+            block.top + block.row_height,
             grouped(slice.chars().map(|base| complement(base, rna))),
-            font.clone(),
             complement_color,
         );
+    }
+}
+
+/// Letras de los marcos de lectura de un bloque, una fila por marco, centradas en la base central.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_frames(
+    painter: &Painter,
+    seq: &Sequence,
+    block: &SequenceBlock,
+    code: &GeneticCode,
+    frames: &[i8],
+    top: f32,
+    font: &FontId,
+    color_normal: Color32,
+    color_stop: Color32,
+) {
+    if block.start >= block.end {
+        return;
+    }
+
+    let circular = seq.topology == Topology::Circular;
+
+    for (lane, &frame) in frames.iter().enumerate() {
+        let y = top + lane as f32 * block.row_height;
+
+        for (pos, letter) in
+            frame_letters(&seq.residues, circular, code, frame, block.start, block.end)
+        {
+            let x = (block.x_of(pos) + block.x_end(pos + 1)) / 2.0;
+
+            painter.text(
+                Pos2::new(x, y),
+                Align2::CENTER_TOP,
+                letter,
+                font.clone(),
+                if letter == '*' {
+                    color_stop
+                } else {
+                    color_normal
+                },
+            );
+        }
     }
 }
 
@@ -388,7 +472,7 @@ pub(crate) fn arrow_points(rect: Rect, left_tip: bool, right_tip: bool) -> Vec<P
     }
 }
 
-pub(crate) fn ruler_positions(start: usize, end: usize) -> impl Iterator<Item = usize> {
+fn ruler_positions(start: usize, end: usize) -> impl Iterator<Item = usize> {
     (start..end).step_by(GROUP_SIZE)
 }
 
@@ -967,6 +1051,42 @@ mod tests {
             cell_width: 8.0,
             row_height: 18.0,
         }
+    }
+
+    #[test]
+    fn frames_shift_the_reverse_lanes() {
+        let mut metrics = Metrics {
+            cw: 10.0,
+            row_h: 18.0,
+            lane_h: 16.0,
+            block_h: 100.0,
+            gutter: 0.0,
+            ruler_h: 12.0,
+            enz_h: 0.0,
+            enz_blocks: Vec::new(),
+            bpl: 20,
+            n_rows: 2,
+            n_lanes: 0,
+            len: 40,
+            forward_h: 7.3,
+            reverse_h: 5.0,
+            chromatogram_h: 0.1,
+            frames: Vec::new(),
+            frames_h: 0.0,
+        };
+        // Today's geometry, bit for bit.
+        let before = metrics.sequence_top(0) + 2.0 * 18.0 + 4.0;
+        assert_eq!(metrics.reverse_top(0).to_bits(), before.to_bits());
+        assert_eq!(metrics.lanes_top(0), before + 5.0 + 2.0);
+
+        metrics.frames = vec![1, 2, 3];
+        metrics.frames_h = 3.0 * 18.0;
+        assert_eq!(metrics.frames_top(0), metrics.sequence_top(0) + 36.0 + 2.0);
+        assert_eq!(
+            metrics.reverse_top(0),
+            metrics.frames_top(0) + metrics.frames_h + 2.0
+        );
+        assert_eq!(metrics.reverse_top(0), before + 54.0);
     }
 
     #[test]

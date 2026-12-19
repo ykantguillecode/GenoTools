@@ -11,36 +11,6 @@ pub enum Incompat {
     SequenceDiffers(String, String),
 }
 
-impl Incompat {
-    #[cfg(test)]
-    pub fn text(&self) -> String {
-        match self {
-            Self::BluntVsOverhang => tr!(
-                "A blunt end cannot ligate to a sticky end.",
-                "Un extremo romo no se liga a un extremo cohesivo."
-            )
-            .to_owned(),
-            Self::FiveVsThree => tr!(
-                "A 5' overhang cannot ligate to a 3' overhang.",
-                "Un voladizo 5' no se liga a un voladizo 3'."
-            )
-            .to_owned(),
-            Self::LengthDiffers(a, b) => trf!(
-                "The overhangs have different lengths ({} nt vs {} nt).",
-                "Los voladizos tienen distinta longitud ({} nt frente a {} nt).",
-                a,
-                b
-            ),
-            Self::SequenceDiffers(a, b) => trf!(
-                "The overhangs {} and {} are not complementary.",
-                "Los voladizos {} y {} no son complementarios.",
-                a,
-                b
-            ),
-        }
-    }
-}
-
 /// `left` (extremo 3' del primer fragmento) y `right` (extremo 5' del siguiente).
 pub fn compatible(left: &End, right: &End) -> Result<(), Incompat> {
     match (left, right) {
@@ -127,12 +97,14 @@ mod tests {
     }
 
     #[test]
-    fn different_overhang_sequences_name_both() {
-        let e = compatible(&five("AATT"), &five("GATC")).unwrap_err();
-        let t = e.text();
-        assert!(t.contains("AATT") && t.contains("GATC"), "{t}");
-        let e = compatible(&five("AATT"), &five("AATTC")).unwrap_err();
-        let t = e.text();
-        assert!(t.contains('4') && t.contains('5'), "{t}");
+    fn different_overhangs_say_why() {
+        assert_eq!(
+            compatible(&five("AATT"), &five("GATC")),
+            Err(Incompat::SequenceDiffers("AATT".into(), "GATC".into()))
+        );
+        assert_eq!(
+            compatible(&five("AATT"), &five("AATTC")),
+            Err(Incompat::LengthDiffers(4, 5))
+        );
     }
 }

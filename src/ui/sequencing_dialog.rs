@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub use crate::analysis::sequencing::SequencingFilePair;
 use crate::analysis::sequencing::SequencingOptions;
+use crate::formats;
 use crate::formats::fastq::QualityEncoding;
 use crate::ui::components::help_text;
 use crate::ui::layout::{ActionKind, action_bar, action_button, icon_button, primary_action};
@@ -66,8 +67,11 @@ impl SequencingDialogState {
     /// Check if all files are ABI format.
     pub fn only_abi(&self) -> bool {
         self.pairs.iter().all(|pair| {
-            let is_abi =
-                |p: &PathBuf| matches!(p.extension().and_then(|e| e.to_str()), Some("ab1" | "abi"));
+            let is_abi = |p: &PathBuf| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| formats::ABI_EXTENSIONS.contains(&e))
+            };
             is_abi(&pair.forward) && pair.reverse.as_ref().is_none_or(is_abi)
         })
     }
@@ -177,7 +181,7 @@ fn name_tokens(path: &Path) -> (Vec<String>, bool) {
     let name = name.strip_suffix(".gz").unwrap_or(&name);
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
     let fastq = matches!(extension, "fastq" | "fq");
-    let stem = if fastq || matches!(extension, "ab1" | "abi") {
+    let stem = if fastq || formats::ABI_EXTENSIONS.contains(&extension) {
         stem
     } else {
         name
@@ -387,12 +391,9 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
             ui.horizontal(|ui| {
                 if primary_action(ui, tr!("Add files…", "Añadir archivos…"))
                     && let Some(paths) = rfd::FileDialog::new()
-                        .add_filter(
-                            tr!("Sequencing", "Secuenciación"),
-                            &["fastq", "fq", "gz", "ab1", "abi"],
-                        )
-                        .add_filter("FASTQ", &["fastq", "fq", "gz"])
-                        .add_filter("Sanger (ABI)", &["ab1", "abi"])
+                        .add_filter(tr!("Sequencing", "Secuenciación"), formats::READ_EXTENSIONS)
+                        .add_filter("FASTQ", formats::FASTQ_EXTENSIONS)
+                        .add_filter("Sanger (ABI)", formats::ABI_EXTENSIONS)
                         .pick_files()
                 {
                     state.add_single_files(paths);
@@ -404,10 +405,7 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
                 if ui.button(tr!("Add pair…", "Añadir pareado…")).clicked()
                     && let Some(paths) = rfd::FileDialog::new()
-                        .add_filter(
-                            tr!("Sequencing", "Secuenciación"),
-                            &["fastq", "fq", "gz", "ab1", "abi"],
-                        )
+                        .add_filter(tr!("Sequencing", "Secuenciación"), formats::READ_EXTENSIONS)
                         .pick_files()
                     && paths.len() >= 2
                 {

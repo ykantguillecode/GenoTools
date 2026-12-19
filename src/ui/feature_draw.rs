@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, vec2};
 
 use crate::analysis::codons::{codon_marks, codon_skip, protein_kda, translation_of};
+use crate::analysis::orf::qualifier;
 use crate::model::{Feature, Sequence, format_location};
 
 /// Half-width of an insertion site's hit area, in points.
@@ -109,7 +110,7 @@ pub fn feature_tip(f: &Feature, sequence: &Sequence) -> String {
         ranges,
         bp
     );
-    if let Some(fr) = f.qualifier("frame") {
+    if let Some(fr) = f.qualifier(qualifier::FRAME) {
         s.push_str(&trf!(" · frame {fr}", " · marco {fr}"));
     }
     if let Some(p) = translation_of(f) {
@@ -121,9 +122,9 @@ pub fn feature_tip(f: &Feature, sequence: &Sequence) -> String {
         ));
     }
     for (key, label) in [
-        ("start_signal", tr!("Start", "Inicio")),
-        ("chance_e", tr!("Expected E", "E esperado")),
-        ("orf_verdict", tr!("Verdict", "Veredicto")),
+        (qualifier::START_SIGNAL, tr!("Start", "Inicio")),
+        (qualifier::CHANCE_E, tr!("Expected E", "E esperado")),
+        (qualifier::VERDICT, tr!("Verdict", "Veredicto")),
     ] {
         if let Some(v) = f.qualifier(key) {
             s.push_str(&format!("\n{label}: {v}"));
@@ -150,7 +151,7 @@ mod tests {
     fn insertion_wins_over_its_neighbor_only_within_reach() {
         let feature = |range| Feature {
             ranges: crate::model::single_range(range),
-            ..crate::ui::feature_menu::selection_feature(0, 0)
+            ..crate::ui::feature_menu::selection_feature_ranges(vec![0..1])
         };
         let features = [feature(5..10), feature(5..5)];
         let hit = |lane: bool, near: bool| {

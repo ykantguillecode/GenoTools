@@ -37,11 +37,7 @@ pub(crate) fn show(ui: &mut egui::Ui, data: &DocumentData, view: &mut SeqViewSta
     }
 
     let p = palette(ui);
-    let unit = if sequence.kind == SeqKind::Protein {
-        "aa"
-    } else {
-        tr!("bp", "pb")
-    };
+    let unit = sequence.kind.unit();
     let selection = view.selection(sequence.len());
 
     TableBuilder::new(ui)

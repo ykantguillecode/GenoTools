@@ -2,8 +2,8 @@ use crate::model::{SeqKind, Sequence, Span, Topology};
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
-use crate::analysis::iupac::mask;
 use crate::analysis::iupac::revcomp;
+use crate::analysis::iupac::{mask, masks_wrapped, matches_pattern};
 use crate::analysis::methylation::{self, Effect, Host, Methylase, methylated};
 
 const MAX_SITE: usize = 32;
@@ -178,12 +178,54 @@ impl Enzyme {
     }
 }
 
+/// Enzimas del catálogo con el mismo sitio y los mismos cortes que `name` (sin incluirlo).
+pub fn isoschizomers(name: &str) -> Vec<&'static str> {
+    let Some(e) = ENZYMES.iter().find(|e| e.name == name) else {
+        return Vec::new();
+    };
+    ENZYMES
+        .iter()
+        .filter(|o| o.name != name && o.site == e.site && o.top == e.top && o.bottom == e.bottom)
+        .map(|o| o.name)
+        .collect()
+}
+
 pub static ENZYMES: LazyLock<Vec<Enzyme>> = LazyLock::new(|| {
     TABLE
         .iter()
         .filter_map(|&(n, s)| Enzyme::parse(n, s))
         .collect()
 });
+
+/// Ordena únicamente los índices.
+///
+/// ENZYMES conserva su orden original, que puede ser
+/// utilizado por otras partes de la aplicación.
+pub fn alphabetical_enzyme_indices() -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..ENZYMES.len()).collect();
+
+    indices.sort_by_cached_key(|&index| (ENZYMES[index].name.to_ascii_lowercase(), index));
+
+    indices
+}
+
+/// Filtra por nombre sin distinguir mayúsculas.
+///
+/// Mantiene el orden recibido y devuelve los índices
+/// originales dentro de ENZYMES.
+pub fn filtered_enzyme_indices(order: &[usize], query: &str) -> Vec<usize> {
+    let query = query.trim().to_ascii_lowercase();
+
+    order
+        .iter()
+        .copied()
+        .filter(|&index| {
+            ENZYMES
+                .get(index)
+                .is_some_and(|enzyme| enzyme.name.to_ascii_lowercase().contains(&query))
+        })
+        .collect()
+}
 
 /// Posiciones de corte como límites entre bases: c = corte entre la base c-1 y la c (base 0).
 /// En 1-based equivale a "corta tras la base c".
@@ -197,7 +239,22 @@ pub struct Site {
     pub bottom_cut: usize,
 }
 
+/// Posición mostrada de un corte superior en una secuencia de `n` bases: 0 se muestra como `n`.
+fn display_cut(top_cut: usize, n: usize) -> usize {
+    if top_cut == 0 { n } else { top_cut }
+}
+
+/// Etiqueta «Enzima (posición)» de un corte.
+pub fn cut_label(name: &str, top_cut: usize, n: usize) -> String {
+    format!("{name} ({})", display_cut(top_cut, n))
+}
+
 impl Site {
+    /// Posición mostrada del corte superior (ver [`display_cut`]).
+    pub fn display_cut(&self, n: usize) -> usize {
+        display_cut(self.top_cut, n)
+    }
+
     /// Bases del sitio de reconocimiento; da la vuelta por el origen si hace falta.
     pub fn span(&self) -> Span {
         Span {
@@ -230,11 +287,7 @@ impl Digest {
         d.methyl = methylated(seq);
         let n = seq.len();
         let circular = seq.topology == Topology::Circular;
-        let mut masks: Vec<u8> = seq.residues.bytes().map(mask).collect();
-        if circular {
-            let extra = (MAX_SITE - 1).min(n);
-            masks.extend_from_within(..extra);
-        }
+        let masks = masks_wrapped(&seq.residues, circular, MAX_SITE - 1);
 
         for (idx, e) in enzymes.iter().enumerate() {
             let m = e.site.len();
@@ -304,7 +357,7 @@ fn scan(
     for start in 0..limit {
         let window = &masks[start..start + m];
         // La base de la secuencia debe ser compatible (subconjunto) con el patrón.
-        if !pm.iter().zip(window).all(|(&p, &b)| b != 0 && b & !p == 0) {
+        if !matches_pattern(window, &pm) {
             continue;
         }
 
@@ -339,16 +392,28 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures;
 
-    fn seq(residues: &str, circular: bool) -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.residues = residues.to_owned();
-        s.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-        s
+    #[test]
+    fn isoschizomers_are_computed_from_the_table() {
+        assert_eq!(isoschizomers("MboI"), vec!["Sau3AI"]);
+        // Mismo sitio pero otro corte: no son isoesquizómeros.
+        assert!(!isoschizomers("BamHI").contains(&"MboI"));
+    }
+
+    #[test]
+    fn an_enzyme_without_isoschizomers_shows_none() {
+        assert!(isoschizomers("NotI").is_empty());
+        assert!(isoschizomers("NoSuchEnzyme").is_empty());
+    }
+
+    #[test]
+    fn isoschizomers_are_symmetric() {
+        for e in ENZYMES.iter() {
+            for o in isoschizomers(e.name) {
+                assert!(isoschizomers(o).contains(&e.name), "{} / {o}", e.name);
+            }
+        }
     }
 
     fn find<'a>(d: &'a Digest, name: &str) -> Vec<&'a Site> {
@@ -375,7 +440,7 @@ mod tests {
 
     #[test]
     fn ecori_cuts() {
-        let d = Digest::analyse(&seq("AAGAATTCAA", false));
+        let d = Digest::analyse(&fixtures::dna("t", "AAGAATTCAA", false));
         let s = find(&d, "EcoRI");
         assert_eq!(s.len(), 1);
         assert_eq!((s[0].start, s[0].top_cut, s[0].bottom_cut), (2, 3, 7));
@@ -383,19 +448,19 @@ mod tests {
 
     #[test]
     fn counts_two_sites() {
-        let d = Digest::analyse(&seq("GAATTCAAGAATTC", false));
+        let d = Digest::analyse(&fixtures::dna("t", "GAATTCAAGAATTC", false));
         assert_eq!(find(&d, "EcoRI").len(), 2);
     }
 
     #[test]
     fn type_iis_both_strands() {
-        let f = Digest::analyse(&seq("GGTCTCAAAAAAAAAA", false));
+        let f = Digest::analyse(&fixtures::dna("t", "GGTCTCAAAAAAAAAA", false));
         let s = find(&f, "BsaI");
         assert_eq!(s.len(), 1);
         assert!(s[0].forward);
         assert_eq!((s[0].start, s[0].top_cut, s[0].bottom_cut), (0, 7, 11));
 
-        let r = Digest::analyse(&seq("TTTTTTTTTTGAGACC", false));
+        let r = Digest::analyse(&fixtures::dna("t", "TTTTTTTTTTGAGACC", false));
         let s = find(&r, "BsaI");
         assert_eq!(s.len(), 1);
         assert!(!s[0].forward);
@@ -404,18 +469,18 @@ mod tests {
 
     #[test]
     fn circular_wraps_origin() {
-        let c = Digest::analyse(&seq("AATTCAAAAG", true));
+        let c = Digest::analyse(&fixtures::dna("t", "AATTCAAAAG", true));
         let s = find(&c, "EcoRI");
         assert_eq!(s.len(), 1);
         assert_eq!((s[0].start, s[0].top_cut, s[0].bottom_cut), (9, 0, 4));
 
-        let l = Digest::analyse(&seq("AATTCAAAAG", false));
+        let l = Digest::analyse(&fixtures::dna("t", "AATTCAAAAG", false));
         assert!(find(&l, "EcoRI").is_empty());
     }
 
     #[test]
     fn degenerate_and_ends() {
-        let d = Digest::analyse(&seq("AAGTTAACAAGTCGACAA", false));
+        let d = Digest::analyse(&fixtures::dna("t", "AAGTTAACAAGTCGACAA", false));
         assert_eq!(find(&d, "HincII").len(), 2);
 
         let en = &*ENZYMES;
@@ -460,7 +525,7 @@ mod tests {
             let len = site.len();
             // Sitio directo en 4: cortes aguas abajo.
             let f = format!("TTTT{site}{}", "A".repeat(40));
-            let d = Digest::analyse(&seq(&f, false));
+            let d = Digest::analyse(&fixtures::dna("t", &f, false));
             let s = find(&d, name);
             assert_eq!(s.len(), 1, "{name}");
             assert!(s[0].forward);
@@ -471,11 +536,85 @@ mod tests {
             );
             // Sitio inverso: cortes aguas arriba, par espejo.
             let r = format!("{}{}TTTT", "A".repeat(40), revcomp(&site));
-            let d = Digest::analyse(&seq(&r, false));
+            let d = Digest::analyse(&fixtures::dna("t", &r, false));
             let s = find(&d, name);
             assert_eq!(s.len(), 1, "{name}");
             assert!(!s[0].forward);
             assert_eq!((s[0].top_cut, s[0].bottom_cut), (40 - m, 40 - n), "{name}");
         }
+    }
+
+    #[test]
+    fn enzymes_are_sorted_alphabetically() {
+        let order = alphabetical_enzyme_indices();
+
+        for pair in order.windows(2) {
+            let first = ENZYMES[pair[0]].name.to_ascii_lowercase();
+
+            let second = ENZYMES[pair[1]].name.to_ascii_lowercase();
+
+            assert!(first <= second);
+        }
+    }
+
+    #[test]
+    fn sorted_indices_cover_original_catalog() {
+        let mut indices = alphabetical_enzyme_indices();
+
+        indices.sort_unstable();
+
+        let expected: Vec<usize> = (0..ENZYMES.len()).collect();
+
+        assert_eq!(indices, expected,);
+    }
+
+    #[test]
+    fn empty_search_keeps_every_enzyme_in_order() {
+        let order = alphabetical_enzyme_indices();
+
+        assert_eq!(filtered_enzyme_indices(&order, "",), order,);
+    }
+
+    #[test]
+    fn search_ignores_case_and_surrounding_spaces() {
+        let order = alphabetical_enzyme_indices();
+
+        let index = order[0];
+
+        let name = ENZYMES[index].name;
+
+        let lowercase = name.to_ascii_lowercase();
+
+        let uppercase = format!("  {}  ", name.to_ascii_uppercase(),);
+
+        assert!(filtered_enzyme_indices(&order, &lowercase).contains(&index));
+        assert!(filtered_enzyme_indices(&order, &uppercase).contains(&index));
+    }
+
+    #[test]
+    fn search_preserves_original_indices() {
+        let order = alphabetical_enzyme_indices();
+
+        let index = order[0];
+
+        let name = ENZYMES[index].name;
+
+        let filtered = filtered_enzyme_indices(&order, name);
+
+        assert!(filtered.contains(&index));
+    }
+
+    #[test]
+    fn unmatched_search_returns_no_results() {
+        let order = alphabetical_enzyme_indices();
+
+        assert!(filtered_enzyme_indices(&order, "__no_such_enzyme__",).is_empty());
+    }
+
+    #[test]
+    fn a_cut_at_zero_is_shown_at_the_end() {
+        assert_eq!(display_cut(0, 30), 30);
+        assert_eq!(display_cut(7, 30), 7);
+        assert_eq!(cut_label("EcoRI", 0, 30), "EcoRI (30)");
     }
 }

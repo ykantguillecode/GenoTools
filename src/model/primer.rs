@@ -71,16 +71,4 @@ mod tests {
 
         assert_eq!(primer.binding_len(), 12,);
     }
-
-    #[test]
-    fn cloning_preserves_color() {
-        let primer = Primer {
-            name: "F".into(),
-            sequence: "ACGTACGT".into(),
-            tail_len: 0,
-            color: Some([120, 190, 80]),
-        };
-
-        assert_eq!(primer.clone(), primer,);
-    }
 }

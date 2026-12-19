@@ -29,4 +29,4 @@ Las tareas de código van en secuencia, nunca en paralelo (memoria limitada y to
 
 ## Documentos del plan
 
-`docs/snapgene-parity-plan.md` (hoja de ruta) y `docs/phase{1,2,3,4,5,6,7,8}-*-spec.md`. Fases 0-8 hechas (PDF de la fase 8 aplazado). Siguiente: fase 9 (traducción y codones) o 10 (estructura secundaria).
+`docs/snapgene-parity-plan.md` (hoja de ruta) y `docs/phase{1,2,3,4,5,6,7,8,9,10,11,12}-*-spec.md`. Fases 0-12 hechas (9, 10 y 11 reducidas; ARN de la fase 10 con modelo reducido (multibucle de NNDB sin asimetría ni strain); multibucle de ADN sin verificar; marcadores de gel de la 12: solo GeneRuler 1 kb Plus tiene fuente citada, los 6 previos no). Pendiente: revisión de paridad con SnapGene.

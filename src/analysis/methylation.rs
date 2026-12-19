@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::iupac::mask;
+use crate::analysis::iupac::{mask, mask_fits};
 use crate::model::{Sequence, Topology};
 
 const BUNDLED_TABLE: &str = include_str!("../../assets/enzymes/methylation.json");
@@ -13,10 +13,12 @@ const BUNDLED_TABLE: &str = include_str!("../../assets/enzymes/methylation.json"
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Host {
-    #[default]
-    None,
     EcoliDamDcm,
     Cpg,
+    /// Último por `serde(other)`: un nombre desconocido (de otra versión) vuelve a "no modelado".
+    #[default]
+    #[serde(other)]
+    None,
 }
 
 impl Host {
@@ -142,9 +144,22 @@ thread_local! {
     static TEST_TABLE: std::cell::RefCell<Option<Table>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Mantiene la tabla de prueba mientras viva; al soltarla vuelve la tabla incluida.
 #[cfg(test)]
-pub(crate) fn set_test_table(t: Table) {
+#[must_use]
+pub(crate) struct TableGuard;
+
+#[cfg(test)]
+impl Drop for TableGuard {
+    fn drop(&mut self) {
+        TEST_TABLE.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_table(t: Table) -> TableGuard {
     TEST_TABLE.with_borrow_mut(|slot| *slot = Some(t));
+    TableGuard
 }
 
 fn with_table<R>(f: impl FnOnce(&Table) -> R) -> R {
@@ -200,10 +215,10 @@ pub fn methylated(seq: &Sequence) -> Vec<u8> {
         }
         let starts = if circular { n } else { n - k + 1 };
         for i in 0..starts {
-            let hit = motif.iter().enumerate().all(|(j, &mm)| {
-                let bm = mask(b[(i + j) % n]);
-                bm != 0 && bm & !mm == 0
-            });
+            let hit = motif
+                .iter()
+                .enumerate()
+                .all(|(j, &mm)| mask_fits(mask(b[(i + j) % n]), mm));
             if hit {
                 for j in 0..k {
                     out[(i + j) % n] |= m.bit();
@@ -217,19 +232,22 @@ pub fn methylated(seq: &Sequence) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::restriction::{Digest, ENZYMES};
-    use crate::model::SeqKind;
+    use crate::analysis::fixtures;
 
-    fn seq(residues: &str, circular: bool) -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.residues = residues.to_owned();
-        s.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-        s
+    #[test]
+    fn host_names_are_pinned_and_unknown_ones_fall_back_to_none() {
+        let names: Vec<String> = Host::ALL
+            .iter()
+            .map(|h| serde_json::to_string(h).unwrap())
+            .collect();
+        assert_eq!(names, [r#""none""#, r#""ecoli_dam_dcm""#, r#""cpg""#]);
+        assert_eq!(
+            serde_json::from_str::<Host>(r#""future_host""#).unwrap(),
+            Host::None
+        );
+        assert_eq!(Host::default(), Host::None);
     }
+    use crate::analysis::restriction::{Digest, ENZYMES};
 
     // Synthetic fixture: NOT real data. Never copy it into methylation.json.
     fn fixture() -> Table {
@@ -244,15 +262,15 @@ mod tests {
     #[test]
     fn dam_mask_marks_gatc_and_wraps_the_origin() {
         // GATC split across the origin: positions 6,7 then 0,1.
-        let m = methylated(&seq("TCAAAAGA", true));
+        let m = methylated(&fixtures::dna("t", "TCAAAAGA", true));
         assert_eq!(m, vec![1, 1, 0, 0, 0, 0, 1, 1]);
-        let lin = methylated(&seq("TCAAAAGA", false));
+        let lin = methylated(&fixtures::dna("t", "TCAAAAGA", false));
         assert!(lin.iter().all(|&b| b & 1 == 0));
     }
 
     #[test]
     fn dcm_mask_resolves_the_w_in_ccwgg() {
-        let m = methylated(&seq("CCAGGACCTGGACCCGG", false));
+        let m = methylated(&fixtures::dna("t", "CCAGGACCTGGACCCGG", false));
         assert_eq!(&m[..5], &[2; 5]);
         assert_eq!(m[5], 0);
         assert_eq!(&m[6..11], &[2; 5]);
@@ -261,7 +279,7 @@ mod tests {
 
     #[test]
     fn cpg_mask_marks_every_cg() {
-        let m = methylated(&seq("ACGTCG", false));
+        let m = methylated(&fixtures::dna("t", "ACGTCG", false));
         assert_eq!(m, vec![0, 4, 4, 0, 4, 4]);
     }
 
@@ -276,7 +294,7 @@ mod tests {
 
     #[test]
     fn unknown_enzyme_has_no_effect() {
-        set_test_table(fixture());
+        let _table = set_test_table(fixture());
         assert_eq!(effect("EcoRI", Methylase::Dam), None);
         assert!(!knows("EcoRI"));
         assert_eq!(effect("ClaI", Methylase::Dcm), None);
@@ -294,8 +312,8 @@ mod tests {
 
     #[test]
     fn clai_site_overlapping_gatc_is_blocked_in_a_dam_host() {
-        set_test_table(fixture());
-        let d = Digest::analyse(&seq("AAGATCGATAA", false));
+        let _table = set_test_table(fixture());
+        let d = Digest::analyse(&fixtures::dna("t", "AAGATCGATAA", false));
         let ci = ENZYMES.iter().position(|e| e.name == "ClaI").unwrap();
         let site = d.sites.iter().find(|s| s.enzyme == ci).unwrap();
         assert_eq!(
@@ -308,7 +326,7 @@ mod tests {
             0
         );
         // A clean ClaI site is untouched.
-        let d = Digest::analyse(&seq("AAATCGATAAA", false));
+        let d = Digest::analyse(&fixtures::dna("t", "AAATCGATAAA", false));
         assert_eq!(
             d.cuts(Host::EcoliDamDcm).filter(|s| s.enzyme == ci).count(),
             1
@@ -317,8 +335,8 @@ mod tests {
 
     #[test]
     fn xbai_with_an_adjacent_gatc_is_impaired_not_blocked() {
-        set_test_table(fixture());
-        let d = Digest::analyse(&seq("AATCTAGATCAA", false));
+        let _table = set_test_table(fixture());
+        let d = Digest::analyse(&fixtures::dna("t", "AATCTAGATCAA", false));
         let xi = ENZYMES.iter().position(|e| e.name == "XbaI").unwrap();
         let site = d.sites.iter().find(|s| s.enzyme == xi).unwrap();
         assert_eq!(
@@ -334,8 +352,8 @@ mod tests {
 
     #[test]
     fn no_host_blocks_nothing() {
-        set_test_table(fixture());
-        let d = Digest::analyse(&seq("AAGATCGATAA", false));
+        let _table = set_test_table(fixture());
+        let d = Digest::analyse(&fixtures::dna("t", "AAGATCGATAA", false));
         assert!(d.sites.iter().all(|s| d.block(s, Host::None).is_none()));
         assert_eq!(d.cuts(Host::None).count(), d.sites.len());
     }

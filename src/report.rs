@@ -462,7 +462,7 @@ fn primer_ref_line(label: &str, primer: &PrimerRef) -> String {
     )
 }
 
-pub fn gc_content(residues: &str) -> f64 {
+fn gc_content(residues: &str) -> f64 {
     if residues.is_empty() {
         return 0.0;
     }
@@ -473,32 +473,8 @@ pub fn gc_content(residues: &str) -> f64 {
     (gc as f64 * 100.0) / residues.len() as f64
 }
 
-pub fn non_colliding_path(path: &Path) -> PathBuf {
-    if !path.exists() {
-        return path.to_owned();
-    }
-    let stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("report");
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("md");
-    for index in 2.. {
-        let candidate = path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(format!("{stem}-{index}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    path.to_owned()
-}
-
 pub fn write_path(data: &DocumentData, path: &Path) -> io::Result<PathBuf> {
-    let destination = non_colliding_path(path);
+    let destination = crate::export::first_free_path(path, "", "report", "md");
     crate::export::write_atomically(&destination, markdown(data).as_bytes())?;
     Ok(destination)
 }

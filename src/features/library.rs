@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -147,9 +147,33 @@ impl FeatureLibraryEntry {
     }
 }
 
+/// Problema al leer la biblioteca. Guarda los datos, no el texto: `FeatureLibrary::shared()`
+/// vive todo el proceso y el idioma puede cambiar, así que se traduce al mostrarlo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryWarning {
+    Bundled { error: String },
+    UserFile { path: PathBuf, error: String },
+}
+
+impl std::fmt::Display for LibraryWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::Bundled { error } => trf!(
+                "Could not read the bundled library: {error}",
+                "No se pudo leer la biblioteca incluida: {error}"
+            ),
+            Self::UserFile { path, error } => trf!(
+                "Could not read {}: {error}",
+                "No se pudo leer {}: {error}",
+                path.display()
+            ),
+        })
+    }
+}
+
 pub struct FeatureLibrary {
     entries: Vec<FeatureLibraryEntry>,
-    warnings: Vec<String>,
+    warnings: Vec<LibraryWarning>,
 }
 
 impl FeatureLibrary {
@@ -161,15 +185,14 @@ impl FeatureLibrary {
 
         match serde_json::from_str::<Vec<FeatureLibraryEntry>>(BUNDLED_LIBRARY) {
             Ok(entries) => library.entries.extend(entries),
-            Err(error) => library.warnings.push(trf!(
-                "Could not read the bundled library: {error}",
-                "No se pudo leer la biblioteca incluida: {error}"
-            )),
+            Err(error) => library.warnings.push(LibraryWarning::Bundled {
+                error: error.to_string(),
+            }),
         }
 
         // Los tests no leen la configuración real del usuario.
         #[cfg(not(test))]
-        if let Some(directory) = dirs::config_dir().map(|path| path.join("genotools/features")) {
+        if let Some(directory) = crate::config::config_path("features") {
             library.load_directory(&directory);
         }
 
@@ -222,11 +245,7 @@ impl FeatureLibrary {
                         .map_err(|error| error.to_string())
                 }) {
                 Ok(entries) => self.entries.extend(entries),
-                Err(error) => self.warnings.push(trf!(
-                    "Could not read {}: {error}",
-                    "No se pudo leer {}: {error}",
-                    path.display()
-                )),
+                Err(error) => self.warnings.push(LibraryWarning::UserFile { path, error }),
             }
         }
     }
@@ -240,7 +259,7 @@ impl FeatureLibrary {
         &self.entries
     }
 
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[LibraryWarning] {
         &self.warnings
     }
 
@@ -317,7 +336,14 @@ mod tests {
         library.load_directory(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
 
-        assert!(library.warnings()[0].contains("broken.json"));
+        let text = library.warnings()[0].to_string();
+        assert!(text.contains("broken.json"));
+
+        // El texto sigue al idioma activo, no al de la carga.
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        let spanish = library.warnings()[0].to_string();
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert!(spanish.starts_with("No se pudo leer"), "{spanish}");
     }
 
     #[test]

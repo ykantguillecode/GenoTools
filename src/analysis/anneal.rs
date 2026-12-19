@@ -12,6 +12,7 @@
 //! La cola 5′ debe excluirse antes de llamar a estas funciones.
 
 use crate::analysis::iupac::revcomp;
+use crate::analysis::iupac::{complement, is_acgt_base};
 use crate::model::{SeqKind, Sequence, Strand, Topology};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +96,17 @@ impl Default for MatchOptions {
     }
 }
 
+impl MatchOptions {
+    /// Solo coincidencias exactas, sin zona 3′.
+    pub fn exact() -> Self {
+        Self {
+            max_mismatches: 0,
+            three_prime_window: 0,
+            max_three_prime_mismatches: None,
+        }
+    }
+}
+
 /// Sitio encontrado y diferencias respecto al primer.
 #[derive(Clone, Debug)]
 pub struct AnnealMatch {
@@ -122,13 +134,7 @@ impl AnnealMatch {
 /// Incluye sitios solapantes y ambas direcciones de extensión.
 #[cfg(test)]
 pub fn find_exact(seq: &Sequence, primer: &str) -> Vec<BindingSite> {
-    let options = MatchOptions {
-        max_mismatches: 0,
-        three_prime_window: 0,
-        max_three_prime_mismatches: None,
-    };
-
-    find_matches(seq, primer, &options)
+    find_matches(seq, primer, &MatchOptions::exact())
         .into_iter()
         .map(|hit| hit.site)
         .collect()
@@ -158,7 +164,7 @@ pub fn find_matches(seq: &Sequence, primer: &str, options: &MatchOptions) -> Vec
     let n = seq.len();
     let m = primer_bytes.len();
 
-    if m < 2 || m > n || !primer_bytes.iter().all(|&base| is_concrete_dna(base)) {
+    if m < 2 || m > n || !primer_bytes.iter().all(|&base| is_acgt_base(base)) {
         return Vec::new();
     }
 
@@ -190,7 +196,7 @@ pub fn find_matches(seq: &Sequence, primer: &str, options: &MatchOptions) -> Vec
 
         // Una N u otra base ambigua no se cuenta como
         // sustitución conocida: el sitio se descarta.
-        if !window.iter().all(|&base| is_concrete_dna(base)) {
+        if !window.iter().all(|&base| is_acgt_base(base)) {
             continue;
         }
 
@@ -222,7 +228,7 @@ pub fn find_matches(seq: &Sequence, primer: &str, options: &MatchOptions) -> Vec
                 let reference_pos = (start + offset) % n;
 
                 let template_base = match direction {
-                    Strand::Forward => complement_base(reference_base),
+                    Strand::Forward => complement(reference_base as char, false) as u8,
                     Strand::Reverse => reference_base,
                 };
 
@@ -270,37 +276,10 @@ pub fn find_matches(seq: &Sequence, primer: &str, options: &MatchOptions) -> Vec
     hits
 }
 
-fn is_concrete_dna(base: u8) -> bool {
-    matches!(base, b'A' | b'C' | b'G' | b'T')
-}
-
-fn complement_base(base: u8) -> u8 {
-    match base {
-        b'A' => b'T',
-        b'T' => b'A',
-        b'C' => b'G',
-        b'G' => b'C',
-        _ => unreachable!("La plantilla debe haberse validado antes."),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn template(residues: &str, circular: bool) -> Sequence {
-        let mut seq = Sequence::new_empty(SeqKind::Dna);
-
-        seq.residues = residues.to_owned();
-
-        seq.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-
-        seq
-    }
+    use crate::analysis::fixtures;
 
     fn allowing(max_mismatches: usize) -> MatchOptions {
         MatchOptions {
@@ -312,7 +291,7 @@ mod tests {
 
     #[test]
     fn finds_forward_and_reverse_sites() {
-        let seq = template("AAAACGAATTCGTT", false);
+        let seq = fixtures::dna("t", "AAAACGAATTCGTT", false);
 
         let sites = find_exact(&seq, "AACG");
 
@@ -327,7 +306,7 @@ mod tests {
 
     #[test]
     fn matches_lowercase_input() {
-        let seq = template("aaaacgaattcgtt", false);
+        let seq = fixtures::dna("t", "aaaacgaattcgtt", false);
 
         let sites = find_exact(&seq, "aacg");
 
@@ -338,7 +317,7 @@ mod tests {
 
     #[test]
     fn finds_site_crossing_circular_origin() {
-        let seq = template("GAAAC", true);
+        let seq = fixtures::dna("t", "GAAAC", true);
 
         let sites = find_exact(&seq, "ACGA");
 
@@ -350,14 +329,14 @@ mod tests {
         assert!(sites[0].wraps_origin(5));
         assert_eq!(sites[0].last_base(5), 1);
 
-        let linear = template("GAAAC", false);
+        let linear = fixtures::dna("t", "GAAAC", false);
 
         assert!(find_exact(&linear, "ACGA").is_empty());
     }
 
     #[test]
     fn finds_overlapping_sites() {
-        let seq = template("AAAAA", false);
+        let seq = fixtures::dna("t", "AAAAA", false);
 
         let sites = find_exact(&seq, "AAA");
 
@@ -369,7 +348,7 @@ mod tests {
 
     #[test]
     fn self_complementary_primer_has_both_directions() {
-        let seq = template("ATGCAT", false);
+        let seq = fixtures::dna("t", "ATGCAT", false);
 
         let sites = find_exact(&seq, "ATGCAT");
 
@@ -382,7 +361,7 @@ mod tests {
 
     #[test]
     fn invalid_or_too_long_primers_have_no_sites() {
-        let seq = template("ACGT", true);
+        let seq = fixtures::dna("t", "ACGT", true);
 
         for primer in ["", "A", "ACGN", "ACGTACGT"] {
             assert!(find_exact(&seq, primer).is_empty());
@@ -393,21 +372,21 @@ mod tests {
 
     #[test]
     fn ambiguous_template_base_is_not_an_exact_match() {
-        let seq = template("AANG", false);
+        let seq = fixtures::dna("t", "AANG", false);
 
         assert!(find_exact(&seq, "AACG").is_empty());
     }
 
     #[test]
     fn ambiguous_template_is_not_counted_as_a_mismatch() {
-        let seq = template("AANG", false);
+        let seq = fixtures::dna("t", "AANG", false);
 
         assert!(find_matches(&seq, "AACG", &allowing(4),).is_empty());
     }
 
     #[test]
     fn detects_forward_mismatch_and_facing_template_base() {
-        let seq = template("AACG", false);
+        let seq = fixtures::dna("t", "AACG", false);
 
         let hits = find_matches(&seq, "AATG", &allowing(1));
 
@@ -435,7 +414,7 @@ mod tests {
 
     #[test]
     fn detects_reverse_mismatch_in_primer_orientation() {
-        let seq = template("CGTT", false);
+        let seq = fixtures::dna("t", "CGTT", false);
 
         let hits = find_matches(&seq, "AATG", &allowing(1));
 
@@ -459,14 +438,14 @@ mod tests {
 
     #[test]
     fn rejects_sites_above_total_mismatch_limit() {
-        let seq = template("AACG", false);
+        let seq = fixtures::dna("t", "AACG", false);
 
         assert!(find_matches(&seq, "TTTG", &allowing(2),).is_empty());
     }
 
     #[test]
     fn zero_mismatch_search_returns_only_exact_hits() {
-        let seq = template("AAAACGAATTCGTT", false);
+        let seq = fixtures::dna("t", "AAAACGAATTCGTT", false);
 
         let hits = find_matches(&seq, "AACG", &allowing(0));
 
@@ -480,7 +459,7 @@ mod tests {
 
     #[test]
     fn protects_terminal_three_prime_base_forward() {
-        let seq = template("AACG", false);
+        let seq = fixtures::dna("t", "AACG", false);
 
         let options = MatchOptions {
             max_mismatches: 1,
@@ -494,7 +473,7 @@ mod tests {
 
     #[test]
     fn protects_terminal_three_prime_base_reverse() {
-        let seq = template("CGTT", false);
+        let seq = fixtures::dna("t", "CGTT", false);
 
         let options = MatchOptions {
             max_mismatches: 1,
@@ -507,7 +486,7 @@ mod tests {
 
     #[test]
     fn permits_five_prime_mismatch_with_protected_three_prime() {
-        let seq = template("AACG", false);
+        let seq = fixtures::dna("t", "AACG", false);
 
         let options = MatchOptions {
             max_mismatches: 1,
@@ -525,7 +504,7 @@ mod tests {
 
     #[test]
     fn counts_terminal_mismatch_without_filtering_it() {
-        let seq = template("AACG", false);
+        let seq = fixtures::dna("t", "AACG", false);
 
         let options = MatchOptions {
             max_mismatches: 1,
@@ -541,7 +520,7 @@ mod tests {
 
     #[test]
     fn zero_three_prime_window_disables_terminal_zone() {
-        let seq = template("AACG", false);
+        let seq = fixtures::dna("t", "AACG", false);
 
         let options = MatchOptions {
             max_mismatches: 1,
@@ -557,7 +536,7 @@ mod tests {
 
     #[test]
     fn three_prime_window_is_clamped_to_primer_length() {
-        let seq = template("AACG", false);
+        let seq = fixtures::dna("t", "AACG", false);
 
         let options = MatchOptions {
             max_mismatches: 1,
@@ -573,7 +552,7 @@ mod tests {
 
     #[test]
     fn detects_forward_mismatch_across_circular_origin() {
-        let seq = template("GAAAC", true);
+        let seq = fixtures::dna("t", "GAAAC", true);
 
         let hits = find_matches(&seq, "ATGA", &allowing(1));
 
@@ -598,7 +577,7 @@ mod tests {
 
     #[test]
     fn detects_reverse_mismatch_across_circular_origin() {
-        let seq = template("GAAAC", true);
+        let seq = fixtures::dna("t", "GAAAC", true);
 
         let hits = find_matches(&seq, "TCAT", &allowing(1));
 
@@ -623,7 +602,7 @@ mod tests {
 
     #[test]
     fn reverse_mismatches_are_sorted_five_to_three() {
-        let seq = template("CGTT", false);
+        let seq = fixtures::dna("t", "CGTT", false);
 
         let hits = find_matches(&seq, "TACA", &allowing(2));
 
@@ -643,7 +622,7 @@ mod tests {
 
     #[test]
     fn approximate_search_accepts_lowercase() {
-        let seq = template("aacg", false);
+        let seq = fixtures::dna("t", "aacg", false);
 
         let hits = find_matches(&seq, "aatg", &allowing(1));
 
@@ -654,7 +633,7 @@ mod tests {
 
     #[test]
     fn protein_sequence_has_no_binding_sites() {
-        let mut seq = template("AACG", false);
+        let mut seq = fixtures::dna("t", "AACG", false);
 
         seq.kind = SeqKind::Protein;
 
@@ -663,7 +642,7 @@ mod tests {
 
     #[test]
     fn empty_template_has_no_binding_sites() {
-        let seq = template("", false);
+        let seq = fixtures::dna("t", "", false);
 
         assert!(find_matches(&seq, "AACG", &allowing(2),).is_empty());
     }

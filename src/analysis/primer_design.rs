@@ -6,6 +6,7 @@
 //! El score es una heurística de ordenación, no una probabilidad
 //! de éxito experimental.
 
+use crate::analysis::iupac::is_acgt;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,65 @@ impl Default for DesignOptions {
 }
 
 impl DesignOptions {
+    /// Comprueba que los límites de longitud, Tm, GC, producto y resultados sean coherentes.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.min_len < 2
+            || self.min_len > self.max_len
+            || self.max_len > 100
+            || self.preferred_len < self.min_len
+            || self.preferred_len > self.max_len
+        {
+            return Err(tr!(
+                "Check the minimum, optimal and maximum lengths.",
+                "Revisa las longitudes mínima, preferida y máxima."
+            )
+            .to_owned());
+        }
+
+        let temperatures = [
+            self.min_tm,
+            self.max_tm,
+            self.preferred_tm,
+            self.max_tm_difference,
+        ];
+
+        if temperatures.iter().any(|v| !v.is_finite())
+            || self.min_tm > self.max_tm
+            || self.preferred_tm < self.min_tm
+            || self.preferred_tm > self.max_tm
+            || self.max_tm_difference < 0.0
+        {
+            return Err(tr!("Check the Tm limits.", "Revisa los límites de Tm.").to_owned());
+        }
+
+        if !self.min_gc.is_finite()
+            || !self.max_gc.is_finite()
+            || self.min_gc < 0.0
+            || self.max_gc > 100.0
+            || self.min_gc > self.max_gc
+        {
+            return Err(tr!("Check the GC limits.", "Revisa los límites de GC.").to_owned());
+        }
+
+        if self.min_product == 0 || self.min_product > self.max_product {
+            return Err(tr!(
+                "Check the minimum and maximum product size.",
+                "Revisa el tamaño mínimo y máximo del producto."
+            )
+            .to_owned());
+        }
+
+        if self.flank == 0 || self.max_results == 0 || self.max_results > 100 {
+            return Err(tr!(
+                "The flank must be positive and the number of results between 1 and 100.",
+                "El flanco debe ser positivo y los resultados deben estar entre 1 y 100."
+            )
+            .to_owned());
+        }
+
+        Ok(())
+    }
+
     pub(crate) fn penalty(&self, tm: f64, len: usize) -> f64 {
         (tm - self.preferred_tm).abs() + 0.1 * len.abs_diff(self.preferred_len) as f64
     }
@@ -194,7 +254,7 @@ pub fn design_pairs(
     })
 }
 
-fn candidates(
+pub(crate) fn candidates(
     seq: &Sequence,
     region: Range<usize>,
     reverse: bool,
@@ -208,51 +268,82 @@ fn candidates(
             if len > region.end - start {
                 break;
             }
-
-            let end = start + len;
-            let fragment = &seq.residues[start..end];
-
-            let sequence = if reverse {
-                revcomp(&fragment.to_ascii_uppercase())
-            } else {
-                fragment.to_ascii_uppercase()
-            };
-
-            // Las regiones ambiguas no producen candidatos.
-            if !sequence
-                .bytes()
-                .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T'))
-            {
-                continue;
-            }
-
-            let Some(thermo) = tm::thermo(&sequence, reaction) else {
-                continue;
-            };
-
-            if !thermo.tm.is_finite()
-                || !thermo.gc.is_finite()
-                || thermo.tm < options.min_tm
-                || thermo.tm > options.max_tm
-                || thermo.gc < options.min_gc
-                || thermo.gc > options.max_gc
-            {
-                continue;
-            }
-
-            let penalty = options.penalty(thermo.tm, len);
-
-            found.push(Candidate {
-                sequence,
-                range: start..end,
-                tm: thermo.tm,
-                gc: thermo.gc,
-                penalty,
-            });
+            found.extend(candidate_at(
+                seq,
+                start..start + len,
+                reverse,
+                reaction,
+                options,
+            ));
         }
     }
 
     found
+}
+
+/// Candidatos pegados al extremo de la secuencia: el inicio (directos) o el final (inversos).
+/// Mismo resultado y orden que `candidates` filtrado por extremo, sin evaluar el resto.
+pub(crate) fn candidates_anchored(
+    seq: &Sequence,
+    reverse: bool,
+    reaction: &TmParams,
+    options: &DesignOptions,
+) -> Vec<Candidate> {
+    let n = seq.len();
+    let longest = options.max_len.min(n);
+    // Directos: len creciente; inversos: start creciente, es decir len decreciente.
+    let lens: Box<dyn Iterator<Item = usize>> = if reverse {
+        Box::new((options.min_len..=longest).rev())
+    } else {
+        Box::new(options.min_len..=longest)
+    };
+    lens.filter_map(|len| {
+        let range = if reverse { n - len..n } else { 0..len };
+        candidate_at(seq, range, reverse, reaction, options)
+    })
+    .collect()
+}
+
+fn candidate_at(
+    seq: &Sequence,
+    range: Range<usize>,
+    reverse: bool,
+    reaction: &TmParams,
+    options: &DesignOptions,
+) -> Option<Candidate> {
+    let fragment = &seq.residues[range.clone()];
+    let sequence = if reverse {
+        revcomp(&fragment.to_ascii_uppercase())
+    } else {
+        fragment.to_ascii_uppercase()
+    };
+
+    // Las regiones ambiguas no producen candidatos.
+    if !is_acgt(&sequence) {
+        return None;
+    }
+
+    let thermo = tm::thermo(&sequence, reaction)?;
+
+    if !thermo.tm.is_finite()
+        || !thermo.gc.is_finite()
+        || thermo.tm < options.min_tm
+        || thermo.tm > options.max_tm
+        || thermo.gc < options.min_gc
+        || thermo.gc > options.max_gc
+    {
+        return None;
+    }
+
+    let penalty = options.penalty(thermo.tm, range.len());
+
+    Some(Candidate {
+        sequence,
+        range,
+        tm: thermo.tm,
+        gc: thermo.gc,
+        penalty,
+    })
 }
 
 fn sort_pairs(pairs: &mut [PrimerPair]) {
@@ -296,59 +387,7 @@ fn validate(
         .to_owned());
     }
 
-    if options.min_len < 2
-        || options.min_len > options.max_len
-        || options.max_len > 100
-        || options.preferred_len < options.min_len
-        || options.preferred_len > options.max_len
-    {
-        return Err(tr!(
-            "Check the minimum, optimal and maximum lengths.",
-            "Revisa las longitudes mínima, preferida y máxima."
-        )
-        .to_owned());
-    }
-
-    let temperatures = [
-        options.min_tm,
-        options.max_tm,
-        options.preferred_tm,
-        options.max_tm_difference,
-    ];
-
-    if temperatures.iter().any(|v| !v.is_finite())
-        || options.min_tm > options.max_tm
-        || options.preferred_tm < options.min_tm
-        || options.preferred_tm > options.max_tm
-        || options.max_tm_difference < 0.0
-    {
-        return Err(tr!("Check the Tm limits.", "Revisa los límites de Tm.").to_owned());
-    }
-
-    if !options.min_gc.is_finite()
-        || !options.max_gc.is_finite()
-        || options.min_gc < 0.0
-        || options.max_gc > 100.0
-        || options.min_gc > options.max_gc
-    {
-        return Err(tr!("Check the GC limits.", "Revisa los límites de GC.").to_owned());
-    }
-
-    if options.min_product == 0 || options.min_product > options.max_product {
-        return Err(tr!(
-            "Check the minimum and maximum product size.",
-            "Revisa el tamaño mínimo y máximo del producto."
-        )
-        .to_owned());
-    }
-
-    if options.flank == 0 || options.max_results == 0 || options.max_results > 100 {
-        return Err(tr!(
-            "The flank must be positive and the number of results between 1 and 100.",
-            "El flanco debe ser positivo y los resultados deben estar entre 1 y 100."
-        )
-        .to_owned());
-    }
+    options.check()?;
 
     let concentrations = [
         reaction.oligo_nm,
@@ -491,6 +530,39 @@ mod tests {
         };
 
         assert!(design_pairs(&template(), 40..50, &reaction, &permissive_options(),).is_err());
+    }
+
+    #[test]
+    fn anchored_candidates_match_the_filtered_enumeration() {
+        let mut state = 7;
+        let seq = crate::analysis::fixtures::dna(
+            "x",
+            &crate::analysis::fixtures::random_dna(&mut state, 60),
+            false,
+        );
+        let (reaction, options) = (TmParams::default(), DesignOptions::default());
+        let n = seq.len();
+        let window = options.max_len.min(n);
+        for reverse in [false, true] {
+            let region = if reverse { n - window..n } else { 0..window };
+            let expected: Vec<_> = candidates(&seq, region, reverse, &reaction, &options)
+                .into_iter()
+                .filter(|c| {
+                    if reverse {
+                        c.range.end == n
+                    } else {
+                        c.range.start == 0
+                    }
+                })
+                .collect();
+            let got = candidates_anchored(&seq, reverse, &reaction, &options);
+            assert!(!got.is_empty());
+            assert_eq!(got.len(), expected.len());
+            for (g, e) in got.iter().zip(&expected) {
+                assert_eq!((&g.sequence, &g.range), (&e.sequence, &e.range));
+                assert_eq!(g.penalty, e.penalty);
+            }
+        }
     }
 
     #[test]

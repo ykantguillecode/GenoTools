@@ -2,7 +2,8 @@
 //! y probabilidad de que su longitud sea fruto del azar.
 
 use crate::analysis::genetic_code::GeneticCode;
-use crate::analysis::orf::Orf;
+use crate::analysis::iupac::{complement, dna_base};
+use crate::analysis::orf::{Orf, qualifier};
 use crate::model::{Feature, Sequence, Strand, Topology};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -54,11 +55,16 @@ impl OrfScore {
             (Some(s), Some(v)) => format!("{} {} ({:.2})", self.signal, s, v),
             _ => format!("{} n/a", self.signal),
         };
-        f.qualifiers.push(("start_signal".to_owned(), start));
         f.qualifiers
-            .push(("chance_e".to_owned(), format!("{:.1e}", self.chance_e)));
-        f.qualifiers
-            .push(("orf_verdict".to_owned(), self.verdict.label().to_owned()));
+            .push((qualifier::START_SIGNAL.to_owned(), start));
+        f.qualifiers.push((
+            qualifier::CHANCE_E.to_owned(),
+            format!("{:.1e}", self.chance_e),
+        ));
+        f.qualifiers.push((
+            qualifier::VERDICT.to_owned(),
+            self.verdict.label().to_owned(),
+        ));
     }
 }
 
@@ -103,16 +109,6 @@ fn chance_e(comp: &Composition, aa: usize, code: &GeneticCode) -> f64 {
 
 const UP: usize = 25;
 
-fn comp_base(b: u8) -> u8 {
-    match b {
-        b'A' => b'T',
-        b'T' => b'A',
-        b'C' => b'G',
-        b'G' => b'C',
-        _ => b'N',
-    }
-}
-
 fn base_at(res: &[u8], i: isize, circular: bool) -> Option<u8> {
     let n = res.len() as isize;
     let j = if circular {
@@ -122,8 +118,7 @@ fn base_at(res: &[u8], i: isize, circular: bool) -> Option<u8> {
     } else {
         i
     };
-    let b = res[j as usize].to_ascii_uppercase();
-    Some(if b == b'U' { b'T' } else { b })
+    Some(dna_base(res[j as usize]))
 }
 
 /// (antes del inicio, de más lejos a más cerca; desde la A del ATG hacia delante),
@@ -139,8 +134,15 @@ fn oriented_context(seq: &Sequence, orf: &Orf) -> (Vec<u8>, Vec<u8>) {
             -1,
         ),
     };
-    let base =
-        |i: isize| base_at(res, i, circular).map(|b| if step == 1 { b } else { comp_base(b) });
+    let base = |i: isize| {
+        base_at(res, i, circular).map(|b| {
+            if step == 1 {
+                b
+            } else {
+                complement(b as char, false) as u8
+            }
+        })
+    };
     let up: Vec<u8> = (1..=UP as isize)
         .rev()
         .filter_map(|k| base(a - step * k))
@@ -285,6 +287,52 @@ pub fn score(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orf_detail_keys_match_written_qualifiers() {
+        let score = OrfScore {
+            signal: "RBS",
+            strength: Some("strong"),
+            start_score: Some(0.9),
+            chance_e: 1e-5,
+            verdict: Verdict::Likely,
+        };
+        let mut feature = Feature {
+            name: String::new(),
+            kind: "ORF".to_owned(),
+            strand: crate::model::Strand::Forward,
+            ranges: Vec::new(),
+            qualifiers: vec![(qualifier::FRAME.to_owned(), "+1".to_owned())],
+        };
+        score.add_qualifiers(&mut feature);
+        let written: Vec<&str> = feature.qualifiers.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(written, qualifier::DETAIL);
+    }
+
+    #[test]
+    fn same_start_context_on_both_strands() {
+        let up = "TTTAAGAAGGAGATATACAT";
+        let fwd_text = format!("{up}ATGAAATAA");
+        let rev_text = crate::analysis::iupac::revcomp(&fwd_text);
+        let mk = |text: &str| {
+            let mut s = Sequence::new_empty(crate::model::SeqKind::Dna);
+            s.residues = text.to_owned();
+            s
+        };
+        let orf = |strand, range| Orf {
+            strand,
+            ranges: vec![range],
+            aa: 2,
+            protein: "MK".to_owned(),
+            frame: 1,
+            trunc5: false,
+            trunc3: false,
+        };
+        let fwd = oriented_context(&mk(&fwd_text), &orf(Strand::Forward, 20..29));
+        let rev = oriented_context(&mk(&rev_text), &orf(Strand::Reverse, 0..9));
+        assert_eq!(fwd, rev);
+        assert_eq!(fwd.0.len(), 20);
+    }
 
     #[test]
     fn t7_rbs_is_a_strong_shine_dalgarno() {

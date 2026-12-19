@@ -13,9 +13,8 @@ use eframe::egui::{self, Align, Layout, RectAlign};
 use crate::analysis::genetic_code::CODES;
 use crate::analysis::orf_score::Organism;
 use crate::model::{SeqKind, Sequence, Topology};
-use crate::ui::seqview::{DocumentDerived, EnzymeFilter, SeqViewState};
-
-pub(crate) const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
+use crate::ui::seqview::{BaseColors, DocumentDerived, FrameMode, SeqViewState};
+use crate::ui::settings::{EnzymeFilter, ORF_PRESETS};
 
 #[derive(Default)]
 pub(crate) struct DisplayChanges {
@@ -183,15 +182,15 @@ fn warnings_label(sequence: &Sequence) -> String {
     )
 }
 
-pub(crate) fn show_features_label() -> &'static str {
+fn show_features_label() -> &'static str {
     tr!("Show features", "Mostrar features")
 }
 
-pub(crate) fn show_enzymes_label() -> &'static str {
+fn show_enzymes_label() -> &'static str {
     tr!("Show enzymes", "Mostrar enzimas")
 }
 
-pub(crate) fn show_orfs_label() -> &'static str {
+fn show_orfs_label() -> &'static str {
     tr!("Show ORFs", "Mostrar ORFs")
 }
 
@@ -318,6 +317,7 @@ fn display_contents(
     if !nucleotide {
         ui.separator();
         panel_toggles(ui, view, false);
+        base_colors_combo(ui, sequence, view, changes);
         return;
     }
 
@@ -341,13 +341,63 @@ fn display_contents(
 
     ui.separator();
 
+    ui.label(tr!("Reading frames", "Marcos de lectura"));
+
+    egui::ComboBox::from_id_salt("reading_frames")
+        .width(190.0)
+        .selected_text(view.frames.label())
+        .show_ui(ui, |ui| {
+            for mode in FrameMode::ALL {
+                if ui
+                    .selectable_value(&mut view.frames, mode, mode.label())
+                    .changed()
+                {
+                    changes.layout = true;
+                }
+            }
+        });
+
+    ui.label(tr!("Genetic code", "Código genético"));
+
+    let code_idx = view.code_idx.min(CODES.len() - 1);
+
+    let current = &CODES[code_idx];
+
+    egui::ComboBox::from_id_salt("orf_code")
+        .width(190.0)
+        .selected_text(format!("{} · {}", current.id, current.label()))
+        .show_ui(ui, |ui| {
+            for (index, code) in CODES.iter().enumerate() {
+                if ui
+                    .selectable_value(
+                        &mut view.code_idx,
+                        index,
+                        format!("{} · {}", code.id, code.label(),),
+                    )
+                    .changed()
+                {
+                    changes.analysis = true;
+                }
+            }
+        });
+
+    ui.separator();
+
     let label = if view.layers.orfs {
         format!("ORFs ({prediction_count})",)
     } else {
         "ORFs".to_owned()
     };
 
-    if ui.checkbox(&mut view.layers.orfs, label).changed() {
+    let too_long = sequence.len() > crate::ui::seqview::AUTO_DIGEST_LIMIT;
+    let response = ui.add_enabled(!too_long, egui::Checkbox::new(&mut view.layers.orfs, label));
+    if too_long {
+        response.on_disabled_hover_text(trf!(
+            "ORF prediction is off above {} bp.",
+            "La predicción de ORF está desactivada por encima de {} pb.",
+            crate::ui::seqview::AUTO_DIGEST_LIMIT
+        ));
+    } else if response.changed() {
         changes.analysis = true;
     }
 
@@ -372,30 +422,6 @@ fn display_contents(
                     }
                 });
         });
-
-        ui.label(tr!("Genetic code", "Código genético"));
-
-        let code_idx = view.code_idx.min(CODES.len() - 1);
-
-        let current = &CODES[code_idx];
-
-        egui::ComboBox::from_id_salt("orf_code")
-            .width(190.0)
-            .selected_text(format!("{} · {}", current.id, current.label()))
-            .show_ui(ui, |ui| {
-                for (index, code) in CODES.iter().enumerate() {
-                    if ui
-                        .selectable_value(
-                            &mut view.code_idx,
-                            index,
-                            format!("{} · {}", code.id, code.label(),),
-                        )
-                        .changed()
-                    {
-                        changes.analysis = true;
-                    }
-                }
-            });
 
         if ui
             .checkbox(
@@ -446,6 +472,30 @@ fn display_contents(
 
     ui.separator();
     panel_toggles(ui, view, true);
+    base_colors_combo(ui, sequence, view, changes);
+}
+
+fn base_colors_combo(
+    ui: &mut egui::Ui,
+    sequence: &Sequence,
+    view: &mut SeqViewState,
+    changes: &mut DisplayChanges,
+) {
+    ui.separator();
+    ui.label(tr!("Base colours", "Colores de bases"));
+    egui::ComboBox::from_id_salt("base_colors")
+        .width(190.0)
+        .selected_text(view.base_colors.label())
+        .show_ui(ui, |ui| {
+            for mode in BaseColors::for_kind(sequence.kind) {
+                if ui
+                    .selectable_value(&mut view.base_colors, *mode, mode.label())
+                    .changed()
+                {
+                    changes.layout = true;
+                }
+            }
+        });
 }
 
 fn panel_toggles(ui: &mut egui::Ui, view: &mut SeqViewState, nucleotide: bool) {
@@ -502,6 +552,159 @@ mod strip_tests {
         crate::i18n::set_lang(crate::i18n::Lang::Es);
         harness.run();
         harness.get_by_label("Guardar mapa como…");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+    }
+
+    fn contents_harness(
+        orfs: bool,
+    ) -> egui_kittest::Harness<'static, (SeqViewState, DisplayChanges, Sequence)> {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGTACGTAC".into();
+        let mut view = SeqViewState::new(&seq);
+        view.layers.orfs = orfs;
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 700.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (view, changes, seq)| {
+                    let derived = DocumentDerived::new(seq);
+                    display_contents(ui, seq, view, &derived, changes);
+                },
+                (
+                    view,
+                    DisplayChanges {
+                        analysis: false,
+                        layout: false,
+                        save_map: false,
+                    },
+                    seq,
+                ),
+            )
+    }
+
+    #[test]
+    fn display_panel_offers_reading_frames() {
+        let mut harness = contents_harness(false);
+        harness.run();
+        harness.get_by_label("Reading frames");
+        harness.get_all_by_value("Off").next().unwrap().click();
+        harness.run();
+        harness.get_by_label("6 frames").click();
+        harness.run();
+        let (view, changes, _) = harness.state();
+        assert_eq!(view.frames, FrameMode::Six);
+        assert!(changes.layout);
+        assert!(!changes.analysis);
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        harness.get_by_label("Marcos de lectura");
+        harness.get_by_value("6 marcos");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+    }
+
+    #[test]
+    fn schemes_offered_follow_the_kind() {
+        assert_eq!(
+            BaseColors::for_kind(SeqKind::Dna),
+            [BaseColors::Off, BaseColors::Nucleotide]
+        );
+        assert_eq!(
+            BaseColors::for_kind(SeqKind::Rna),
+            BaseColors::for_kind(SeqKind::Dna)
+        );
+        assert_eq!(
+            BaseColors::for_kind(SeqKind::Protein),
+            [
+                BaseColors::Off,
+                BaseColors::Hydrophobicity,
+                BaseColors::Charge
+            ]
+        );
+    }
+
+    #[test]
+    fn display_panel_offers_base_colours() {
+        let mut harness = contents_harness(false);
+        harness.run();
+        harness.get_by_label("Base colours");
+        // The frames combo also reads "Off"; the base-colours one is last.
+        harness.get_all_by_value("Off").last().unwrap().click();
+        harness.run();
+        harness.get_by_label("Nucleotides").click();
+        harness.run();
+        let (view, changes, _) = harness.state();
+        assert_eq!(view.base_colors, BaseColors::Nucleotide);
+        assert!(changes.layout && !changes.analysis);
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        harness.get_by_label("Colores de bases");
+        harness.get_by_value("Nucleótidos");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+    }
+
+    #[test]
+    fn genetic_code_is_selectable_without_orfs() {
+        let mut harness = contents_harness(false);
+        harness.run();
+        harness.get_by_label("Genetic code");
+        let current = {
+            let (view, ..) = harness.state();
+            let code = &CODES[view.code_idx];
+            format!("{} · {}", code.id, code.label())
+        };
+        harness.get_by_value(&current).click();
+        harness.run();
+        let other = format!("{} · {}", CODES[1].id, CODES[1].label());
+        harness.get_by_label(&other).click();
+        harness.run();
+        let (view, changes, _) = harness.state();
+        assert_eq!(view.code_idx, 1);
+        assert!(changes.analysis);
+
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        harness.get_by_label("Código genético");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+    }
+
+    #[test]
+    fn display_panel_disables_orfs_above_the_limit() {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "A".repeat(crate::ui::seqview::AUTO_DIGEST_LIMIT + 1);
+        let mut view = SeqViewState::new(&seq);
+        view.layers.orfs = false;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 700.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (view, changes, seq)| {
+                    let derived = DocumentDerived::new(seq);
+                    display_contents(ui, seq, view, &derived, changes);
+                },
+                (
+                    view,
+                    DisplayChanges {
+                        analysis: false,
+                        layout: false,
+                        save_map: false,
+                    },
+                    seq,
+                ),
+            );
+        harness.run();
+        let orfs = harness.get_by_label("ORFs");
+        use egui_kittest::kittest::NodeT;
+        assert!(orfs.accesskit_node().is_disabled());
+        orfs.hover();
+        harness.run();
+        harness.get_by_label_contains("1000000 bp");
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        harness.get_by_label_contains("1000000 pb");
         crate::i18n::set_lang(crate::i18n::Lang::En);
     }
 }

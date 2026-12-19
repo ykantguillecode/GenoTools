@@ -5,6 +5,7 @@
 // shortcut: ΔG at 1 M NaCl, no salt correction; revisit if users compare with IDT
 
 use super::tm::{nn, terminal};
+use crate::analysis::iupac::{dna_base, is_acgt_base};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Structure {
@@ -32,16 +33,9 @@ pub fn severity(s: &Structure) -> Severity {
 }
 
 fn clean(seq: &str) -> Option<Vec<u8>> {
-    let bases: Vec<u8> = seq
-        .bytes()
-        .map(|b| match b.to_ascii_uppercase() {
-            b'U' => b'T',
-            other => other,
-        })
-        .collect();
+    let bases: Vec<u8> = seq.bytes().map(dna_base).collect();
 
-    (bases.len() >= 4 && bases.iter().all(|b| matches!(b, b'A' | b'C' | b'G' | b'T')))
-        .then_some(bases)
+    (bases.len() >= 4 && bases.iter().copied().all(is_acgt_base)).then_some(bases)
 }
 
 fn pairs(x: u8, y: u8) -> bool {
@@ -122,7 +116,7 @@ pub fn cross_dimer(a: &str, b: &str) -> Option<Structure> {
 }
 
 /// ΔG del bucle por tamaño (SantaLucia y Hicks 2004, Primer3: ΔH = 0).
-fn loop_dg(n: usize) -> f64 {
+pub(crate) fn loop_dg(n: usize) -> f64 {
     match n {
         3 | 4 => 3.5,
         5 => 3.3,

@@ -1,6 +1,8 @@
-use crate::analysis::iupac::mask;
+use crate::analysis::anneal::{MatchOptions, find_matches};
 use crate::analysis::iupac::revcomp;
+use crate::analysis::iupac::{mask, masks_wrapped, matches_pattern, strip_whitespace_upper};
 use crate::analysis::restriction::{Digest, ENZYMES};
+use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence, Strand, Topology};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -9,6 +11,7 @@ pub enum Mode {
     Sequence,
     Enzyme,
     Feature,
+    Primer,
 }
 
 pub struct Hit {
@@ -35,11 +38,12 @@ pub struct SearchState {
 }
 
 impl SearchState {
-    pub fn refresh(&mut self, seq: &Sequence, digest: &Digest, from: usize) {
+    pub fn refresh(&mut self, seq: &Sequence, digest: &Digest, primers: &[Primer], from: usize) {
         self.hits = match self.mode {
             Mode::Sequence => find_sequence(seq, &self.query),
             Mode::Enzyme => find_enzymes(digest, &self.query),
             Mode::Feature => find_features(seq, &self.query),
+            Mode::Primer => find_primers(seq, primers, &self.query),
         };
         self.current = if self.hits.is_empty() {
             None
@@ -118,11 +122,7 @@ impl<'a> Marks<'a> {
 }
 
 pub fn find_sequence(seq: &Sequence, query: &str) -> Vec<Hit> {
-    let q: String = query
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_ascii_uppercase();
+    let q = strip_whitespace_upper(query);
     let n = seq.len();
     let m = q.len();
     if m == 0 || n == 0 || m > n {
@@ -155,17 +155,13 @@ pub fn find_sequence(seq: &Sequence, query: &str) -> Vec<Hit> {
     let both = rc_str != q;
 
     let circular = seq.topology == Topology::Circular;
-    let mut masks: Vec<u8> = seq.residues.bytes().map(mask).collect();
-    if circular {
-        let extra = (m - 1).min(n);
-        masks.extend_from_within(..extra);
-    }
+    let masks = masks_wrapped(&seq.residues, circular, m - 1);
     let limit = if circular { n } else { n - m + 1 };
 
     let mut hits = Vec::new();
     for start in 0..limit {
         let window = &masks[start..start + m];
-        let matches = |p: &[u8]| p.iter().zip(window).all(|(&p, &b)| b != 0 && b & !p == 0);
+        let matches = |p: &[u8]| matches_pattern(window, p);
         if matches(&fwd) {
             hits.push(Hit {
                 start,
@@ -200,6 +196,39 @@ pub fn find_enzymes(digest: &Digest, query: &str) -> Vec<Hit> {
             forward: s.forward,
         })
         .collect();
+    hits.sort_by_key(|h| h.start);
+    hits
+}
+
+/// Sitios exactos de la región de unión de los primers cuyo nombre o secuencia contiene la consulta.
+pub fn find_primers(seq: &Sequence, primers: &[Primer], query: &str) -> Vec<Hit> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let (name_q, seq_q) = (q.to_lowercase(), q.to_ascii_uppercase());
+    let exact = MatchOptions::exact();
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for p in primers {
+        if !(p.name.to_lowercase().contains(&name_q)
+            || p.sequence.to_ascii_uppercase().contains(&seq_q))
+        {
+            continue;
+        }
+        let len = p.binding_region().len();
+        for m in find_matches(seq, p.binding_region(), &exact) {
+            let forward = m.site.direction == Strand::Forward;
+            // HashSet en vez de sort+dedup: conserva el orden de inserción entre hits con igual inicio.
+            if seen.insert((m.site.start, len, forward)) {
+                hits.push(Hit {
+                    start: m.site.start,
+                    len,
+                    forward,
+                });
+            }
+        }
+    }
     hits.sort_by_key(|h| h.start);
     hits
 }
@@ -318,5 +347,47 @@ mod tests {
         p.residues = "MAAAM".to_owned();
         assert_eq!(pos(&find_sequence(&p, "aa")), vec![(1, true), (2, true)]);
         assert!(find_sequence(&dna("ACGT", false), "xyz").is_empty());
+    }
+
+    fn primer(name: &str, sequence: &str) -> Primer {
+        Primer {
+            name: name.to_owned(),
+            sequence: sequence.to_owned(),
+            tail_len: 0,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn primer_is_found_at_its_binding_site_by_name() {
+        let s = dna("AAACCCGGGTTTAAAC", false);
+        let h = find_primers(&s, &[primer("FwdA", "CCCGGG")], "fwda");
+        assert_eq!(h.len(), 2); // palindromo: una por dirección, misma posición
+        assert!(h.iter().all(|x| x.start == 3 && x.len == 6));
+        let h = find_primers(&s, &[primer("FwdA", "AACCC")], "FWD");
+        assert_eq!(pos(&h), vec![(1, true), (6, false)]);
+    }
+
+    #[test]
+    fn primer_is_found_by_sequence_on_the_reverse_strand() {
+        // CCCG está en 3; el primer CGGG se une por la otra hebra en 5 (y es 3 en rc)
+        let s = dna("AAACCCGGG", false);
+        let h = find_primers(&s, &[primer("r", "CGGG")], "cggg");
+        assert_eq!(h.len(), 2);
+        assert!(h.iter().any(|x| x.start == 5 && x.forward));
+        assert!(h.iter().any(|x| x.start == 3 && !x.forward));
+    }
+
+    #[test]
+    fn primer_hits_wrap_the_origin() {
+        let s = dna("AATTCAAAAG", true);
+        let h = find_primers(&s, &[primer("e", "GAATTC")], "e");
+        assert_eq!((h[0].start, h[0].len), (9, 6));
+    }
+
+    #[test]
+    fn empty_query_finds_no_primer() {
+        let s = dna("AAACCCGGG", false);
+        assert!(find_primers(&s, &[primer("a", "AAAC")], "  ").is_empty());
     }
 }

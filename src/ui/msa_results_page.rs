@@ -43,8 +43,8 @@ impl MsaResultsState {
     }
 }
 
-/// Muestra la pestaña de resultados del MSA.
-pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()) {
+/// Muestra la pestaña de resultados del MSA; devuelve `true` si se pidió cerrarla.
+pub fn show(ui: &mut Ui, state: &mut MsaResultsState) -> bool {
     let MsaResultsState {
         result,
         status,
@@ -62,10 +62,12 @@ pub fn show(ui: &mut Ui, state: &mut MsaResultsState, on_close: &mut dyn FnMut()
             .size(18.0)
             .color(p.fg_muted),
         );
-        return;
+        return false;
     };
 
-    show_result(ui, result, status, error, on_close);
+    let mut close = false;
+    show_result(ui, result, status, error, &mut || close = true);
+    close
 }
 
 fn show_result(
@@ -1129,7 +1131,10 @@ fn export_data(
                 "nwk",
                 "Newick",
                 &["nwk", "newick", "tree"],
-                result.tree.to_newick(&names),
+                format!(
+                    "[Guide tree (UPGMA) built from pairwise distances; not a phylogeny.]\n{}",
+                    result.tree.to_newick(&names)
+                ),
             )
         }
     }
@@ -1277,6 +1282,14 @@ mod tests {
     #[test]
     fn newick_export_ends_with_semicolon() {
         let contents = export_data(&sample(), MsaExport::Newick).3;
+        assert!(contents.ends_with(';'));
+    }
+
+    #[test]
+    fn newick_export_states_it_is_a_guide_tree() {
+        let contents = export_data(&sample(), MsaExport::Newick).3;
+        assert!(contents.starts_with("[Guide tree (UPGMA)"));
+        assert!(contents.contains("not a phylogeny"));
         assert!(contents.ends_with(';'));
     }
 

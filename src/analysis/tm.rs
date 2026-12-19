@@ -4,6 +4,7 @@
 //! corrección de sal y conversión de Mg²⁺/dNTP
 //! a sal monovalente equivalente.
 
+use crate::analysis::iupac::{complement, dna_base, is_acgt_base};
 use serde::{Deserialize, Serialize};
 
 /// Constante de los gases en cal/(mol·K).
@@ -48,15 +49,6 @@ pub struct Thermo {
     pub self_complementary: bool,
 }
 
-fn complement(base: u8) -> u8 {
-    match base {
-        b'A' => b'T',
-        b'T' => b'A',
-        b'C' => b'G',
-        _ => b'C',
-    }
-}
-
 pub(crate) fn nn(first: u8, second: u8) -> (f64, f64) {
     match (first, second) {
         (b'A', b'A') | (b'T', b'T') => (-7.9, -22.2),
@@ -94,19 +86,9 @@ pub(crate) fn terminal(base: u8) -> (f64, f64) {
 
 /// Termodinámica del dúplex oligo/complemento perfecto.
 pub fn thermo(sequence: &str, params: &TmParams) -> Option<Thermo> {
-    let bases: Vec<u8> = sequence
-        .bytes()
-        .map(|base| match base.to_ascii_uppercase() {
-            b'U' => b'T',
-            other => other,
-        })
-        .collect();
+    let bases: Vec<u8> = sequence.bytes().map(dna_base).collect();
 
-    if bases.len() < 2
-        || !bases
-            .iter()
-            .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
-    {
+    if bases.len() < 2 || !bases.iter().copied().all(is_acgt_base) {
         return None;
     }
 
@@ -134,7 +116,8 @@ pub fn thermo(sequence: &str, params: &TmParams) -> Option<Thermo> {
 
     let n = bases.len();
 
-    let self_complementary = (0..n).all(|index| complement(bases[index]) == bases[n - 1 - index]);
+    let self_complementary =
+        (0..n).all(|index| complement(bases[index] as char, false) as u8 == bases[n - 1 - index]);
 
     if self_complementary {
         ds += -1.4;

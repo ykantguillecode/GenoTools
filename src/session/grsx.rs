@@ -326,40 +326,6 @@ mod tests {
     }
 
     #[test]
-    fn storage_paths_round_trip() {
-        let mut original = document();
-
-        original.storage.source = Some(PathBuf::from("/tmp/source.gb"));
-
-        original.storage.save_path = Some(PathBuf::from("/tmp/project.grsx"));
-
-        original.storage.export_path = Some(PathBuf::from("/tmp/export.gb"));
-
-        let stored = StoredDocument::from_document(&original);
-
-        let json = stored.to_json().unwrap();
-
-        let restored = StoredDocument::from_json(&json).unwrap();
-
-        let reopened = restored.to_document().unwrap();
-
-        assert_eq!(
-            reopened.storage.source,
-            Some(PathBuf::from("/tmp/source.gb")),
-        );
-
-        assert_eq!(
-            reopened.storage.save_path,
-            Some(PathBuf::from("/tmp/project.grsx",)),
-        );
-
-        assert_eq!(
-            reopened.storage.export_path,
-            Some(PathBuf::from("/tmp/export.gb")),
-        );
-    }
-
-    #[test]
     fn warnings_are_not_persisted() {
         let mut original = document();
 
@@ -472,15 +438,6 @@ mod tests {
         assert_eq!(reopened.data.reaction.mg_mm, 2.0,);
 
         assert_eq!(reopened.data.reaction.dntp_mm, 0.8,);
-    }
-
-    #[test]
-    fn loaded_session_is_not_dirty() {
-        let stored = stored();
-
-        let reopened = stored.to_document().unwrap();
-
-        assert!(!reopened.is_dirty(),);
     }
 
     #[test]

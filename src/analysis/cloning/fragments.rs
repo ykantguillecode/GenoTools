@@ -209,33 +209,7 @@ fn carry_features(
 mod tests {
     use super::*;
     use crate::analysis::cloning::ends::End;
-    use crate::model::{SeqKind, Strand};
-
-    fn dna(name: &str, residues: &str, circular: bool) -> Sequence {
-        let mut s = Sequence::new_empty(SeqKind::Dna);
-        s.name = name.to_owned();
-        s.residues = residues.to_owned();
-        s.topology = if circular {
-            Topology::Circular
-        } else {
-            Topology::Linear
-        };
-        s
-    }
-
-    fn feat(name: &str, range: std::ops::Range<usize>) -> Feature {
-        Feature {
-            name: name.to_owned(),
-            kind: "misc_feature".to_owned(),
-            strand: Strand::Forward,
-            ranges: vec![range],
-            qualifiers: Vec::new(),
-        }
-    }
-
-    fn idx(name: &str) -> usize {
-        ENZYMES.iter().position(|e| e.name == name).unwrap()
-    }
+    use crate::analysis::fixtures::{dna, feat, idx};
 
     #[test]
     fn linear_template_keeps_blunt_outer_ends() {
@@ -334,7 +308,7 @@ mod tests {
         assert!(w.iter().any(|m| m.contains("across-cut")), "{w:?}");
     }
 
-    fn dam_table() {
+    fn dam_table() -> crate::analysis::methylation::TableGuard {
         crate::analysis::methylation::set_test_table(
             crate::analysis::methylation::Table::from_json(
                 r#"{"entries":[
@@ -342,12 +316,12 @@ mod tests {
                   {"enzyme":"XbaI","dam":"impaired","source":"test"}]}"#,
             )
             .unwrap(),
-        );
+        )
     }
 
     #[test]
     fn dam_blocked_site_does_not_cut() {
-        dam_table();
+        let _table = dam_table();
         let mut s = dna("m", "AAGATCGATAAAAAAA", true);
         assert_eq!(ds_fragments(&s, &[idx("ClaI")]).0.len(), 1);
         s.methylation = crate::analysis::methylation::Host::EcoliDamDcm;
@@ -362,7 +336,7 @@ mod tests {
 
     #[test]
     fn impaired_site_still_cuts_with_a_warning() {
-        dam_table();
+        let _table = dam_table();
         let mut s = dna("m", "AATCTAGATCAAAAAAAA", true);
         s.methylation = crate::analysis::methylation::Host::EcoliDamDcm;
         let (f, w) = ds_fragments(&s, &[idx("XbaI")]);

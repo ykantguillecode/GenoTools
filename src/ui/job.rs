@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::analysis::alignment::{self, Alignment, AlignmentConfig};
+use crate::analysis::fold::{self, FoldError, Folded};
 use crate::analysis::msa::{self, MsaInput, MsaResult};
 use crate::analysis::sequencing::reference::{self, ReadAlignment};
 use crate::analysis::sequencing::report::SequencingReadView;
@@ -89,11 +90,22 @@ pub(crate) struct AutosaveJobData {
     pub ancestors: Vec<crate::session::AncestorBlob>,
 }
 
+pub(crate) struct FoldJob {
+    pub doc: DocId,
+    pub revision: u64,
+    pub bases: String,
+    pub kind: SeqKind,
+    pub temp_c: f64,
+    /// Posición de la primera base plegada en el documento.
+    pub offset: usize,
+}
+
 pub(crate) enum JobRequest {
     Pairwise(PairwiseJob),
     ReadComparison(ReadComparisonJob),
     Msa(MsaJob),
     CommonScan(CommonScanJob),
+    Fold(FoldJob),
     FindSimilar(FindSimilarJob),
     FeatureAlignments(FeatureAlignmentsJob),
     Sequencing(SequencingJob),
@@ -121,6 +133,11 @@ impl JobRequest {
                     job.end - job.start
                 )
             }
+            Self::Fold(job) => trf!(
+                "Folding {} nt…",
+                "Plegando {} nt…",
+                job.bases.chars().count()
+            ),
             Self::FindSimilar(job) => trf!("Searching for “{}”…", "Buscando «{}»…", job.name),
             Self::FeatureAlignments(job) => {
                 trf!(
@@ -170,6 +187,14 @@ pub(crate) enum JobResult {
         start: usize,
         end: usize,
         matches: Vec<FeatureMatch>,
+    },
+    Fold {
+        doc: DocId,
+        revision: u64,
+        offset: usize,
+        /// Bases plegadas (los pares se cuentan desde 0 dentro de ellas).
+        len: usize,
+        result: Result<Vec<Folded>, String>,
     },
     FindSimilar {
         name: String,
@@ -292,6 +317,7 @@ fn run(request: JobRequest, cancel: &AtomicBool, progress: Arc<AtomicU32>) -> Jo
         JobRequest::ReadComparison(job) => run_read_comparison(job, cancel, &progress),
         JobRequest::Msa(job) => run_msa(job, cancel, &progress),
         JobRequest::CommonScan(job) => run_common_scan(job, cancel, &progress),
+        JobRequest::Fold(job) => run_fold(job, cancel, &progress),
         JobRequest::FindSimilar(job) => run_find_similar(job, cancel, &progress),
         JobRequest::FeatureAlignments(job) => run_feature_alignments(job, cancel, &progress),
         JobRequest::Sequencing(job) => run_sequencing(job, cancel, &progress),
@@ -480,6 +506,21 @@ fn run_common_scan(
     }
 }
 
+fn run_fold(job: FoldJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobResult {
+    let result = match fold::fold(&job.bases, job.kind, job.temp_c, cancel, progress) {
+        Ok(structures) => Ok(structures),
+        Err(FoldError::Cancelled) => return JobResult::Cancelled,
+        Err(error) => Err(error.message()),
+    };
+    JobResult::Fold {
+        doc: job.doc,
+        revision: job.revision,
+        offset: job.offset,
+        len: job.bases.chars().count(),
+        result,
+    }
+}
+
 fn run_feature_alignments(
     job: FeatureAlignmentsJob,
     cancel: &AtomicBool,
@@ -608,17 +649,12 @@ mod tests {
     use crate::model::Strand;
 
     fn wait_for_result(job: &BackgroundJob) -> JobResult {
-        let deadline = Instant::now() + Duration::from_secs(10);
-
-        loop {
-            if let Some(result) = job.try_recv() {
-                return result;
-            }
-            if Instant::now() >= deadline {
-                panic!("job did not finish");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let mut result = None;
+        crate::ui::app::tests::wait_until("job did not finish", || {
+            result = job.try_recv();
+            result.is_some()
+        });
+        result.unwrap()
     }
 
     #[test]

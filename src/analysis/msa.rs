@@ -4,6 +4,7 @@
 //! are aligned progressively with the affine-gap scoring model used by the
 //! pairwise engine.
 
+use crate::analysis::iupac::strip_whitespace_upper;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -220,12 +221,7 @@ fn progressive_impl(
     let sequences = inputs
         .iter()
         .map(|input| {
-            let sequence = input
-                .sequence
-                .chars()
-                .filter(|ch| !ch.is_whitespace())
-                .collect::<String>()
-                .to_ascii_uppercase();
+            let sequence = strip_whitespace_upper(&input.sequence);
 
             if sequence.is_empty() {
                 return Err(MsaError::EmptySequence(input.name.clone()));
