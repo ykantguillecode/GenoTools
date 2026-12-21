@@ -20,7 +20,7 @@ pub struct Guide {
     pub pam: String,
     /// Porcentaje de G+C sobre los 20 nt.
     pub gc: f32,
-    /// Otros sitios del documento con el mismo seed de 12 nt 3' y PAM.
+    /// Otras guías (de cualquiera de las dos hebras) con el mismo seed de 12 nt 3' del protospaciador; la PAM no entra en la comparación.
     pub seed_hits: usize,
 }
 
@@ -37,7 +37,11 @@ pub fn find_guides(seq: &Sequence, span: Option<Span>) -> Vec<Guide> {
     let mut guides = Vec::new();
     for i in 0..sites {
         let window: Vec<u8> = (0..SITE_LEN)
-            .map(|k| bytes[(i + k) % n].to_ascii_uppercase())
+            // en ARN la U se lee como T (las guías se devuelven en ADN)
+            .map(|k| match bytes[(i + k) % n].to_ascii_uppercase() {
+                b'U' => b'T',
+                b => b,
+            })
             .collect();
         if !window.iter().copied().all(is_acgt_base) {
             continue;
@@ -188,6 +192,16 @@ mod tests {
         assert!(g.iter().all(|g| g.seed_hits == 1));
         let single = find_guides(&dna("x", &format!("{G}TGGAA"), false), None);
         assert_eq!(single[0].seed_hits, 0);
+    }
+
+    #[test]
+    fn rna_uracil_is_read_as_thymine() {
+        let dna_seq = dna("x", &format!("{G}TGGAA"), false);
+        let mut rna = dna_seq.clone();
+        rna.residues = rna.residues.replace('T', "U");
+        let g = find_guides(&rna, None);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].guide, find_guides(&dna_seq, None)[0].guide);
     }
 
     #[test]

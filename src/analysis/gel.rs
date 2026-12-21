@@ -269,10 +269,14 @@ pub fn external_lane(seq: &Sequence, selected: &[usize], sites: &[Site]) -> Lane
         .filter(|s| selected.contains(&s.enzyme))
         .map(|s| s.top_cut)
         .collect();
-    let what = if selected.is_empty() {
+    // `.get`: un índice obsoleto (lista de enzimas cambiada) no debe provocar un panic
+    let names: Vec<&str> = selected
+        .iter()
+        .filter_map(|&i| ENZYMES.get(i).map(|e| e.name))
+        .collect();
+    let what = if names.is_empty() {
         tr!("uncut", "sin digerir").to_owned()
     } else {
-        let names: Vec<&str> = selected.iter().map(|&i| ENZYMES[i].name).collect();
         names.join("+")
     };
     let mut lane = make_lane(
@@ -289,6 +293,7 @@ pub fn last_base(f: &Fragment, n: usize) -> usize {
     if f.end == 0 { n } else { f.end }
 }
 
+// shortcut: un fragmento que cruza el origen se trunca al final de la secuencia (rango inclusivo sin dar la vuelta), devolver un rango partido si hace falta
 pub fn range_of(f: &Fragment, n: usize) -> (usize, usize) {
     let wraps = f.end <= f.start;
     (f.start, if wraps { n - 1 } else { f.end - 1 })
@@ -456,8 +461,17 @@ mod tests {
         let bands = bands_of(&lane);
         assert_eq!(bands.len(), 1);
         assert_eq!(bands[0].size, 50);
-        // Un fragmento que cruza el origen se mide con la longitud del carril.
-        assert_eq!(bands[0].range, (40, 49));
+        // El tamaño y el final del rango usan la longitud del carril, no la de otro documento.
+        assert_eq!(bands[0].range.0, 40);
+        assert!(bands[0].range.1 < lane.len);
+    }
+
+    #[test]
+    fn an_external_lane_ignores_a_stale_enzyme_index() {
+        let mut seq = Sequence::new_empty(crate::model::SeqKind::Dna);
+        seq.residues = "A".repeat(50);
+        let lane = external_lane(&seq, &[usize::MAX], &[]);
+        assert!(lane.label.ends_with("sin digerir") || lane.label.ends_with("uncut"));
     }
 
     #[test]

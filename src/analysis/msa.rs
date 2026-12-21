@@ -132,7 +132,12 @@ pub enum MsaError {
     InvalidSequence(String),
     MixedKinds,
     UnequalLengths(String),
-    TooLarge { cells: usize, limit: usize },
+    TooLarge {
+        cells: usize,
+        limit: usize,
+    },
+    /// No se pudo construir el árbol guía.
+    TreeFailed,
 }
 
 impl fmt::Display for MsaError {
@@ -178,6 +183,14 @@ impl fmt::Display for MsaError {
                 trf!(
                     "All sequences in a multiple alignment must be of the same type.",
                     "Todas las secuencias de un alineamiento múltiple deben ser del mismo tipo."
+                )
+            ),
+            Self::TreeFailed => write!(
+                f,
+                "{}",
+                trf!(
+                    "The guide tree could not be built.",
+                    "No se pudo construir el árbol guía."
                 )
             ),
             Self::TooLarge { cells, limit } => write!(
@@ -340,7 +353,7 @@ pub fn from_aligned(rows: Vec<MsaRow>, kind: SeqKind) -> Result<MsaResult, MsaEr
     } else {
         AlignmentConfig::default()
     };
-    let tree = build_guide_tree(&ungapped, &config, None).unwrap_or(MsaTree::Leaf(0));
+    let tree = build_guide_tree(&ungapped, &config, None).ok_or(MsaError::TreeFailed)?;
     let profile = Profile {
         names: rows.iter().map(|r| r.name.clone()).collect(),
         indices: (0..rows.len()).collect(),

@@ -97,7 +97,8 @@ impl GenoTools {
                 Tab::Sequence(doc) if doc.data.sequence.kind != crate::model::SeqKind::Protein => {
                     let uid = doc.data.uid.clone()?;
                     let (selected, sites): (Vec<usize>, Vec<_>) =
-                        if active.view.gel_documents.contains(&uid) {
+                        // con un análisis pendiente el digest está desfasado: carril sin digerir
+                        if active.view.gel_documents.contains(&uid) && doc.pending.is_none() {
                             (
                                 doc.view.selected.clone(),
                                 doc.derived

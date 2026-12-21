@@ -35,8 +35,8 @@ pub fn show(ctx: &egui::Context, state: &mut FusionDialogState) {
         |ui| {
             if state.pairs.is_empty() {
                 ui.weak(tr!(
-                    "No consecutive CDS, gene, mat_peptide or sig_peptide features on the same strand.",
-                    "No hay features CDS, gene, mat_peptide o sig_peptide consecutivas en la misma hebra."
+                    "No consecutive CDS, mat_peptide or sig_peptide features on the same strand.",
+                    "No hay features CDS, mat_peptide o sig_peptide consecutivas en la misma hebra."
                 ));
             }
             for pair in &state.pairs {
@@ -59,6 +59,19 @@ pub fn show(ctx: &egui::Context, state: &mut FusionDialogState) {
                     };
                     ui.label(RichText::new(text).color(color));
                 });
+                if pair.overlap > 0 {
+                    ui.label(
+                        RichText::new(trn!(
+                            pair.overlap,
+                            "The parts overlap by {} base.",
+                            "The parts overlap by {} bases.",
+                            "Las partes solapan {} base.",
+                            "Las partes solapan {} bases.",
+                            pair.overlap
+                        ))
+                        .color(palette(ui).danger),
+                    );
+                }
                 if let Some(codon) = pair.stop_before {
                     ui.label(
                         RichText::new(trf!(

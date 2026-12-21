@@ -434,11 +434,12 @@ impl GenoTools {
         let contigs = assemble(&reads).map_err(|e| e.to_string())?;
 
         let alone = contigs.iter().filter(|c| c.members.len() < 2).count();
-        let joined: Vec<_> = contigs
+        let mut joined: Vec<_> = contigs
             .into_iter()
             .filter(|c| c.members.len() >= 2)
-            .take(MAX_CONTIGS)
             .collect();
+        let skipped = joined.len().saturating_sub(MAX_CONTIGS);
+        joined.truncate(MAX_CONTIGS);
         for (n, contig) in joined.iter().enumerate() {
             let mut sequence = Sequence::new_empty(SeqKind::Dna);
             sequence.name = trf!("Contig {}", "Contig {}", n + 1);
@@ -489,6 +490,18 @@ impl GenoTools {
                 "{} lectura no solapa con ninguna otra.",
                 "{} lecturas no solapan con ninguna otra.",
                 alone
+            ));
+        }
+        if skipped > 0 {
+            notice.push(' ');
+            notice.push_str(&trn!(
+                skipped,
+                "{} more contig was not opened (the limit is {}).",
+                "{} more contigs were not opened (the limit is {}).",
+                "{} contig más no se abrió (el límite es {}).",
+                "{} contigs más no se abrieron (el límite es {}).",
+                skipped,
+                MAX_CONTIGS
             ));
         }
         self.notice = Some(notice);

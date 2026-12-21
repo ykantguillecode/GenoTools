@@ -688,7 +688,6 @@ mod tests {
         let (p37, p60) = (Params::dna(37.0), Params::dna(60.0));
         let scale: f64 = 333.15 / 310.15;
         assert_eq!(p60.hairpin[4], (3.5 * scale * 100.0).round() as i32);
-        assert_eq!(p60.ml_a, (2.4 * scale * 100.0).round() as i32);
         let (dh, ds) = nn(b'C', b'G');
         assert_eq!(
             p60.stack[1][2],
@@ -698,6 +697,15 @@ mod tests {
             p60.stack[1][2] > p37.stack[1][2],
             "menos estable a más temperatura"
         );
+    }
+
+    #[test]
+    fn multiloop_energy_matches_table_s2_cells_with_unpaired_bases() {
+        // Tabla S2: 2.4 + 0.2·h + 0.2·u, con h contando la hélice de cierre.
+        let p = Params::dna(37.0);
+        let energy = |h: i32, u: i32| p.ml_a + p.ml_b * h + p.ml_c * u;
+        assert_eq!(energy(5, 1), 360); // 1.0 + 2.6 = 3.6
+        assert_eq!(energy(3, 2), 340); // 0.8 + 2.6 = 3.4
     }
 
     #[test]

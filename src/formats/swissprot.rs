@@ -109,6 +109,7 @@ impl Entry {
         }
     }
 
+    // No reutiliza `embl.rs`: la tabla FT de UniProt tiene posiciones inciertas (`<1..?`) que se omiten con aviso y otro reparto de columnas.
     fn feature_line(&mut self, rest: &str) {
         let trimmed = rest.trim();
         if trimmed.is_empty() {
