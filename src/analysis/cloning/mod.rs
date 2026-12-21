@@ -46,6 +46,7 @@ pub(crate) fn product_document(
 ) -> DocumentData {
     let sequence = Sequence {
         methylation: Default::default(),
+        meta: Default::default(),
         name,
         description,
         kind: SeqKind::Dna,

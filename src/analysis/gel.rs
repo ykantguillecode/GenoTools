@@ -133,10 +133,16 @@ pub enum LaneKind {
     Digest,
     Uncut,
     Pcr,
+    /// Otro documento abierto; sus bandas se dibujan pero no se pueden seleccionar aquí.
+    External,
 }
 
+#[derive(Clone)]
 pub struct Lane {
     pub label: String,
+
+    /// Longitud del documento del que sale el carril (para los rangos de banda).
+    pub len: usize,
 
     pub kind: LaneKind,
 
@@ -158,6 +164,8 @@ pub fn make_lane(label: String, n: usize, circular: bool, mut cuts: Vec<usize>) 
     frags.sort_by(|a, b| b.len.cmp(&a.len).then(a.start.cmp(&b.start)));
     Lane {
         label,
+
+        len: n,
 
         kind: LaneKind::Digest,
 
@@ -200,6 +208,8 @@ pub fn product_lane(
 
     Some(Lane {
         label,
+
+        len: template_len,
 
         kind: LaneKind::Pcr,
 
@@ -244,6 +254,37 @@ pub fn build_lanes(seq: &Sequence, selected: &[usize], sites: &[Site]) -> Vec<La
     lanes
 }
 
+/// Documento abierto que puede aportar un carril al gel de otro.
+pub struct GelSource {
+    pub uid: String,
+    pub name: String,
+    pub lane: Lane,
+}
+
+/// Carril de otro documento: digestión con sus propios enzimas elegidos (sin ellos, sin cortar).
+// shortcut: cada carril externo usa la selección de enzimas de su propio documento y no existe un documento de gel aparte, añadir uno si hace falta mezclar enzimas
+pub fn external_lane(seq: &Sequence, selected: &[usize], sites: &[Site]) -> Lane {
+    let cuts = sites
+        .iter()
+        .filter(|s| selected.contains(&s.enzyme))
+        .map(|s| s.top_cut)
+        .collect();
+    let what = if selected.is_empty() {
+        tr!("uncut", "sin digerir").to_owned()
+    } else {
+        let names: Vec<&str> = selected.iter().map(|&i| ENZYMES[i].name).collect();
+        names.join("+")
+    };
+    let mut lane = make_lane(
+        format!("{} · {what}", seq.name),
+        seq.len(),
+        seq.topology == Topology::Circular,
+        cuts,
+    );
+    lane.kind = LaneKind::External;
+    lane
+}
+
 pub fn last_base(f: &Fragment, n: usize) -> usize {
     if f.end == 0 { n } else { f.end }
 }
@@ -263,11 +304,11 @@ pub struct Band {
     pub range: (usize, usize),
 }
 
-pub fn bands_of(lane: &Lane, n: usize) -> Vec<Band> {
+pub fn bands_of(lane: &Lane) -> Vec<Band> {
     let total: usize = lane.frags.iter().map(|f| f.len).sum::<usize>().max(1);
     let mut map: BTreeMap<usize, (usize, (usize, usize))> = BTreeMap::new();
     for f in &lane.frags {
-        map.entry(f.len).or_insert((0, range_of(f, n))).0 += 1;
+        map.entry(f.len).or_insert((0, range_of(f, lane.len))).0 += 1;
     }
     map.into_iter()
         .rev()
@@ -355,7 +396,7 @@ mod tests {
 
         assert_eq!(range_of(&lane.frags[0], 20), (4, 11));
 
-        let bands = bands_of(&lane, 20);
+        let bands = bands_of(&lane);
 
         assert_eq!(bands.len(), 1);
         assert_eq!(bands[0].size, 14);
@@ -386,6 +427,37 @@ mod tests {
         assert!(product_lane("x".to_owned(), 10, 0, 0, 1).is_none());
         assert!(product_lane("x".to_owned(), 10, 0, 11, 11).is_none());
         assert!(product_lane("x".to_owned(), 10, 0, 5, 0).is_none());
+    }
+
+    #[test]
+    fn a_lane_carries_the_length_of_its_own_document() {
+        assert_eq!(make_lane("x".to_owned(), 77, false, vec![10]).len, 77);
+        assert_eq!(product_lane("x".to_owned(), 20, 4, 8, 14).unwrap().len, 20);
+    }
+
+    #[test]
+    fn an_external_lane_bands_use_its_own_length() {
+        let mut seq = Sequence::new_empty(crate::model::SeqKind::Dna);
+        seq.name = "other".to_owned();
+        seq.residues = "A".repeat(50);
+        seq.topology = Topology::Circular;
+        let site = Site {
+            enzyme: 0,
+            start: 40,
+            len: 6,
+            forward: true,
+            top_cut: 40,
+            bottom_cut: 40,
+        };
+        let lane = external_lane(&seq, &[0], &[site]);
+        assert_eq!(lane.kind, LaneKind::External);
+        assert_eq!(lane.len, 50);
+        assert!(lane.label.starts_with("other · "));
+        let bands = bands_of(&lane);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].size, 50);
+        // Un fragmento que cruza el origen se mide con la longitud del carril.
+        assert_eq!(bands[0].range, (40, 49));
     }
 
     #[test]

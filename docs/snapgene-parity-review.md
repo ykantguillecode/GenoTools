@@ -112,3 +112,65 @@ Huecos, por orden de molestia:
 
 ---
 No comprobado: no ejecuté `cargo check`/`cargo test` ni abrí la app, así que "parcial/hecha" se apoya solo en lectura de código; no revalidé uno por uno los seis fallos de `feature-gaps.md` §6 ni revisé los estados vacíos de Features/Primers/Enzimas/Estructura/Historial. Riesgo que debes conocer: las fases 9-12 están sin commitear, así que esta revisión describe el árbol de trabajo, no `dev`; y la columna de metilación promete una protección que hoy no bloquea ningún enzima real.
+
+---
+
+# Actualización 2026-12-21: contraste con el listado oficial y con capturas de SnapGene
+
+Fuentes leídas hoy: [snapgene.com/features](https://www.snapgene.com/features) (secciones "All Features") y [snapgene.com/llms.txt](https://snapgene.com/llms.txt). Capturas oficiales del CDN de SnapGene (`3_Automatically_View_Plasmid`, `5_agarose_gel`, `6_Automatically_create_graphical_history`) frente a los renders reales de la app en `tests/snapshots/` (`sequence_map_dark`, `sequence_text_light`). Esta comparación es visual y de listado: no se ha usado SnapGene ni se ha pulsado nada en la app.
+
+Lo que cambió desde la revisión del 2026-12-18 y deja de ser un hueco: estructura secundaria de ARN (modelo reducido), PDF del mapa, marcador GeneRuler 1 kb Plus con fuente, tablas de bulge y bucle interno del ADN verificadas, "primers automáticos para la clonación por restricción", "verificar contra una construcción", isoesquizómeros, atajos globales, menú Ayuda.
+
+## Huecos funcionales frente al listado oficial (lo que sigue sin existir)
+
+| Función anunciada por SnapGene | Estado en la app | Tamaño / bloqueo |
+|---|---|---|
+| Check reading frames for gene fusions | ausente | S-M |
+| Align cDNA to a chromosome | ausente | L, decisión del dueño |
+| Collections / colores de historial | ausentes | M; colores exigen procedencia por base |
+| Sensibilidad a metilación con prevención de errores | parcial: ningún enzima queda bloqueado de verdad | bloqueado por datos |
+| Conjuntos de enzimas "por compañía" | parcial: no existe el campo proveedor | S-M, REBASE sin confirmar |
+| Contig assembly de novo (CAP3) | parcial: consenso contra plantilla semilla | M |
+| Clustal Omega, MAFFT, MUSCLE, T-Coffee | descartado: binarios externos | — |
+| Importar los 23 formatos listados | 3 de 23 (GenBank/DDBJ, EMBL, ApE vía GenBank); Swiss-Prot y formatos de alineamiento (solo escritura) ausentes | S para esos dos; 18 binarios sin ficheros de muestra |
+| Print | ausente | M-L |
+| Numeración sofisticada de traducciones, salto ribosómico | ausentes, descartados por nicho | — |
+| Gel con 9-10 carriles de construcciones distintas, cada uno con su combinación de enzimas, documento de gel guardable | la app simula el gel dentro de la digestión del documento; no hay documento de gel multicarril | M, no verificado a fondo |
+| CRISPR guide design (guía en snapgene.com) | ausente | M |
+| Marcadores de PM: "comprehensive collection" | 7; solo el GeneRuler 1 kb Plus cita fuente | bloqueado por datos |
+
+## Diferencias de UI/UX vistas en las capturas
+
+1. **Pestañas de vista.** SnapGene las pone arriba del área de trabajo (Map, Sequence, Enzymes, Features, Primers, History); la app las pone abajo (Mapa, Secuencia, Features, Enzimas, Primers) y el orden Enzimas/Features está invertido. Estructura e Historial aparecen solo cuando se usan.
+2. **Panel Info a la derecha** (fecha de creación y modificación, "Confirmed experimentally", huésped de laboratorio, cepa, metilación Dam/Dcm/EcoKI, descripción, número de acceso, autor, comentarios): la app no tiene un panel equivalente. El huésped de metilación existe como ajuste (`Host`), pero no como metadato editable del documento. No he comprobado dónde se edita descripción y comentarios.
+3. **Barra de herramientas.** SnapGene usa iconos con texto (Save, Undo, Redo, Cut, Copy, Paste, Print); la app usa solo iconos, más una barra de menús propia. No hay botón Print.
+4. **Mapa circular.** Muy parecido en estructura. Diferencias: SnapGene pone las etiquetas de enzimas en negrita con líneas guía y las features en etiquetas con texto fuera del anillo; la app pinta el nombre de la feature sobre el arco. SnapGene muestra los primers de análisis en magenta con su rango; en la captura de la app (`sequence_map_dark`) no hay primers que comparar.
+5. **Barra de estado.** SnapGene lleva el conjunto de enzimas activo ("Unique 6+ Cutters | Nonredundant 19/34") y la selección con tamaño y %GC; la app muestra tamaño y topología, sin el conjunto de enzimas.
+6. **Historial.** SnapGene dibuja mini-mapas de cada ancestro con la operación en medio y un botón "Show History" por nodo; la app tiene `history_page.rs` con ancestros embebidos, pero no la he comparado visualmente (no hay snapshot de esa pestaña).
+7. **Vista de secuencia.** Equivalente en contenido (regla, dos hebras, features, sitios de corte, minimapa). La app no muestra a la vez traducción y enzimas en la captura revisada; no he activado esas opciones.
+
+## Qué haría falta para dar la paridad por comparada de verdad
+
+SnapGene delante y la app abierta, comparando flujo a flujo (clonar, gel, historial, alineamiento). Esta actualización solo cubre listado y capturas estáticas.
+
+---
+
+# Estado tras la fase 13 (2026-12-21)
+
+Hechos, con su límite (todo verificado con tests; nada probado a mano en la app):
+
+| Hueco | Estado | Límite declarado |
+|---|---|---|
+| Print | hecho: `Archivo → Imprimir mapa…` (Ctrl+P) genera un PDF temporal y lo abre con el visor del sistema | solo el mapa; la vista Secuencia no tiene renderizador SVG |
+| Comprobar marcos de lectura en fusiones | hecho: `Acciones → Comprobar marcos de lectura…` | features de un solo rango; stop solo en la parte de arriba; código genético estándar |
+| Diseño de guías CRISPR | hecho: SpCas9 NGG, ambas hebras, GC%, sitios con el mismo seed en el documento, anotación con deshacer | sin puntuación de eficiencia (no hay tabla publicada verificada) |
+| Importar Swiss-Prot | hecho: `.dat`, `.sp`, `.swiss` y `.txt` que empiece por `ID   ` | `AltName` y `Flags` se ignoran; posiciones inciertas se saltan con aviso |
+| Leer alineamientos (FASTA alineado, Clustal, PHYLIP) | hecho: `Herramientas → Abrir archivo de alineamiento…` | PHYLIP en modo relajado (nombre separado por espacios) |
+| Contigs de novo de ≥3 lecturas Sanger | hecho: `Herramientas → Ensamblar contigs de lecturas…`; 32 lecturas de 5000 pb en 0,45 s (release) | solape sin huecos: un indel real puede partir un contig; hasta 8 contigs |
+| Panel Info (accession, autor, huésped, comentario, descripción) | hecho: `Ver → Panel de información`, cerrado por defecto, con GenBank round-trip y `.grsx` | la descripción y el nombre no pasan por `History`; el huésped solo viaja en `.grsx` |
+| Conjunto de enzimas activo en la barra de estado | hecho, solo cuando hay un conjunto elegido | sin el recuento "19/34" |
+| Gel con carriles de otros documentos abiertos | hecho: sección "Otros documentos" en el panel de gel | cada documento aporta un carril con las enzimas de su propia selección; no hay documento de gel guardable |
+
+Sigue fuera: pestañas de vista arriba y en el orden de SnapGene (la barra inferior aparece en casi todos los snapshots y 7 de los 9 irregenerables la usan; se hace cuando se puedan regenerar), alineamiento de cDNA a cromosoma con intrones, Collections, colores de historial, proveedores y metilación real de enzimas, numeración de traducciones, salto ribosómico, aligners externos y los 18 formatos binarios sin ficheros de muestra.
+
+Multibucle del ADN: ya no es provisional; usa la Tabla S2 del suplemento de SantaLucia y Hicks 2004 como ajuste lineal (la columna sin bases libres y la fila de 4 hélices no se reproducen; el artículo la llama preliminar).

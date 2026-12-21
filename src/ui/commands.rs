@@ -26,8 +26,11 @@ pub struct MenuState<'a> {
     pub active: usize,
     pub has_session_path: bool,
     pub sequence_docs: usize,
+    /// Pestañas de análisis de secuenciación abiertas.
+    pub read_tabs: usize,
     pub pcr_panel_open: bool,
     pub gel_panel_open: bool,
+    pub info_panel_open: bool,
     pub common_features_open: bool,
     pub project_panel_open: bool,
     pub circular: bool,
@@ -81,6 +84,7 @@ pub enum Command {
     CreateVersionedCopy,
     SaveVersionedCopy,
     GenerateReport,
+    Print,
 
     // Ver
     ShowMap,
@@ -91,6 +95,7 @@ pub enum Command {
     ShowStructure,
     TogglePcrPanel,
     ToggleGelPanel,
+    ToggleInfoPanel,
     ToggleCommonFeatures,
     ToggleProjectPanel,
     ResetZoom,
@@ -102,6 +107,7 @@ pub enum Command {
     OpenRecombination,
     OpenMutagenesis,
     MakeProteinDocument,
+    CheckReadingFrames,
     OpenReverseTranslate,
     OpenCodonTools,
     SetOrigin,
@@ -109,9 +115,12 @@ pub enum Command {
     CreateFeature,
     OpenAlignmentDialog,
     AnnealOligos,
+    OpenCrispr,
     ScanCommonFeatures,
     OpenFeatureLibrary,
     OpenSequencingDialog,
+    OpenContigAssembly,
+    OpenAlignmentFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +146,7 @@ pub const FILE_MENU: &[MenuEntry] = &[
     Cmd(CreateVersionedCopy),
     Cmd(SaveVersionedCopy),
     Cmd(GenerateReport),
+    Cmd(Print),
     Separator,
     Cmd(OpenSettings),
     Separator,
@@ -168,6 +178,7 @@ pub const VIEW_MENU: &[MenuEntry] = &[
     Cmd(ToggleProjectPanel),
     Cmd(TogglePcrPanel),
     Cmd(ToggleGelPanel),
+    Cmd(ToggleInfoPanel),
     Separator,
     Cmd(ResetZoom),
 ];
@@ -186,14 +197,21 @@ pub const ACTIONS_MENU: &[MenuEntry] = &[
     Cmd(OpenRecombination),
     Cmd(OpenMutagenesis),
     Cmd(MakeProteinDocument),
+    Cmd(CheckReadingFrames),
     Cmd(OpenReverseTranslate),
     Cmd(OpenCodonTools),
     Cmd(SetOrigin),
     Cmd(ReverseComplementDocument),
     Cmd(AnnealOligos),
+    Cmd(OpenCrispr),
 ];
 
-pub const TOOLS_MENU: &[MenuEntry] = &[Cmd(OpenAlignmentDialog), Cmd(OpenSequencingDialog)];
+pub const TOOLS_MENU: &[MenuEntry] = &[
+    Cmd(OpenAlignmentDialog),
+    Cmd(OpenAlignmentFile),
+    Cmd(OpenSequencingDialog),
+    Cmd(OpenContigAssembly),
+];
 
 /// Menús que se rellenan desde el registro, en el orden de la barra de título.
 pub(crate) const MENU_ENTRIES: [(Menu, &[MenuEntry]); 6] = [
@@ -262,6 +280,7 @@ impl Command {
             CreateVersionedCopy => tr!("Create versioned copy", "Crear copia versionada"),
             SaveVersionedCopy => tr!("Save versioned copy…", "Guardar copia versionada…"),
             GenerateReport => tr!("Generate report…", "Generar informe…"),
+            Print => tr!("Print map…", "Imprimir mapa…"),
             ShowMap => tr!("Map", "Mapa"),
             ShowSequence => tr!("Sequence", "Secuencia"),
             ShowFeatures => tr!("Features", "Features"),
@@ -270,6 +289,7 @@ impl Command {
             ShowStructure => tr!("Secondary structure", "Estructura secundaria"),
             TogglePcrPanel => tr!("PCR panel", "Panel de PCR"),
             ToggleGelPanel => tr!("Gel panel", "Panel de gel"),
+            ToggleInfoPanel => tr!("Info panel", "Panel de información"),
             ToggleCommonFeatures => tr!("Common features panel", "Features comunes"),
             ToggleProjectPanel => tr!("Project panel", "Panel de proyecto"),
             ResetZoom => tr!("Reset zoom", "Restablecer zoom"),
@@ -279,6 +299,7 @@ impl Command {
             OpenRecombination => tr!("Gateway, TA/GC, TOPO…", "Gateway, TA/GC, TOPO…"),
             OpenMutagenesis => tr!("Site-directed mutagenesis…", "Mutagénesis dirigida…"),
             MakeProteinDocument => tr!("Make protein document", "Crear documento de proteína"),
+            CheckReadingFrames => tr!("Check reading frames…", "Comprobar marcos de lectura…"),
             OpenReverseTranslate => tr!("Reverse translate…", "Traducción inversa…"),
             OpenCodonTools => tr!("Codon tools…", "Herramientas de codones…"),
             CreateFeature => tr!("Create feature here…", "Crear feature aquí…"),
@@ -289,12 +310,15 @@ impl Command {
             ),
             OpenAlignmentDialog => tr!("Align sequences…", "Alinear secuencias…"),
             AnnealOligos => tr!("Anneal two oligos…", "Anillar dos oligos…"),
+            OpenCrispr => tr!("CRISPR guides…", "Guías CRISPR…"),
             ScanCommonFeatures => tr!("Detect common features", "Buscar features comunes"),
             OpenFeatureLibrary => tr!("Feature library…", "Biblioteca de features…"),
+            OpenAlignmentFile => tr!("Open alignment file…", "Abrir archivo de alineamiento…"),
             OpenSequencingDialog => tr!(
                 "Analyze sequencing (FASTQ/ABI)…",
                 "Analizar secuenciación (FASTQ/ABI)…"
             ),
+            OpenContigAssembly => tr!("Assemble contigs…", "Ensamblar contigs…"),
         }
     }
 
@@ -325,6 +349,7 @@ impl Command {
             SaveSession => Some(shortcuts::SAVE),
             SaveSessionAs => Some(shortcuts::SAVE_AS),
             Export => Some(shortcuts::EXPORT),
+            Print => Some(shortcuts::PRINT),
             OpenSettings => Some(shortcuts::SETTINGS),
             CloseTab => Some(shortcuts::CLOSE_TAB),
             Quit => Some(shortcuts::QUIT),
@@ -364,16 +389,18 @@ impl Command {
             Copy => st.has_selection,
             SelectAll | Find => st.has_doc,
             DuplicateDocument | CreateVersionedCopy | GenerateReport | ShowMap | ShowSequence
-            | ShowFeatures | ShowEnzymes | ShowPrimers | TogglePcrPanel | ToggleGelPanel => {
-                st.has_doc
-            }
+            | ShowFeatures | ShowEnzymes | ShowPrimers | TogglePcrPanel | ToggleGelPanel
+            | ToggleInfoPanel => st.has_doc,
             OpenSelection | OpenMutagenesis | CreateFeature => st.has_selection,
             OpenReverseTranslate => st.has_doc && !st.nucleotide,
             OpenCodonTools => st.has_selection && st.nucleotide,
             SetOrigin => st.circular && st.nucleotide && st.has_origin_target,
-            ReverseComplementDocument | MakeProteinDocument | ShowStructure => {
-                st.has_doc && st.nucleotide
-            }
+            Print
+            | ReverseComplementDocument
+            | MakeProteinDocument
+            | CheckReadingFrames
+            | OpenCrispr
+            | ShowStructure => st.has_doc && st.nucleotide,
             SaveVersionedCopy => st.has_session_path,
             ToggleCommonFeatures | ScanCommonFeatures | OpenFeatureLibrary => st.has_doc,
             ToggleProjectPanel => true,
@@ -381,7 +408,8 @@ impl Command {
                 st.sequence_docs >= 2
             }
             OpenAlignmentDialog => st.sequence_docs >= 1,
-            OpenSequencingDialog | AnnealOligos => true,
+            OpenContigAssembly => st.read_tabs >= 1,
+            OpenSequencingDialog | OpenAlignmentFile | AnnealOligos => true,
         }
     }
 
@@ -406,6 +434,7 @@ impl Command {
             }
             TogglePcrPanel => Some(st.pcr_panel_open),
             ToggleGelPanel => Some(st.gel_panel_open),
+            ToggleInfoPanel => Some(st.info_panel_open),
             ToggleCommonFeatures => Some(st.common_features_open),
             ToggleProjectPanel => Some(st.project_panel_open),
             _ => None,
@@ -560,6 +589,14 @@ mod tests {
     }
 
     #[test]
+    fn contig_assembly_needs_a_sequencing_tab() {
+        let mut st = state(false, None);
+        assert!(!OpenContigAssembly.enabled(&st));
+        st.read_tabs = 1;
+        assert!(OpenContigAssembly.enabled(&st));
+    }
+
+    #[test]
     fn common_feature_commands_need_an_active_document() {
         let st = MenuState {
             sequence_docs: 1,
@@ -667,8 +704,10 @@ mod tests {
             active: 1,
             has_session_path: false,
             sequence_docs: 1,
+            read_tabs: 0,
             pcr_panel_open: false,
             gel_panel_open: false,
+            info_panel_open: false,
             common_features_open: false,
             project_panel_open: false,
             circular: false,

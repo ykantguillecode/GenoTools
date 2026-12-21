@@ -3,7 +3,7 @@ use eframe::egui::{
 };
 
 use crate::analysis::gel::{
-    Agarose, Band, Ladder, Lane, LaneKind, bands_of, build_lanes, last_base, make_lane,
+    Agarose, Band, GelSource, Ladder, Lane, LaneKind, bands_of, build_lanes, last_base, make_lane,
     product_lane, range_of,
 };
 use crate::analysis::iupac::revcomp;
@@ -85,7 +85,7 @@ impl Builtin {
     }
 }
 
-fn set_label(id: &str) -> &str {
+pub(crate) fn set_label(id: &str) -> &str {
     match Builtin::parse(id) {
         Some(set) => set.label(),
         None => id,
@@ -635,6 +635,7 @@ pub(crate) fn digest_page(
     sequence: &Sequence,
     view: &mut SeqViewState,
     derived: &mut DocumentDerived,
+    extra: &[GelSource],
 ) {
     view.pcr_state.retain_for_template(sequence);
 
@@ -764,7 +765,7 @@ pub(crate) fn digest_page(
         }
     }
 
-    let lanes = gel_lanes(sequence, view, derived);
+    let lanes = gel_lanes(sequence, view, derived, extra);
 
     let ladder = view.ladder;
 
@@ -811,6 +812,9 @@ pub(crate) fn digest_page(
                                     .to_owned(),
                                     LaneKind::Uncut => tr!("uncut", "sin digerir").to_owned(),
                                     LaneKind::Pcr => "PCR".to_owned(),
+                                    LaneKind::External => {
+                                        tr!("other document", "otro documento").to_owned()
+                                    }
                                     LaneKind::Digest => {
                                         trn!(
                                             lane.cuts,
@@ -842,7 +846,9 @@ pub(crate) fn digest_page(
                                                     last_base(fragment, n,),
                                                 ));
 
-                                            if response.clicked() {
+                                            // Un fragmento de otro documento no es una región de este.
+                                            if response.clicked() && lane.kind != LaneKind::External
+                                            {
                                                 pick = Some(range_of(fragment, n));
                                             }
                                         }
@@ -859,7 +865,7 @@ pub(crate) fn digest_page(
 
                         ui.add_space(spacing::SP_LG);
 
-                        let (picked, gel_rect) = gel(ui, &lanes, ladder, agarose, n, f32::INFINITY);
+                        let (picked, gel_rect) = gel(ui, &lanes, ladder, agarose, f32::INFINITY);
 
                         let visible = ui.clip_rect().contains_rect(gel_rect).then_some(gel_rect);
 
@@ -896,6 +902,7 @@ pub(crate) fn gel_lanes(
     sequence: &Sequence,
     view: &SeqViewState,
     derived: &DocumentDerived,
+    extra: &[GelSource],
 ) -> Vec<Lane> {
     let selected: Vec<usize> = view
         .selected
@@ -933,6 +940,14 @@ pub(crate) fn gel_lanes(
         }
     }
 
+    // Solo los documentos que el usuario eligió; el resto de `extra` es solo la lista.
+    lanes.extend(
+        extra
+            .iter()
+            .filter(|source| view.gel_documents.contains(&source.uid))
+            .map(|source| source.lane.clone()),
+    );
+
     lanes
 }
 
@@ -941,7 +956,6 @@ pub(crate) fn gel(
     lanes: &[Lane],
     ladder: Ladder,
     agarose: Agarose,
-    n: usize,
     max_width: f32,
 ) -> (Option<(usize, usize)>, Rect) {
     let lane_width = 44.0;
@@ -980,7 +994,7 @@ pub(crate) fn gel(
             if lane.intact_circle {
                 Vec::new()
             } else {
-                bands_of(lane, n)
+                bands_of(lane)
             }
         })
         .collect();
@@ -1144,7 +1158,8 @@ pub(crate) fn gel(
             band.range.1 + 1,
         ));
 
-        if response.clicked() {
+        // Una banda de otro documento no se puede seleccionar aquí.
+        if response.clicked() && lanes[index].kind != LaneKind::External {
             picked = Some(band.range);
         }
     }
@@ -1212,6 +1227,7 @@ mod tests {
                     &document.data.sequence,
                     &mut document.view,
                     &mut document.derived,
+                    &[],
                 );
             });
         });
@@ -1301,6 +1317,7 @@ mod tests {
                             &document.data.sequence,
                             &mut document.view,
                             &mut document.derived,
+                            &[],
                         );
                     });
                 });
@@ -1575,5 +1592,77 @@ mod tests {
         crate::i18n::set_lang(crate::i18n::Lang::En);
         assert!(en.contains("off above 1000000 bp"), "{en}");
         assert!(es.contains("por encima de 1000000 pb"), "{es}");
+    }
+    use egui_kittest::kittest::Queryable;
+
+    fn external_source(uid: &str) -> GelSource {
+        let mut other = Sequence::new_empty(SeqKind::Dna);
+        other.name = "Other".to_owned();
+        other.residues = "A".repeat(40);
+        GelSource {
+            uid: uid.to_owned(),
+            name: "Other".to_owned(),
+            lane: crate::analysis::gel::external_lane(&other, &[], &[]),
+        }
+    }
+
+    #[test]
+    fn clicking_an_external_band_does_not_change_this_document() {
+        let mut document = pcr_only_document(Topology::Linear);
+        document.view.gel_documents = vec!["x".to_owned()];
+        let extra = [external_source("x")];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1100.0, 500.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (document, extra): &mut (Document, [GelSource; 1])| {
+                    digest_page(
+                        ui,
+                        &document.data.sequence,
+                        &mut document.view,
+                        &mut document.derived,
+                        extra,
+                    );
+                },
+                (document, extra),
+            );
+        harness.run();
+        // El carril externo mide 40 pb; el de PCR, 8.
+        harness.get_by_label("40").click();
+        harness.run();
+        assert_eq!(harness.state().0.view.selection(12), None);
+        harness.get_by_label("8").click();
+        harness.run();
+        assert!(harness.state().0.view.selection(12).is_some());
+    }
+
+    #[test]
+    fn the_gel_panel_lists_the_other_open_documents() {
+        let document = pcr_only_document(Topology::Linear);
+        let extra = [external_source("x")];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 500.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, (document, extra): &mut (Document, [GelSource; 1])| {
+                    crate::ui::map_panels::show_gel_panel(
+                        ui,
+                        &document.data.sequence,
+                        &mut document.view,
+                        &mut document.derived,
+                        extra,
+                    );
+                },
+                (document, extra),
+            );
+        harness.state_mut().0.view.gel_panel_open = true;
+        harness.run();
+        harness.get_by_label("Other documents").click();
+        harness.run();
+        harness.get_by_label("Other").click();
+        harness.run();
+        assert_eq!(harness.state().0.view.gel_documents, ["x"]);
     }
 }

@@ -67,6 +67,10 @@ pub struct WorkspaceState {
     #[serde(default)]
     pub show_uncut: bool,
 
+    /// Uids de los otros documentos con carril en el gel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gel_documents: Vec<String>,
+
     #[serde(default)]
     pub annotations: bool,
 
@@ -97,6 +101,9 @@ pub struct WorkspaceState {
 
     #[serde(default)]
     pub gel_panel_open: bool,
+
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub info_panel_open: bool,
 
     #[serde(default)]
     pub common_features_panel_open: bool,

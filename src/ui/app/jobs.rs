@@ -377,6 +377,124 @@ impl GenoTools {
         }
     }
 
+    /// (índice de pestaña, nombre) de cada análisis de secuenciación abierto.
+    pub(super) fn sequencing_tabs(&self) -> Vec<(usize, String)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| match tab {
+                Tab::SequencingResults(state) => Some((i, state.report.dataset_name.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn contig_dialog(&mut self, ctx: &egui::Context) {
+        if !self.contig_dialog.open {
+            return;
+        }
+        let sources = self.sequencing_tabs();
+        let Some(tab) = crate::ui::contig_dialog::show(ctx, &mut self.contig_dialog, &sources)
+        else {
+            return;
+        };
+        if let Err(error) = self.open_contigs(tab) {
+            // El diálogo sigue abierto para mostrar el motivo.
+            self.contig_dialog.open = true;
+            self.contig_dialog.error = Some(error);
+        }
+    }
+
+    /// Ensambla las lecturas de la pestaña `tab` en el hilo de la interfaz y abre
+    /// los contigs como documentos lineales.
+    /// shortcut: ensamblado síncrono (hasta 32 lecturas de 5 kb) y como mucho 8 contigs, mejorar con un job si hace falta más.
+    pub(super) fn open_contigs(&mut self, tab: usize) -> Result<(), String> {
+        use crate::analysis::sequencing::contig::{ContigRead, assemble};
+        use crate::model::{Feature, Sequence, Strand, Topology};
+
+        const MAX_CONTIGS: usize = 8;
+        let Some(Tab::SequencingResults(state)) = self.tabs.get(tab) else {
+            return Err(tr!(
+                "That sequencing analysis is no longer open.",
+                "Ese análisis de secuenciación ya no está abierto."
+            )
+            .to_owned());
+        };
+        let reads: Vec<ContigRead> = state
+            .report
+            .reads
+            .iter()
+            .filter(|read| !read.sequence.is_empty())
+            .map(|read| ContigRead {
+                name: read.name.clone(),
+                sequence: read.sequence.clone(),
+                quality: read.quality.clone(),
+            })
+            .collect();
+        let contigs = assemble(&reads).map_err(|e| e.to_string())?;
+
+        let alone = contigs.iter().filter(|c| c.members.len() < 2).count();
+        let joined: Vec<_> = contigs
+            .into_iter()
+            .filter(|c| c.members.len() >= 2)
+            .take(MAX_CONTIGS)
+            .collect();
+        for (n, contig) in joined.iter().enumerate() {
+            let mut sequence = Sequence::new_empty(SeqKind::Dna);
+            sequence.name = trf!("Contig {}", "Contig {}", n + 1);
+            sequence.topology = Topology::Linear;
+            sequence.features = contig
+                .members
+                .iter()
+                .filter_map(|(name, offset, rev)| {
+                    // shortcut: con nombres repetidos se toma la primera lectura de ese nombre.
+                    let len = reads
+                        .iter()
+                        .find(|r| &r.name == name)?
+                        .sequence
+                        .trim()
+                        .len();
+                    let end = (offset + len).min(contig.sequence.len());
+                    (*offset < end).then(|| Feature {
+                        name: name.clone(),
+                        kind: "misc_feature".to_owned(),
+                        strand: if *rev {
+                            Strand::Reverse
+                        } else {
+                            Strand::Forward
+                        },
+                        ranges: vec![*offset..end],
+                        qualifiers: Vec::new(),
+                    })
+                })
+                .collect();
+            sequence.residues = contig.sequence.clone();
+            self.adopt_product(Document::new(sequence), None);
+        }
+
+        let mut notice = trn!(
+            joined.len(),
+            "{} contig opened.",
+            "{} contigs opened.",
+            "{} contig abierto.",
+            "{} contigs abiertos.",
+            joined.len()
+        );
+        if alone > 0 {
+            notice.push(' ');
+            notice.push_str(&trn!(
+                alone,
+                "{} read does not overlap any other.",
+                "{} reads do not overlap any other.",
+                "{} lectura no solapa con ninguna otra.",
+                "{} lecturas no solapan con ninguna otra.",
+                alone
+            ));
+        }
+        self.notice = Some(notice);
+        Ok(())
+    }
+
     pub(super) fn read_compare_dialog(&mut self, ctx: &egui::Context) {
         if !self.read_compare_dialog.open {
             return;
@@ -1191,6 +1309,7 @@ impl GenoTools {
                     self.available_document_name(&trf!("{name} extract", "{name} (extracto)"));
                 let sequence = Sequence {
                     methylation: Default::default(),
+                    meta: Default::default(),
                     name: name.clone(),
                     description: trf!("Extracted from {source_name}", "Extraído de {source_name}"),
                     kind,
@@ -1227,12 +1346,16 @@ impl GenoTools {
 
         let primers_before = document.data.primers.clone();
         let topology_before = document.data.sequence.topology;
+        let meta_before = document.data.sequence.meta.clone();
 
         document.data.primers.push(primer);
 
-        document
-            .history
-            .record_meta_change(&document.data, primers_before, topology_before);
+        document.history.record_meta_change(
+            &document.data,
+            primers_before,
+            topology_before,
+            meta_before,
+        );
 
         let document_name = document.data.sequence.name.clone();
 

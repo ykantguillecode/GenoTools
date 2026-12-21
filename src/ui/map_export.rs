@@ -234,6 +234,26 @@ pub(crate) fn map_pdf(
     map_svg(view, derived).map(|svg| svg_to_pdf(&svg))
 }
 
+/// Writes the map as a PDF in the temp dir, ready for the system viewer to print.
+// shortcut: solo imprime el mapa, no la vista Secuencia; hace falta un renderizador SVG de texto para eso
+pub(crate) fn print_map_to_temp(
+    name: &str,
+    view: &SeqViewState,
+    derived: &DocumentDerived,
+) -> Result<std::path::PathBuf, String> {
+    let pdf = map_pdf(view, derived).ok_or_else(|| {
+        tr!("There is no map to print.", "No hay mapa que imprimir.").to_owned()
+    })??;
+    let path = std::env::temp_dir().join(format!("{}-map.pdf", map_file_stem(name)));
+    crate::export::write_atomically(&path, &pdf).map_err(|e| {
+        trf!(
+            "Could not create the PDF: {e}",
+            "No se pudo crear el PDF: {e}"
+        )
+    })?;
+    Ok(path)
+}
+
 /// Writes the map to `path` and returns the notice or error text. PNG is a screenshot of the
 /// on-screen map, so it is handled by `save_map_dialog`, not here.
 pub(crate) fn write_map(
@@ -701,5 +721,29 @@ mod tests {
             .join("m.svg");
         let error = write_map(&path, MapFormat::Svg, &doc.view, &doc.derived).unwrap_err();
         assert!(error.starts_with("Could not save the map"), "{error}");
+    }
+
+    #[test]
+    fn print_writes_a_pdf_named_after_the_document() {
+        let doc = Document::new(plasmid());
+        let name = format!("print test {}", std::process::id());
+        let path = print_map_to_temp(&name, &doc.view, &doc.derived).unwrap();
+        assert_eq!(
+            path.file_name().unwrap().to_str().unwrap(),
+            format!("{name}-map.pdf")
+        );
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn print_without_a_map_explains_why() {
+        let doc = Document::new(Sequence::new_empty(SeqKind::Dna));
+        let error = print_map_to_temp("x", &doc.view, &doc.derived).unwrap_err();
+        assert!(!error.is_empty());
+        assert_eq!(
+            error,
+            tr!("There is no map to print.", "No hay mapa que imprimir.")
+        );
     }
 }

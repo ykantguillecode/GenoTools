@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::analysis::iupac;
 
 use super::primer::Primer;
-use super::{DocumentData, Feature, SeqKind, Sequence, Span, Topology, keeps_feature};
+use super::{DocumentData, Feature, Metadata, SeqKind, Sequence, Span, Topology, keeps_feature};
 
 const MAX_UNDO: usize = 200;
 
@@ -114,6 +114,8 @@ struct Edit {
     primers: Option<[Vec<Primer>; 2]>,
     /// Topología [antes, después] cuando la edición la cambia.
     topology: Option<[Topology; 2]>,
+    /// Metadatos [antes, después] cuando la edición los cambia.
+    meta: Option<[Metadata; 2]>,
 }
 
 pub struct History {
@@ -182,6 +184,7 @@ impl History {
             whole: false,
             primers: None,
             topology: None,
+            meta: None,
         });
 
         if self.undo.len() > MAX_UNDO {
@@ -214,6 +217,7 @@ impl History {
             whole: false,
             primers: None,
             topology: None,
+            meta: None,
         });
 
         if self.undo.len() > MAX_UNDO {
@@ -264,6 +268,7 @@ impl History {
             whole: true,
             primers: None,
             topology: None,
+            meta: None,
         });
 
         true
@@ -275,13 +280,17 @@ impl History {
         data: &DocumentData,
         primers_before: Vec<Primer>,
         topology_before: Topology,
+        meta_before: Metadata,
     ) -> bool {
         let primers =
             (primers_before != data.primers).then(|| [primers_before, data.primers.clone()]);
         let topology = (topology_before != data.sequence.topology)
             .then_some([topology_before, data.sequence.topology]);
 
-        if primers.is_none() && topology.is_none() {
+        let meta =
+            (meta_before != data.sequence.meta).then(|| [meta_before, data.sequence.meta.clone()]);
+
+        if primers.is_none() && topology.is_none() && meta.is_none() {
             return false;
         }
 
@@ -294,6 +303,7 @@ impl History {
             whole: false,
             primers,
             topology,
+            meta,
         });
 
         true
@@ -324,7 +334,15 @@ impl History {
             data.sequence.topology = before;
         }
 
-        let selection = if edit.whole || edit.primers.is_some() || edit.topology.is_some() {
+        if let Some([before, _]) = &edit.meta {
+            data.sequence.meta = before.clone();
+        }
+
+        let selection = if edit.whole
+            || edit.primers.is_some()
+            || edit.topology.is_some()
+            || edit.meta.is_some()
+        {
             None
         } else if feature_only {
             Some(first_feature_range(&data.sequence.features))
@@ -363,7 +381,15 @@ impl History {
             data.sequence.topology = after;
         }
 
-        let selection = if edit.whole || edit.primers.is_some() || edit.topology.is_some() {
+        if let Some([_, after]) = &edit.meta {
+            data.sequence.meta = after.clone();
+        }
+
+        let selection = if edit.whole
+            || edit.primers.is_some()
+            || edit.topology.is_some()
+            || edit.meta.is_some()
+        {
             None
         } else if feature_only {
             Some(first_feature_range(&data.sequence.features))
@@ -793,7 +819,12 @@ mod tests {
         };
 
         data.primers.push(primer.clone());
-        assert!(history.record_meta_change(&data, Vec::new(), data.sequence.topology));
+        assert!(history.record_meta_change(
+            &data,
+            Vec::new(),
+            data.sequence.topology,
+            Metadata::default()
+        ));
         assert_eq!(history.undo(&mut data), Some(None));
         assert!(data.primers.is_empty());
 
@@ -807,7 +838,12 @@ mod tests {
         let mut history = History::default();
 
         data.sequence.topology = Topology::Circular;
-        assert!(history.record_meta_change(&data, Vec::new(), Topology::Linear));
+        assert!(history.record_meta_change(
+            &data,
+            Vec::new(),
+            Topology::Linear,
+            Metadata::default()
+        ));
 
         history.undo(&mut data);
         assert_eq!(data.sequence.topology, Topology::Linear);
@@ -816,11 +852,31 @@ mod tests {
     }
 
     #[test]
+    fn undo_restores_the_previous_metadata() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+        let before = data.sequence.meta.clone();
+
+        data.sequence.meta.accession = "X123".into();
+        assert!(history.record_meta_change(&data, Vec::new(), data.sequence.topology, before));
+
+        assert_eq!(history.undo(&mut data), Some(None));
+        assert!(data.sequence.meta.is_empty());
+        assert_eq!(history.redo(&mut data), Some(None));
+        assert_eq!(data.sequence.meta.accession, "X123");
+    }
+
+    #[test]
     fn unchanged_meta_is_not_recorded() {
         let data = DocumentData::new(seq());
         let mut history = History::default();
 
-        assert!(!history.record_meta_change(&data, Vec::new(), data.sequence.topology));
+        assert!(!history.record_meta_change(
+            &data,
+            Vec::new(),
+            data.sequence.topology,
+            Metadata::default()
+        ));
         assert!(!history.can_undo());
         assert_eq!(history.version, 0);
     }
@@ -832,7 +888,7 @@ mod tests {
         let mut history = History::default();
 
         data.sequence.topology = Topology::Circular;
-        history.record_meta_change(&data, Vec::new(), Topology::Linear);
+        history.record_meta_change(&data, Vec::new(), Topology::Linear, Metadata::default());
 
         assert_eq!(history.undo(&mut data), Some(None));
         assert_eq!(history.redo(&mut data), Some(None));

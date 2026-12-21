@@ -217,6 +217,7 @@ pub(crate) fn show_gel_panel(
     seq: &Sequence,
     view: &mut SeqViewState,
     derived: &mut DocumentDerived,
+    extra: &[crate::analysis::gel::GelSource],
 ) {
     // The map keeps most of a narrow window.
     let panel_width = (ui.available_width() * 0.4).min(280.0);
@@ -273,11 +274,28 @@ pub(crate) fn show_gel_panel(
                         tr!("Uncut lane", "Carril sin digerir"),
                     );
 
+                    // Cerrado por defecto y solo si hay otros documentos: no mueve el panel de un documento solo.
+                    if !extra.is_empty() {
+                        egui::CollapsingHeader::new(tr!("Other documents", "Otros documentos"))
+                            .id_salt("gel_other_documents")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                for source in extra {
+                                    let mut on = view.gel_documents.contains(&source.uid);
+                                    if ui.checkbox(&mut on, &source.name).changed() {
+                                        view.gel_documents.retain(|uid| *uid != source.uid);
+                                        if on {
+                                            view.gel_documents.push(source.uid.clone());
+                                        }
+                                    }
+                                }
+                            });
+                    }
+
                     ui.separator();
 
                     // Build lanes
-                    let n = seq.len();
-                    let lanes = digest_ui::gel_lanes(seq, view, derived);
+                    let lanes = digest_ui::gel_lanes(seq, view, derived, extra);
 
                     if lanes.is_empty() {
                         ui.weak(tr!("No lanes to show", "No hay carriles para mostrar"));
@@ -286,7 +304,7 @@ pub(crate) fn show_gel_panel(
 
                     // Render gel
                     let width = ui.available_width();
-                    digest_ui::gel(ui, &lanes, view.ladder, view.agarose, n, width);
+                    digest_ui::gel(ui, &lanes, view.ladder, view.agarose, width);
                 });
         });
 

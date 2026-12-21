@@ -299,6 +299,7 @@ mod tests {
             features: Vec::new(),
             warnings: Vec::new(),
             methylation: Default::default(),
+            meta: Default::default(),
         }
     }
 

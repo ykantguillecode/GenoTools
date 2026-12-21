@@ -1,10 +1,12 @@
 pub mod abi;
+pub mod alignment;
 pub mod dna;
 pub mod embl;
 pub mod fasta;
 pub mod fastq;
 pub mod genbank;
 pub mod gff3;
+pub mod swissprot;
 
 use crate::model::Sequence;
 use crate::model::primer::Primer;
@@ -71,6 +73,7 @@ pub(crate) const FASTA_EXTENSIONS: &[&str] = &["fa", "fasta", "fna", "faa", "fas
 pub(crate) const GENBANK_EXTENSIONS: &[&str] = &["gb", "gbk", "genbank", "gbff", "ape"];
 pub(crate) const EMBL_EXTENSIONS: &[&str] = &["embl"];
 pub(crate) const GFF3_EXTENSIONS: &[&str] = &["gff3", "gff"];
+pub(crate) const SWISSPROT_EXTENSIONS: &[&str] = &["dat", "sp", "swiss"];
 pub(crate) const FASTQ_EXTENSIONS: &[&str] = &["fastq", "fq", "gz"];
 pub(crate) const ABI_EXTENSIONS: &[&str] = &["ab1", "abi"];
 /// Lecturas de secuenciación: FASTQ y Sanger.
@@ -83,6 +86,7 @@ pub(crate) fn openable_extensions() -> Vec<&'static str> {
         GENBANK_EXTENSIONS,
         EMBL_EXTENSIONS,
         GFF3_EXTENSIONS,
+        SWISSPROT_EXTENSIONS,
         &["dna"],
         ABI_EXTENSIONS,
     ]
@@ -141,6 +145,23 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
                     })
                     .collect()
             })
+        }
+        e if SWISSPROT_EXTENSIONS.contains(&e) || e == "txt" => {
+            let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
+            // .txt es genérico: solo se acepta si parece UniProt.
+            if e == "txt" && !text.starts_with("ID   ") {
+                Err(ParseError::Unsupported(".txt".into()))
+            } else {
+                swissprot::parse(&text).map(|sequences| {
+                    sequences
+                        .into_iter()
+                        .map(|sequence| ImportedSequence {
+                            sequence,
+                            primers: Vec::new(),
+                        })
+                        .collect()
+                })
+            }
         }
         "dna" => {
             let bytes = std::fs::read(path).map_err(ParseError::Io)?;

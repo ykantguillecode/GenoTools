@@ -67,6 +67,7 @@ pub(crate) fn show(
     marks: &Marks,
     primers: &[crate::model::primer::Primer],
     reaction: &crate::analysis::tm::TmParams,
+    extra_lanes: &[crate::analysis::gel::GelSource],
 ) {
     if seq.is_empty() {
         ui.weak(tr!("Empty sequence.", "Secuencia vacía."));
@@ -75,7 +76,7 @@ pub(crate) fn show(
 
     // Right Gel panel (must be created before central content)
     if view.gel_panel_open {
-        show_gel_panel(ui, seq, view, derived);
+        show_gel_panel(ui, seq, view, derived, extra_lanes);
     }
 
     // Bottom PCR panel (must be created before central content)

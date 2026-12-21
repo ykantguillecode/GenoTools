@@ -98,8 +98,8 @@ pub(crate) fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &mut SeqViewSta
             ));
             ui.label(
                 egui::RichText::new(tr!(
-                    "Bulge and internal-loop tables are verified against SantaLucia & Hicks 2004. The DNA multiloop is NOT verified (provisional values).",
-                    "Las tablas de bulge y bucle interno están verificadas con SantaLucia y Hicks 2004. El multibucle de ADN NO está verificado (valores provisionales)."
+                    "Bulge and internal-loop tables are verified against SantaLucia & Hicks 2004. The DNA multiloop comes from the paper's preliminary supplementary Table S2 as a linear fit (unpaired-free and 4-helix loops deviate).",
+                    "Las tablas de bulge y bucle interno están verificadas con SantaLucia y Hicks 2004. El multibucle de ADN sale de la Tabla S2 preliminar del suplemento, como ajuste lineal (los bucles sin bases libres y los de 4 hélices se desvían)."
                 ))
                 .color(p.warning),
             );
@@ -252,11 +252,15 @@ mod tests {
     #[test]
     fn structure_page_labels_the_estimate() {
         for (lang, estimate, working) in [
-            (En, "Estimate: nearest-neighbour model", "NOT verified"),
+            (
+                En,
+                "Estimate: nearest-neighbour model",
+                "preliminary supplementary Table S2",
+            ),
             (
                 Es,
                 "Estimación: modelo de vecino más próximo",
-                "NO está verificado",
+                "Tabla S2 preliminar del suplemento",
             ),
         ] {
             crate::i18n::set_lang(lang);

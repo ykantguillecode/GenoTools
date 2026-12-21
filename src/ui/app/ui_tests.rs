@@ -2887,3 +2887,106 @@ fn compare_dialog_starts_a_comparison_job_that_opens_a_tab() {
             .any(|tab| matches!(tab, Tab::ReadComparison(_)))
     );
 }
+
+fn contig_test_dna(len: usize, seed: u64) -> String {
+    let mut s = seed;
+    (0..len)
+        .map(|_| {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            b"ACGT"[(s >> 33) as usize % 4] as char
+        })
+        .collect()
+}
+
+/// Aplicación con una pestaña de secuenciación cuyas lecturas son `(nombre, secuencia)`.
+fn app_with_reads(reads: &[(&str, String)]) -> GenoTools {
+    let mut report = make_test_sequencing_report();
+    report.reads = reads
+        .iter()
+        .map(
+            |(name, sequence)| crate::analysis::sequencing::report::SequencingReadView {
+                name: (*name).to_owned(),
+                path: PathBuf::new(),
+                sequence: sequence.clone(),
+                quality: Vec::new(),
+                chromatogram: None,
+            },
+        )
+        .collect();
+    let mut app = GenoTools::for_tests();
+    app.tabs = vec![Tab::SequencingResults(Box::new(
+        SequencingResultsState::new(report),
+    ))];
+    app.active = 0;
+    app
+}
+
+fn overlapping_reads() -> Vec<(&'static str, String)> {
+    let genome = contig_test_dna(200, 7);
+    vec![
+        ("a", genome[0..100].to_owned()),
+        ("b", genome[50..150].to_owned()),
+        ("c", genome[100..200].to_owned()),
+    ]
+}
+
+#[test]
+fn assembling_reads_opens_a_contig_document() {
+    let mut app = app_with_reads(&overlapping_reads());
+    app.open_contigs(0).expect("assembles");
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(app.active, 1);
+    let Tab::Sequence(document) = &app.tabs[1] else {
+        panic!("se esperaba un documento");
+    };
+    assert_eq!(document.data.sequence.name, "Contig 1");
+    assert_eq!(document.data.sequence.len(), 200);
+    assert_eq!(document.data.sequence.topology, Topology::Linear);
+}
+
+#[test]
+fn each_read_becomes_a_feature_of_the_contig() {
+    let mut app = app_with_reads(&overlapping_reads());
+    app.open_contigs(0).expect("assembles");
+    let Tab::Sequence(document) = &app.tabs[1] else {
+        panic!("se esperaba un documento");
+    };
+    let features = &document.data.sequence.features;
+    let spans: Vec<_> = features
+        .iter()
+        .map(|f| (f.name.as_str(), f.kind.as_str(), f.ranges[0].clone()))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            ("a", "misc_feature", 0..100),
+            ("b", "misc_feature", 50..150),
+            ("c", "misc_feature", 100..200)
+        ]
+    );
+}
+
+#[test]
+fn reads_that_do_not_overlap_are_reported_in_the_notice() {
+    let mut reads = overlapping_reads();
+    reads.push(("lonely", contig_test_dna(100, 99)));
+    let mut app = app_with_reads(&reads);
+    app.open_contigs(0).expect("assembles");
+    assert_eq!(app.tabs.len(), 2, "la lectura suelta no abre documento");
+    let notice = app.notice.expect("aviso");
+    assert!(notice.contains("1 contig opened"), "{notice}");
+    assert!(notice.contains("1 read does not overlap"), "{notice}");
+}
+
+#[test]
+fn assembling_without_overlaps_reports_the_error_and_opens_nothing() {
+    let mut app = app_with_reads(&[
+        ("a", contig_test_dna(100, 1)),
+        ("b", contig_test_dna(100, 2)),
+        ("c", contig_test_dna(100, 3)),
+    ]);
+    assert!(app.open_contigs(0).is_err());
+    assert_eq!(app.tabs.len(), 1);
+}

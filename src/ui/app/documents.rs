@@ -128,6 +128,54 @@ impl GenoTools {
         format!("{base} v{}", usize::MAX)
     }
 
+    /// Pide un archivo de alineamiento y lo abre en el visor de MSA.
+    pub(super) fn open_alignment_file(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title(tr!("Open alignment file", "Abrir archivo de alineamiento"))
+            .add_filter(
+                tr!("Alignments", "Alineamientos"),
+                &["aln", "fasta", "fa", "phy", "phylip"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        self.open_alignment_path(&path);
+    }
+
+    pub(super) fn open_alignment_path(&mut self, path: &Path) {
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| crate::formats::alignment::parse(&text).map_err(|e| e.to_string()))
+            .and_then(|rows| {
+                let residues: String = rows.iter().map(|r| r.1.as_str()).collect();
+                let kind = crate::formats::fasta::guess_kind(&residues.to_ascii_uppercase());
+                let rows = rows
+                    .into_iter()
+                    .map(|(name, sequence)| crate::analysis::msa::MsaRow { name, sequence })
+                    .collect();
+                crate::analysis::msa::from_aligned(rows, kind).map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(result) => self.open_tab(
+                Tab::MsaResults(Box::new(MsaResultsState::new(result))),
+                Some(trf!(
+                    "Alignment “{}” opened in a new tab.",
+                    "Alineamiento «{}» abierto en una pestaña nueva.",
+                    path.display()
+                )),
+            ),
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(trf!(
+                    "Could not open the alignment “{}”: {error}.",
+                    "No se pudo abrir el alineamiento «{}»: {error}.",
+                    path.display()
+                ));
+            }
+        }
+    }
+
     pub(super) fn generate_report(&mut self) {
         let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
             return;
