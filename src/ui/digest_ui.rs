@@ -951,6 +951,28 @@ pub(crate) fn gel_lanes(
     lanes
 }
 
+/// Recorta `text` con «…» hasta que quepa en `max_width`, para que las etiquetas de carriles vecinos no se pisen.
+fn fit_label(painter: &egui::Painter, text: &str, font: &egui::FontId, max_width: f32) -> String {
+    let width = |t: &str| {
+        painter
+            .layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if width(text) <= max_width {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let candidate = format!("{}…", chars.iter().collect::<String>());
+        if width(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    String::new()
+}
+
 pub(crate) fn gel(
     ui: &mut egui::Ui,
     lanes: &[Lane],
@@ -1106,7 +1128,7 @@ pub(crate) fn gel(
         painter.text(
             Pos2::new(x + lane_width / 2.0, rect.bottom() - 10.0),
             Align2::CENTER_CENTER,
-            &lane.label,
+            fit_label(&painter, &lane.label, &small, lane_width + gap - 2.0),
             small.clone(),
             GEL_LANE_LABEL,
         );
