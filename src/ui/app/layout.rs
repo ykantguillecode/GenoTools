@@ -67,6 +67,15 @@ impl GenoTools {
                 .iter()
                 .filter(|tab| matches!(tab, Tab::SequencingResults(_)))
                 .count(),
+            other_nucleotide_docs: self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|&(i, tab)| {
+                    i != self.active
+                        && matches!(tab, Tab::Sequence(d) if d.data.sequence.kind != crate::model::SeqKind::Protein)
+                })
+                .count(),
             pcr_panel_open: document.is_some_and(|doc| doc.view.pcr_panel_open),
             gel_panel_open: document.is_some_and(|doc| doc.view.gel_panel_open),
             info_panel_open: document.is_some_and(|doc| doc.view.info_panel_open),
@@ -976,6 +985,30 @@ impl eframe::App for GenoTools {
                 }
             }
 
+            HomeAction::Command(Command::AlignCdna) => {
+                let others = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != self.active)
+                    .filter_map(|(_, tab)| match tab {
+                        Tab::Sequence(d)
+                            if d.data.sequence.kind != crate::model::SeqKind::Protein =>
+                        {
+                            Some((
+                                d.data.sequence.name.clone(),
+                                d.data.sequence.residues.clone(),
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
+                    self.splice_dialog
+                        .open_for(&document.data.sequence.residues, others);
+                }
+            }
+
             HomeAction::Command(Command::OpenMutagenesis) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     let state = MutagenesisState::open_for(document);
@@ -1103,6 +1136,22 @@ impl eframe::App for GenoTools {
                 "{} CRISPR guides annotated.",
                 "{} guía CRISPR anotada.",
                 "{} guías CRISPR anotadas.",
+                added
+            ));
+        }
+        if let Some(features) = crate::ui::splice_dialog::show(&ctx, &mut self.splice_dialog)
+            && let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active)
+        {
+            let added = features
+                .into_iter()
+                .filter(|f| document.add_annotation(f.clone()))
+                .count();
+            self.notice = Some(trn!(
+                added,
+                "{} exon annotated.",
+                "{} exons annotated.",
+                "{} exón anotado.",
+                "{} exones anotados.",
                 added
             ));
         }

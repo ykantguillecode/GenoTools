@@ -59,6 +59,7 @@ pub mod seqview;
 pub mod settings;
 pub mod settings_window;
 pub mod shortcuts;
+pub mod splice_dialog;
 pub mod status_bar;
 pub mod structure_page;
 pub mod svg_writer;
