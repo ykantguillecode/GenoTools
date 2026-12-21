@@ -7,7 +7,8 @@ use crate::analysis::translate::translate_bases;
 use crate::model::{Feature, Sequence, Strand};
 
 /// Tipos de feature que se consideran partes de una fusión.
-pub const KINDS: [&str; 4] = ["CDS", "gene", "mat_peptide", "sig_peptide"];
+/// `gene` no entra: en GenBank cada CDS lleva un gene con el mismo rango.
+pub const KINDS: [&str; 3] = ["CDS", "mat_peptide", "sig_peptide"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FramePair {
@@ -15,8 +16,10 @@ pub struct FramePair {
     pub downstream: String,
     /// Bases de desfase entre los marcos (0 = en marco).
     pub offset: usize,
-    /// Bases entre el final de la primera parte y el inicio de la segunda.
+    /// Bases entre el final de la parte de arriba y el inicio de la de abajo (0 si solapan).
     pub gap: usize,
+    /// Bases que solapan las dos partes (0 si no solapan).
+    pub overlap: usize,
     /// Índice (base 0) del primer stop dentro de la parte de arriba, salvo su último codón.
     pub stop_before: Option<usize>,
 }
@@ -58,12 +61,21 @@ pub fn check_frames(seq: &Sequence) -> Vec<FramePair> {
     parts
         .windows(2)
         .filter(|w| w[0].strand == w[1].strand)
-        .map(|w| FramePair {
-            upstream: w[0].name.clone(),
-            downstream: w[1].name.clone(),
-            offset: (phase(w[1], n) + 3 - phase(w[0], n)) % 3,
-            gap: w[1].ranges[0].start.saturating_sub(w[0].ranges[0].end),
-            stop_before: first_stop(seq, w[0]),
+        .map(|w| {
+            let (lo, hi) = (&w[0].ranges[0], &w[1].ranges[0]);
+            // en la hebra inversa se transcribe de mayor a menor coordenada
+            let (up, down) = match w[0].strand {
+                Strand::Forward => (w[0], w[1]),
+                Strand::Reverse => (w[1], w[0]),
+            };
+            FramePair {
+                upstream: up.name.clone(),
+                downstream: down.name.clone(),
+                offset: (phase(down, n) + 3 - phase(up, n)) % 3,
+                gap: hi.start.saturating_sub(lo.end),
+                overlap: lo.end.saturating_sub(hi.start),
+                stop_before: first_stop(seq, up),
+            }
         })
         .collect()
 }
@@ -147,13 +159,53 @@ mod tests {
         let mut a = part("a", Strand::Reverse, 0..9);
         let mut b = part("b", Strand::Reverse, 11..20);
         let s = seq(&"GCT".repeat(7)[..20], vec![a.clone(), b.clone()]);
-        // fases desde el extremo 3': (20-9)%3=2 y (20-20)%3=0 -> desfase (0+3-2)%3=1
-        assert_eq!(check_frames(&s)[0].offset, 1);
+        // arriba es b (mayor coordenada): fases (20-20)%3=0 y (20-9)%3=2 -> desfase 2
+        let p = &check_frames(&s)[0];
+        assert_eq!((p.upstream.as_str(), p.downstream.as_str()), ("b", "a"));
+        assert_eq!((p.offset, p.gap), (2, 2));
         // con codon_start=2 en la primera parte el desfase cambia
         a.qualifiers.push(("codon_start".into(), "2".into()));
         b.qualifiers.clear();
         let s = seq(&"GCT".repeat(7)[..20], vec![a, b]);
         assert_eq!(check_frames(&s)[0].offset, 0);
+    }
+
+    #[test]
+    fn a_stop_in_the_reverse_upstream_cds_is_reported_on_it() {
+        // b (9..18) inversa es la de arriba; su revcomp es GCT TAA GCT: stop en el codón 2
+        let s = seq(
+            &format!("{}AGCTTAAGC", "GCT".repeat(3)),
+            vec![
+                part("a", Strand::Reverse, 0..9),
+                part("b", Strand::Reverse, 9..18),
+            ],
+        );
+        let p = &check_frames(&s)[0];
+        assert_eq!((p.upstream.as_str(), p.stop_before), ("b", Some(1)));
+    }
+
+    #[test]
+    fn overlapping_parts_report_the_overlap_not_a_silent_zero_gap() {
+        let s = seq(
+            &"GCT".repeat(10),
+            vec![
+                part("a", Strand::Forward, 0..12),
+                part("b", Strand::Forward, 9..18),
+            ],
+        );
+        let p = &check_frames(&s)[0];
+        assert_eq!((p.gap, p.overlap), (0, 3));
+    }
+
+    #[test]
+    fn genes_are_not_fusion_parts() {
+        let mut g = part("g", Strand::Forward, 0..9);
+        g.kind = "gene".into();
+        let s = seq(
+            &"GCT".repeat(10),
+            vec![g, part("b", Strand::Forward, 9..18)],
+        );
+        assert!(check_frames(&s).is_empty());
     }
 
     #[test]

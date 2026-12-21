@@ -118,6 +118,19 @@ struct Edit {
     meta: Option<[Metadata; 2]>,
 }
 
+impl Edit {
+    /// Edición que solo cambia metadatos (candidata a fusionarse con la siguiente).
+    fn is_meta_only(&self) -> bool {
+        self.meta.is_some()
+            && self.primers.is_none()
+            && self.topology.is_none()
+            && self.features_after.is_none()
+            && !self.whole
+            && self.removed.is_empty()
+            && self.inserted.is_empty()
+    }
+}
+
 pub struct History {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -292,6 +305,22 @@ impl History {
 
         if primers.is_none() && topology.is_none() && meta.is_none() {
             return false;
+        }
+
+        // Pulsaciones seguidas en el panel Info: un solo paso de deshacer.
+        if primers.is_none()
+            && topology.is_none()
+            && let Some(last) = self.undo.last_mut()
+            && last.is_meta_only()
+            && let Some([first, after]) = last.meta.as_mut()
+        {
+            *after = data.sequence.meta.clone();
+            if first == after {
+                self.undo.pop();
+            }
+            self.redo.clear();
+            self.bump_version();
+            return true;
         }
 
         self.push_edit(Edit {
@@ -864,6 +893,31 @@ mod tests {
         assert!(data.sequence.meta.is_empty());
         assert_eq!(history.redo(&mut data), Some(None));
         assert_eq!(data.sequence.meta.accession, "X123");
+    }
+
+    #[test]
+    fn consecutive_meta_edits_share_one_undo_step() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+        for text in ["X", "X1", "X12"] {
+            let before = data.sequence.meta.clone();
+            data.sequence.meta.accession = text.into();
+            assert!(history.record_meta_change(&data, Vec::new(), data.sequence.topology, before));
+        }
+        assert_eq!(history.undo.len(), 1);
+        history.undo(&mut data);
+        assert!(data.sequence.meta.is_empty());
+        history.redo(&mut data);
+        assert_eq!(data.sequence.meta.accession, "X12");
+        // un cambio de otro tipo no se mezcla con los metadatos
+        data.sequence.topology = Topology::Circular;
+        history.record_meta_change(
+            &data,
+            Vec::new(),
+            Topology::Linear,
+            data.sequence.meta.clone(),
+        );
+        assert_eq!(history.undo.len(), 2);
     }
 
     #[test]

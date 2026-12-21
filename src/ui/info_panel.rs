@@ -3,10 +3,29 @@
 use crate::model::{SeqKind, Sequence};
 use crate::ui::seqview::SeqViewState;
 
-fn line(ui: &mut egui::Ui, label: &str, value: &mut String) {
+fn line(ui: &mut egui::Ui, label: &str, value: &mut String) -> egui::Response {
     let label = ui.label(label);
     ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY))
-        .labelled_by(label.id);
+        .labelled_by(label.id)
+}
+
+/// Un nombre vacío no vale: al soltar el foco se vuelve al último nombre válido.
+fn settle_name(name: &mut String, last_valid: &str) {
+    if name.trim().is_empty() {
+        *name = last_valid.to_owned();
+    }
+}
+
+fn name_line(ui: &mut egui::Ui, label: &str, name: &mut String) {
+    let response = line(ui, label, name);
+    let key = response.id;
+    if !name.trim().is_empty() {
+        // mientras se escribe se permite vaciar el campo; se recuerda el último nombre bueno
+        ui.data_mut(|d| d.insert_temp(key, name.clone()));
+    } else if !response.has_focus() {
+        let last = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+        settle_name(name, &last);
+    }
 }
 
 fn multiline(ui: &mut egui::Ui, label: &str, value: &mut String, rows: usize) {
@@ -19,8 +38,22 @@ fn multiline(ui: &mut egui::Ui, label: &str, value: &mut String, rows: usize) {
     .labelled_by(label.id);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::settle_name;
+
+    #[test]
+    fn an_empty_name_goes_back_to_the_last_valid_one() {
+        let mut name = "  ".to_owned();
+        settle_name(&mut name, "pUC19");
+        assert_eq!(name, "pUC19");
+        let mut name = "pX".to_owned();
+        settle_name(&mut name, "pUC19");
+        assert_eq!(name, "pX");
+    }
+}
+
 /// Dibuja el panel. `created` es la fecha de `provenance`, si la hay: no se inventa ninguna.
-// shortcut: every keystroke is its own undo step, group typing if undo gets noisy
 pub(crate) fn show(
     ui: &mut egui::Ui,
     seq: &mut Sequence,
@@ -63,7 +96,7 @@ pub(crate) fn show(
                         ui.weak(trf!("Created: {}", "Creado: {}", created));
                     }
 
-                    line(ui, tr!("Name", "Nombre"), &mut seq.name);
+                    name_line(ui, tr!("Name", "Nombre"), &mut seq.name);
                     line(ui, tr!("Accession", "Accession"), &mut seq.meta.accession);
                     line(ui, tr!("Author", "Autor"), &mut seq.meta.author);
                     line(ui, tr!("Host", "Huésped"), &mut seq.meta.host);

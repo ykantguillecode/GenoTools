@@ -60,6 +60,7 @@ pub fn parse(text: &str) -> Result<Rows, ParseError> {
 /// Cada fila con el número de línea (1-based) donde empieza.
 type Parsed = (Rows, Vec<usize>);
 
+// No reutiliza `fasta::parse`: aquí hacen falta filas crudas (nombre, texto con huecos) y la línea de cada una, no `Sequence`.
 fn fasta(text: &str) -> Parsed {
     let (mut rows, mut starts): (Rows, Vec<usize>) = (Vec::new(), Vec::new());
     for (n, line) in text.lines().enumerate() {

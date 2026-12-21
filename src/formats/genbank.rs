@@ -82,6 +82,10 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
                 }
             }
             Section::Header => {
+                if line.trim().is_empty() {
+                    // línea en blanco (p. ej. dentro de COMMENT): ni añade texto ni corta la continuación
+                    continue;
+                }
                 let top_level = !line.starts_with(' ');
                 if top_level {
                     b.continuing = Continuing::None;
@@ -97,6 +101,7 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
                     b.in_definition = false;
                 } else if let Some(rest) = line.strip_prefix("ACCESSION") {
                     b.in_definition = false;
+                    // shortcut: solo el primer accession, no se guardan los secundarios, ampliar si hace falta
                     b.meta.accession = rest.split_whitespace().next().unwrap_or("").to_owned();
                 } else if let Some(rest) = line.strip_prefix("COMMENT") {
                     b.in_definition = false;
@@ -519,6 +524,16 @@ ORIGIN
         1 atgcgtacgt tagctagcta gctaggatcc
 //
 ";
+
+    #[test]
+    fn two_references_and_a_multiline_comment_with_a_blank_line() {
+        let gb = "LOCUS       t   10 bp    DNA     linear SYN 07-MAR-2017\nACCESSION   X1 X2\nREFERENCE   1  (bases 1 to 10)\n  AUTHORS   Ann, B.\n            Cruz, D.\n  TITLE     one\nREFERENCE   2\n  AUTHORS   Other, Z.\nCOMMENT     first\n            second\n            \n            third\nFEATURES             Location/Qualifiers\n     gene            1..5\nORIGIN\n        1 atgcgtacgt\n//\n";
+        let s = &parse(gb).unwrap()[0];
+        assert_eq!(s.meta.accession, "X1");
+        assert_eq!(s.meta.author, "Ann, B. Cruz, D.");
+        assert_eq!(s.meta.comment, "first second third");
+        assert_eq!(s.features.len(), 1);
+    }
 
     #[test]
     fn qualifier_quotes_and_slash_continuation() {

@@ -134,7 +134,7 @@ impl GenoTools {
             .set_title(tr!("Open alignment file", "Abrir archivo de alineamiento"))
             .add_filter(
                 tr!("Alignments", "Alineamientos"),
-                &["aln", "fasta", "fa", "phy", "phylip"],
+                &["aln", "fasta", "fa", "fas", "clustal", "phy", "phylip"],
             )
             .pick_file()
         else {

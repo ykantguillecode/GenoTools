@@ -38,7 +38,7 @@ pub enum ContigError {
     TooFewReads,
     TooManyReads,
     ReadTooLong(String),
-    /// Lectura vacía o con bases que no son ACGT.
+    /// Lectura vacía o con caracteres que no son letras.
     InvalidRead(String),
     NoOverlap,
 }
@@ -59,8 +59,8 @@ impl fmt::Display for ContigError {
                 "La lectura «{n}» supera {MAX_READ_LEN} pb."
             ),
             Self::InvalidRead(n) => trf!(
-                "The read “{n}” is empty or has bases other than A, C, G and T.",
-                "La lectura «{n}» está vacía o tiene bases distintas de A, C, G y T."
+                "The read “{n}” is empty or has characters that are not letters.",
+                "La lectura «{n}» está vacía o tiene caracteres que no son letras."
             ),
             Self::NoOverlap => trf!(
                 "No two reads overlap by at least {MIN_OVERLAP} bp.",
@@ -75,6 +75,8 @@ struct Read {
     name: String,
     seq: Vec<u8>,
     qual: Vec<u8>,
+    /// Bases no ACGT (N, IUPAC): se guardan como `A` pero no votan en el consenso.
+    ambiguous: Vec<bool>,
 }
 
 #[derive(Clone)]
@@ -106,6 +108,7 @@ impl Cluster {
     }
 }
 
+/// shortcut: solape sin huecos, un indel real parte el contig; pasar a alineamiento semiglobal si aparece.
 /// Solape sin huecos: `y` empieza en la posición `d` de `x`.
 #[derive(Clone, Copy)]
 struct Overlap {
@@ -222,12 +225,13 @@ fn consensus(reads: &[Read], members: &[Placed], weighted: bool) -> (Vec<u8>, us
             r.seq.clone()
         };
         for (k, &b) in seq.iter().enumerate() {
-            let q = if !weighted {
+            let orig = if m.rev { seq.len() - 1 - k } else { k };
+            let q = if r.ambiguous[orig] {
+                0
+            } else if !weighted {
                 1
-            } else if m.rev {
-                r.qual[r.qual.len() - 1 - k]
             } else {
-                r.qual[k]
+                r.qual[orig]
             };
             let slot = &mut cols[m.offset + k][base_code(b) as usize];
             slot.0 += q as u32;
@@ -299,16 +303,23 @@ pub fn assemble(input: &[ContigRead]) -> Result<Vec<Contig>, ContigError> {
     }
     let mut reads = Vec::with_capacity(input.len());
     for r in input {
-        let seq = strip_whitespace_upper(&r.sequence).into_bytes();
+        let mut seq = strip_whitespace_upper(&r.sequence).into_bytes();
         if seq.len() > MAX_READ_LEN {
             return Err(ContigError::ReadTooLong(r.name.clone()));
         }
-        if seq.is_empty() || !seq.iter().all(|b| b"ACGT".contains(b)) {
+        if seq.is_empty() || !seq.iter().all(u8::is_ascii_alphabetic) {
             return Err(ContigError::InvalidRead(r.name.clone()));
+        }
+        let ambiguous: Vec<bool> = seq.iter().map(|b| !b"ACGT".contains(b)).collect();
+        for (b, &amb) in seq.iter_mut().zip(&ambiguous) {
+            if amb {
+                *b = b'A';
+            }
         }
         reads.push(Read {
             name: r.name.clone(),
             seq,
+            ambiguous,
             qual: r.quality.clone(),
         });
     }
@@ -489,6 +500,19 @@ mod tests {
     }
 
     #[test]
+    fn an_internal_n_does_not_stop_assembly_nor_win_the_consensus() {
+        let truth = dna(280, 5);
+        let mut reads = three(&truth);
+        // N en la zona a/b (80..120): la lectura b dice N, la a conserva la base
+        let mut b: Vec<u8> = reads[1].sequence.bytes().collect();
+        b[20] = b'N';
+        reads[1].sequence = String::from_utf8(b).unwrap();
+        let out = assemble(&reads).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].sequence, truth);
+    }
+
+    #[test]
     fn fewer_than_three_reads_are_refused() {
         let truth = dna(280, 5);
         assert_eq!(assemble(&three(&truth)[..2]), Err(ContigError::TooFewReads));
@@ -499,7 +523,9 @@ mod tests {
         let mut reads = three(&dna(280, 6));
         reads[2].sequence = dna(MAX_READ_LEN + 1, 7);
         assert_eq!(assemble(&reads), Err(ContigError::ReadTooLong("c".into())));
-        reads[2].sequence = "ACGN".into();
+        reads[2].sequence = "AC-T".into();
+        assert_eq!(assemble(&reads), Err(ContigError::InvalidRead("c".into())));
+        reads[2].sequence = String::new();
         assert_eq!(assemble(&reads), Err(ContigError::InvalidRead("c".into())));
         let many: Vec<_> = (0..=MAX_READS)
             .map(|i| read(&i.to_string(), "ACGT"))

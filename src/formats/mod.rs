@@ -148,9 +148,9 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
         }
         e if SWISSPROT_EXTENSIONS.contains(&e) || e == "txt" => {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
-            // .txt es genérico: solo se acepta si parece UniProt.
-            if e == "txt" && !text.starts_with("ID   ") {
-                Err(ParseError::Unsupported(".txt".into()))
+            // .txt y .dat son genéricos: solo se aceptan si parecen UniProt.
+            if matches!(e, "txt" | "dat") && !text.starts_with("ID   ") {
+                Err(ParseError::Unsupported(format!(".{e}")))
             } else {
                 swissprot::parse(&text).map(|sequences| {
                     sequences
@@ -206,6 +206,20 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dat_file_that_is_not_uniprot_is_unsupported() {
+        let dir = std::env::temp_dir().join(format!("genotools_dat_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.dat");
+        std::fs::write(&path, "just some data\n1 2 3\n").unwrap();
+        let result = read_path(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        let Err(ParseError::Path { source, .. }) = result else {
+            panic!("se esperaba un error");
+        };
+        assert!(matches!(*source, ParseError::Unsupported(e) if e == ".dat"));
+    }
 
     #[test]
     fn read_extensions_are_fastq_and_abi() {
