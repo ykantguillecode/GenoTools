@@ -54,20 +54,22 @@ impl SpliceDialogState {
     }
 }
 
+/// Número de exón en el orden del transcrito; `i` indexa `a.exons` (orden genómico).
+fn exon_number(a: &SplicedAlignment, i: usize) -> usize {
+    if a.strand == Strand::Reverse {
+        a.exons.len() - i
+    } else {
+        i + 1
+    }
+}
+
+/// shortcut: genómico circular y exones que cruzan el origen no se contemplan (cada exón es un único rango lineal), partir en dos rangos si hace falta.
 pub fn exon_features(a: &SplicedAlignment) -> Vec<Feature> {
-    let n = a.exons.len();
     a.exons
         .iter()
         .enumerate()
         .map(|(i, e): (usize, &Exon)| Feature {
-            name: format!(
-                "exon {}",
-                if a.strand == Strand::Reverse {
-                    n - i
-                } else {
-                    i + 1
-                }
-            ),
+            name: format!("exon {}", exon_number(a, i)),
             kind: "exon".to_owned(),
             strand: a.strand,
             ranges: vec![e.genomic_start..e.genomic_start + e.len],
@@ -148,28 +150,35 @@ pub fn show(ctx: &egui::Context, state: &mut SpliceDialogState) -> Option<Vec<Fe
             ui.separator();
             ui.add_space(spacing::SP_SM);
 
-            let reason = (state.too_big() || state.chosen.is_none()).then_some(tr!(
-                "Choose a cDNA document.",
-                "Elige un documento de cDNA."
-            ));
+            let reason = if state.too_big() {
+                Some(tr!(
+                    "The active document is too long to align.",
+                    "El documento activo es demasiado largo para alinear."
+                ))
+            } else if state.chosen.is_none() {
+                Some(tr!(
+                    "Choose a cDNA document.",
+                    "Elige un documento de cDNA."
+                ))
+            } else {
+                None
+            };
             let annotate = matches!(&state.outcome, Some(Ok(_)));
-            let labels = [
-                tr!("Annotate exons", "Anotar exones"),
-                tr!("Close", "Cerrar"),
-            ];
-            let (aligned, secondary) = action_bar(
-                ui,
-                tr!("Align", "Alinear"),
-                reason,
-                &labels[..if annotate { 2 } else { 1 }],
-            );
+            let labels: &[&str] = if annotate {
+                &[
+                    tr!("Annotate exons", "Anotar exones"),
+                    tr!("Close", "Cerrar"),
+                ]
+            } else {
+                &[tr!("Close", "Cerrar")]
+            };
+            let (aligned, secondary) = action_bar(ui, tr!("Align", "Alinear"), reason, labels);
             if aligned {
                 state.align();
             }
-            if annotate && secondary.first().copied().unwrap_or(false) {
+            if annotate && secondary[0] {
                 accepted = Some(state.features());
-            }
-            if secondary.last().copied().unwrap_or(false) && !(annotate && accepted.is_some()) {
+            } else if secondary[labels.len() - 1] {
                 state.open = false;
             }
         },
@@ -218,7 +227,7 @@ fn result_summary(ui: &mut egui::Ui, a: &SplicedAlignment) {
                     }
                     ui.end_row();
                     for (i, e) in a.exons.iter().enumerate() {
-                        ui.label((i + 1).to_string());
+                        ui.label(exon_number(a, i).to_string());
                         ui.monospace(format!(
                             "{}–{}",
                             e.genomic_start + 1,
@@ -301,14 +310,48 @@ mod tests {
         assert_eq!(features.len(), 2);
         assert_eq!(features[1].name, "exon 2");
         let before = document.data.sequence.features.clone();
-        for f in features {
-            assert!(document.add_annotation(f));
-        }
+        assert_eq!(document.add_annotations(features), 2);
         assert_eq!(document.data.sequence.features.len(), before.len() + 2);
-        while document.data.sequence.features != before {
-            let n = document.data.sequence.features.len();
-            document.undo();
-            assert!(document.data.sequence.features.len() < n);
-        }
+        document.undo();
+        assert_eq!(document.data.sequence.features, before);
+    }
+
+    #[test]
+    fn before_aligning_only_close_is_offered() {
+        let mut harness = harness(state());
+        harness.run();
+        assert!(harness.query_by_label("Annotate exons").is_none());
+        // la ventana también tiene su propio «Close»; basta con que no falte
+        assert!(harness.query_all_by_label("Close").count() >= 1);
+    }
+
+    #[test]
+    fn an_oversized_genomic_is_flagged_too_big() {
+        let mut state = SpliceDialogState::default();
+        state.open_for(
+            &"A".repeat(MAX_UI_GENOMIC + 1),
+            vec![("c".into(), "A".into())],
+        );
+        assert!(state.too_big());
+        assert!(!self::state().too_big());
+    }
+
+    #[test]
+    fn reverse_exons_are_numbered_in_transcript_order() {
+        let exon = |g| Exon {
+            cdna_start: 0,
+            genomic_start: g,
+            len: 20,
+        };
+        let a = SplicedAlignment {
+            exons: vec![exon(10), exon(100), exon(200)],
+            strand: Strand::Reverse,
+            identity: 1.0,
+            covered: 60,
+            canonical_junctions: 2,
+            junctions: 2,
+        };
+        let names: Vec<_> = exon_features(&a).into_iter().map(|f| f.name).collect();
+        assert_eq!(names, ["exon 3", "exon 2", "exon 1"]);
     }
 }

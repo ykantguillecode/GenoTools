@@ -579,6 +579,29 @@ impl Document {
         true
     }
 
+    /// Añade varias features en un solo paso de deshacer; devuelve cuántas se añadieron.
+    pub(crate) fn add_annotations(&mut self, features: Vec<Feature>) -> usize {
+        let before = self.data.sequence.features.clone();
+        let mut added = 0;
+        for feature in features {
+            let n = self.data.sequence.len();
+            let duplicate = self.data.sequence.features.iter().any(|e| {
+                e.name == feature.name
+                    && e.kind == feature.kind
+                    && e.ranges == feature.ranges
+                    && e.strand == feature.strand
+            });
+            if !feature.ranges.is_empty() && Feature::ranges_fit(&feature.ranges, n) && !duplicate {
+                self.data.sequence.features.push(feature);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.commit_features(before);
+        }
+        added
+    }
+
     /// Registra el cambio de features respecto de `before` y, si cambió algo,
     /// reconstruye la vista. Devuelve si hubo cambio.
     fn commit_features(&mut self, before: Vec<Feature>) -> bool {

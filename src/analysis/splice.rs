@@ -10,9 +10,13 @@ use crate::model::Strand;
 const K: usize = 12;
 const MAX_OCCURRENCES: usize = 32;
 const MAX_GENOMIC: usize = 2_000_000;
+const MAX_CDNA: usize = 200_000;
+// shortcut: `chain` es O(n²) en el nº de tramos (tope MAX_SEGMENTS), un cDNA enorme o repetitivo puede tardar; pasar a un índice/estructura por diagonales si hace falta.
 // shortcut: intrones de hasta 100 kb, mejorar si se alinea un gen con intrones mayores.
 const MAX_INTRON: usize = 100_000;
 const MAX_SHIFT: usize = 8;
+// shortcut: exones de menos de 20 pb se descartan (en un genómico grande, 12-meros casuales se encadenan como exones falsos); un microexón real se pierde, bajar el mínimo o puntuar por significación si hace falta.
+const MIN_EXON: usize = 20;
 const MAX_SEGMENTS: usize = 20_000;
 
 /// Tramo sin huecos del cDNA sobre el genómico (semiabierto, base 0).
@@ -40,6 +44,7 @@ pub struct SplicedAlignment {
 pub enum SpliceError {
     Empty,
     TooLong,
+    CdnaTooLong,
     NoSeeds,
 }
 
@@ -56,6 +61,11 @@ impl fmt::Display for SpliceError {
                 "La secuencia genómica supera {} pb.",
                 MAX_GENOMIC
             ),
+            Self::CdnaTooLong => trf!(
+                "The cDNA is longer than {} bp.",
+                "El cDNA supera {} pb.",
+                MAX_CDNA
+            ),
             Self::NoSeeds => tr!(
                 "No shared 12-mer was found: the cDNA does not match this sequence.",
                 "No hay ningún 12-mero compartido: el cDNA no coincide con esta secuencia."
@@ -71,6 +81,11 @@ struct Seg {
     c: usize,
     g: usize,
     len: usize,
+}
+
+/// Acierto: bases iguales y de ACGT (N contra N no cuenta).
+fn same(a: u8, b: u8) -> bool {
+    a == b && code(a).is_some()
 }
 
 fn code(base: u8) -> Option<u32> {
@@ -198,7 +213,9 @@ fn chain(mut segs: Vec<Seg>) -> Vec<Seg> {
 }
 
 fn mismatches(cdna: &[u8], genomic: &[u8], c: usize, g: usize, len: usize) -> usize {
-    (0..len).filter(|&k| cdna[c + k] != genomic[g + k]).count()
+    (0..len)
+        .filter(|&k| !same(cdna[c + k], genomic[g + k]))
+        .count()
 }
 
 /// Une tramos de la misma diagonal si el hueco entre ellos tiene ≤10 % de desajustes.
@@ -225,7 +242,7 @@ fn extend(base: usize, max: usize, at: impl Fn(usize) -> (u8, u8)) -> usize {
     let (mut score, mut best, mut best_k, mut miss) = (0i32, 0i32, 0usize, 0usize);
     for k in 0..max {
         let (a, b) = at(k);
-        if a == b {
+        if same(a, b) {
             score += 1;
             if score > best && miss * 10 <= base + k + 1 {
                 (best, best_k) = (score, k + 1);
@@ -286,12 +303,12 @@ fn shift_ok(e: &(Exon, Exon), s: isize, cdna: &[u8], genomic: &[u8]) -> bool {
     let (pend, ci) = (p.genomic_start + p.len, c.cdna_start);
     if s > 0 {
         let s = s as usize;
-        s < c.len && (0..s).all(|k| cdna[ci + k] == genomic[pend + k])
+        s < c.len && (0..s).all(|k| same(cdna[ci + k], genomic[pend + k]))
     } else {
         let m = (-s) as usize;
         m < p.len
             && c.genomic_start >= m
-            && (0..m).all(|k| cdna[ci - 1 - k] == genomic[c.genomic_start - 1 - k])
+            && (0..m).all(|k| same(cdna[ci - 1 - k], genomic[c.genomic_start - 1 - k]))
     }
 }
 
@@ -350,6 +367,7 @@ fn covered(exons: &[Exon]) -> usize {
 }
 
 /// Alinea `cdna` (sentido del transcrito) contra `genomic`, que puede tener varios intrones.
+/// shortcut: genómico circular y exones que cruzan el origen no se contemplan (el genómico se trata como lineal), mejorar duplicando el genómico o alineando en módulo n.
 /// shortcut: sin huecos dentro de un exón (un indel lo parte en dos), genómico ≤ 2 Mb y sin puntuación estadística, mejorar con un alineador con huecos.
 pub fn align_cdna(cdna: &str, genomic: &str) -> Result<SplicedAlignment, SpliceError> {
     let norm = |s: &str| iupac::strip_whitespace_upper(s).replace('U', "T");
@@ -360,6 +378,9 @@ pub fn align_cdna(cdna: &str, genomic: &str) -> Result<SplicedAlignment, SpliceE
     if genomic.len() > MAX_GENOMIC {
         return Err(SpliceError::TooLong);
     }
+    if cdna.len() > MAX_CDNA {
+        return Err(SpliceError::CdnaTooLong);
+    }
     let genomic = genomic.as_bytes();
     let index = index(genomic);
     let reversed = iupac::reverse_complement(&cdna, false);
@@ -369,6 +390,11 @@ pub fn align_cdna(cdna: &str, genomic: &str) -> Result<SplicedAlignment, SpliceE
         (backward, Strand::Reverse, reversed.as_bytes())
     } else {
         (forward, Strand::Forward, cdna.as_bytes())
+    };
+    let exons = if exons.iter().any(|e| e.len >= MIN_EXON) {
+        exons.into_iter().filter(|e| e.len >= MIN_EXON).collect()
+    } else {
+        exons
     };
     if exons.is_empty() {
         return Err(SpliceError::NoSeeds);
@@ -502,6 +528,41 @@ mod tests {
         let a = align_cdna(std::str::from_utf8(&bytes).unwrap(), &genomic).unwrap();
         assert_eq!(a.exons, exons);
         assert!(a.identity < 1.0 && a.identity > 0.99);
+    }
+
+    #[test]
+    fn non_acgt_bases_never_count_as_matches() {
+        assert_eq!(mismatches(b"NNNN", b"NNNN", 0, 0, 4), 4);
+        assert_eq!(extend(12, 5, |_| (b'N', b'N')), 0);
+        assert_eq!(extend(12, 5, |_| (b'A', b'A')), 5);
+    }
+
+    #[test]
+    fn an_oversized_cdna_is_rejected() {
+        assert_eq!(
+            align_cdna(&"A".repeat(MAX_CDNA + 1), "ACGT"),
+            Err(SpliceError::CdnaTooLong)
+        );
+    }
+
+    #[test]
+    fn an_intron_longer_than_the_limit_is_not_spanned() {
+        let (genomic, cdna, _) = gene(41, &[200, 150], &[MAX_INTRON + 200]);
+        let a = align_cdna(&cdna, &genomic).unwrap();
+        assert_eq!(a.exons.len(), 1, "{:?}", a.exons);
+        assert_eq!(a.exons[0].len, 200);
+    }
+
+    #[test]
+    fn an_unaligned_stretch_between_exons_stays_a_gap_in_the_cdna() {
+        let (genomic, cdna, _) = gene(53, &[200, 160], &[90]);
+        let junk = Rng(99).seq(60);
+        let cdna = format!("{}{junk}{}", &cdna[..200], &cdna[200..]);
+        let a = align_cdna(&cdna, &genomic).unwrap();
+        assert_eq!(a.exons.len(), 2);
+        let gap = a.exons[1].cdna_start - (a.exons[0].cdna_start + a.exons[0].len);
+        assert!(gap >= 40, "gap {gap}");
+        assert!(a.covered <= 360 + 4);
     }
 
     #[test]
