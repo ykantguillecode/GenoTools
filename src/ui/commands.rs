@@ -28,6 +28,8 @@ pub struct MenuState<'a> {
     pub sequence_docs: usize,
     /// Pestañas de análisis de secuenciación abiertas.
     pub read_tabs: usize,
+    /// Otros documentos nucleotídicos abiertos además del activo.
+    pub other_nucleotide_docs: usize,
     pub pcr_panel_open: bool,
     pub gel_panel_open: bool,
     pub info_panel_open: bool,
@@ -121,6 +123,7 @@ pub enum Command {
     OpenSequencingDialog,
     OpenContigAssembly,
     OpenAlignmentFile,
+    AlignCdna,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +207,7 @@ pub const ACTIONS_MENU: &[MenuEntry] = &[
     Cmd(ReverseComplementDocument),
     Cmd(AnnealOligos),
     Cmd(OpenCrispr),
+    Cmd(AlignCdna),
 ];
 
 pub const TOOLS_MENU: &[MenuEntry] = &[
@@ -319,6 +323,7 @@ impl Command {
                 "Analizar secuenciación (FASTQ/ABI)…"
             ),
             OpenContigAssembly => tr!("Assemble contigs…", "Ensamblar contigs…"),
+            AlignCdna => tr!("Align cDNA to genomic…", "Alinear cDNA a genómico…"),
         }
     }
 
@@ -409,6 +414,7 @@ impl Command {
             }
             OpenAlignmentDialog => st.sequence_docs >= 1,
             OpenContigAssembly => st.read_tabs >= 1,
+            AlignCdna => st.has_doc && st.nucleotide && st.other_nucleotide_docs >= 1,
             OpenSequencingDialog | OpenAlignmentFile | AnnealOligos => true,
         }
     }
@@ -597,6 +603,21 @@ mod tests {
     }
 
     #[test]
+    fn the_command_needs_a_second_document() {
+        let mut st = MenuState {
+            has_doc: true,
+            sequence_docs: 1,
+            nucleotide: true,
+            ..Default::default()
+        };
+        assert!(!AlignCdna.enabled(&st));
+        st.other_nucleotide_docs = 1;
+        assert!(AlignCdna.enabled(&st));
+        st.nucleotide = false;
+        assert!(!AlignCdna.enabled(&st));
+    }
+
+    #[test]
     fn common_feature_commands_need_an_active_document() {
         let st = MenuState {
             sequence_docs: 1,
@@ -705,6 +726,7 @@ mod tests {
             has_session_path: false,
             sequence_docs: 1,
             read_tabs: 0,
+            other_nucleotide_docs: 0,
             pcr_panel_open: false,
             gel_panel_open: false,
             info_panel_open: false,

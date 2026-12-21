@@ -251,6 +251,7 @@ pub struct GenoTools {
     anneal_dialog: crate::ui::anneal_dialog::AnnealDialogState,
     fusion_dialog: crate::ui::fusion_dialog::FusionDialogState,
     crispr_dialog: crate::ui::crispr_dialog::CrisprDialogState,
+    splice_dialog: crate::ui::splice_dialog::SpliceDialogState,
 
     /// Estado efímero del diálogo de secuenciación.
     sequencing_dialog: SequencingDialogState,
@@ -385,6 +386,7 @@ impl GenoTools {
             anneal_dialog: Default::default(),
             fusion_dialog: Default::default(),
             crispr_dialog: Default::default(),
+            splice_dialog: Default::default(),
 
             sequencing_dialog: SequencingDialogState::new(),
 

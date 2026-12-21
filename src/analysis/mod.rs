@@ -28,6 +28,7 @@ pub mod reverse_translate;
 pub mod search;
 pub mod sequencing;
 pub mod silent;
+pub mod splice;
 pub mod tails;
 pub mod tm;
 pub mod translate;

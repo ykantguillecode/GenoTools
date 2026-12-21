@@ -174,3 +174,9 @@ Hechos, con su límite (todo verificado con tests; nada probado a mano en la app
 Sigue fuera: pestañas de vista arriba y en el orden de SnapGene (la barra inferior aparece en casi todos los snapshots y 7 de los 9 irregenerables la usan; se hace cuando se puedan regenerar), alineamiento de cDNA a cromosoma con intrones, Collections, colores de historial, proveedores y metilación real de enzimas, numeración de traducciones, salto ribosómico, aligners externos y los 18 formatos binarios sin ficheros de muestra.
 
 Multibucle del ADN: ya no es provisional; usa la Tabla S2 del suplemento de SantaLucia y Hicks 2004 como ajuste lineal (la columna sin bases libres y la fila de 4 hélices no se reproducen; el artículo la llama preliminar).
+
+## Añadido después: alinear cDNA a genómico (2026-12-21)
+
+`Acciones → Alinear cDNA a genómico…` alinea un cDNA (otro documento abierto) contra el documento activo con intrones: semillas de 12-meros, encadenado de exones, ajuste de uniones a GT..AG (CT..AC en la hebra inversa) y anotación de los exones con deshacer. Medido en release: genómico de 51 kb con 8 exones y cDNA de 2 kb en 5,6 ms.
+
+Límites: sin huecos dentro de un exón (un indel lo parte en dos); intrones de hasta 100 kb y genómico de hasta 2 Mb, rechazado por encima de 200 kb en el diálogo; no corrige uniones no canónicas reales; sin puntuación estadística. Es para un gen, no para un cromosoma.
