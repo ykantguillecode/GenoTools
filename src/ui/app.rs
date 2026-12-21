@@ -249,12 +249,15 @@ pub struct GenoTools {
     /// Estado efímero del diálogo de alineamiento.
     alignment_dialog: AlignmentDialogState,
     anneal_dialog: crate::ui::anneal_dialog::AnnealDialogState,
+    fusion_dialog: crate::ui::fusion_dialog::FusionDialogState,
+    crispr_dialog: crate::ui::crispr_dialog::CrisprDialogState,
 
     /// Estado efímero del diálogo de secuenciación.
     sequencing_dialog: SequencingDialogState,
 
     /// Estado efímero del diálogo «Comparar con una referencia».
     read_compare_dialog: ReadCompareDialogState,
+    contig_dialog: crate::ui::contig_dialog::ContigDialogState,
 
     /// Último autoguardado realizado.
     last_autosave: Option<Instant>,
@@ -380,10 +383,13 @@ impl GenoTools {
 
             alignment_dialog: AlignmentDialogState::new(),
             anneal_dialog: Default::default(),
+            fusion_dialog: Default::default(),
+            crispr_dialog: Default::default(),
 
             sequencing_dialog: SequencingDialogState::new(),
 
             read_compare_dialog: ReadCompareDialogState::default(),
+            contig_dialog: Default::default(),
 
             last_autosave: None,
             autosave_build: None,

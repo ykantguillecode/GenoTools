@@ -388,6 +388,22 @@ pub fn to_genbank(sequence: &Sequence) -> String {
 
     output.push_str(&wrap_words("DEFINITION  ", 12, definition, 79));
 
+    let meta = &sequence.meta;
+
+    if !meta.accession.trim().is_empty() {
+        output.push_str(&format!("ACCESSION   {}\n", meta.accession.trim()));
+    }
+
+    if !meta.author.trim().is_empty() {
+        output.push_str(&format!("REFERENCE   1  (bases 1 to {})\n", sequence.len()));
+        output.push_str(&wrap_words("  AUTHORS   ", 12, meta.author.trim(), 79));
+    }
+
+    // shortcut: el comentario pierde los saltos de línea al exportar, párrafos si hace falta
+    if !meta.comment.trim().is_empty() {
+        output.push_str(&wrap_words("COMMENT     ", 12, meta.comment.trim(), 79));
+    }
+
     output.push_str("FEATURES             Location/Qualifiers\n");
 
     for feature in sequence
@@ -650,6 +666,29 @@ mod tests {
         ranges.sort_by_key(|range| range.start);
 
         ranges
+    }
+
+    #[test]
+    fn metadata_round_trips_through_genbank() {
+        let mut sequence = sample();
+        sequence.meta.accession = "X12345".into();
+        sequence.meta.author = "Smith J, Doe A".into();
+        sequence.meta.comment =
+            "Made by hand in the lab on a long enough line to need wrapping across rows.".into();
+
+        let text = to_genbank(&sequence);
+        assert!(text.contains("ACCESSION   X12345\n"));
+        let back = &formats::genbank::parse(&text).unwrap()[0];
+
+        assert_eq!(back.meta, sequence.meta);
+    }
+
+    #[test]
+    fn a_document_without_metadata_writes_the_same_genbank_as_before() {
+        let text = to_genbank(&sample());
+        for key in ["ACCESSION", "REFERENCE", "AUTHORS", "COMMENT"] {
+            assert!(!text.contains(key), "{key}");
+        }
     }
 
     #[test]

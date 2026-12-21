@@ -153,6 +153,7 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedSequence, ParseError> {
     Ok(ImportedSequence {
         sequence: Sequence {
             methylation: Default::default(),
+            meta: Default::default(),
             name,
             description,
             kind: SeqKind::Dna,

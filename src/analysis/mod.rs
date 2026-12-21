@@ -5,10 +5,12 @@ pub mod assembly_primers;
 pub mod cloning;
 pub mod codon_usage;
 pub mod codons;
+pub mod crispr;
 pub mod digest;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub mod fold;
+pub mod fusion;
 pub mod gel;
 pub mod genetic_code;
 pub mod iupac;

@@ -122,6 +122,21 @@ fn pcr_provenance(document: &Document) -> Provenance {
 }
 
 #[test]
+fn metadata_round_trips_through_the_session() {
+    let directory = temporary_directory();
+    let path = directory.join("meta.grsx");
+    let mut first = document("First");
+    first.data.sequence.meta.accession = "X1".into();
+    first.data.sequence.meta.host = "E. coli".into();
+
+    save_documents(&path, &[&first], Some(0), &[]).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    let restored = Document::from_stored(loaded.documents[0].clone());
+    assert_eq!(restored.data.sequence.meta, first.data.sequence.meta);
+}
+
+#[test]
 fn session_round_trip_preserves_documents() {
     let directory = temporary_directory();
 
@@ -1490,4 +1505,20 @@ fn workspace_keeps_the_chosen_enzyme_set() {
     // Un espacio de trabajo anterior, sin el campo, sigue cargando.
     let old: crate::session::WorkspaceState = serde_json::from_str(r#"{"zoom":2.0}"#).unwrap();
     assert_eq!(old.enzyme_set, None);
+}
+
+#[test]
+fn chosen_gel_documents_survive_a_session_round_trip() {
+    let workspace = crate::session::WorkspaceState {
+        gel_documents: vec!["uid-1".to_owned()],
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&workspace).unwrap();
+    let back: crate::session::WorkspaceState = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.gel_documents, ["uid-1"]);
+    // Sin elegidos el campo no se escribe y un espacio anterior sigue cargando.
+    let empty = serde_json::to_string(&crate::session::WorkspaceState::default()).unwrap();
+    assert!(!empty.contains("gel_documents"));
+    let old: crate::session::WorkspaceState = serde_json::from_str(r#"{"zoom":2.0}"#).unwrap();
+    assert!(old.gel_documents.is_empty());
 }

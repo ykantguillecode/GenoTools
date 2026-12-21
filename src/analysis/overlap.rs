@@ -814,6 +814,7 @@ pub(crate) fn product_document(
 
     let sequence = Sequence {
         methylation: Default::default(),
+        meta: Default::default(),
         name,
 
         description: if assembly.circular {

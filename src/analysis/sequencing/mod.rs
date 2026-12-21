@@ -4,6 +4,7 @@
 
 pub mod accumulator;
 mod consensus;
+pub mod contig;
 pub mod export;
 pub mod histogram;
 mod kit;

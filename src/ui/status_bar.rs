@@ -21,6 +21,10 @@ pub fn show_contents(
     if sequence.kind != SeqKind::Protein {
         total = format!("{total} · {}", sequence.topology.label());
     }
+    // shortcut: sin el recuento 19/34, mostrarlo si el panel de enzimas expone esos totales
+    if let Some(set) = view.enzyme_set.as_deref() {
+        total = format!("{total} · {}", crate::ui::digest_ui::set_label(set));
+    }
 
     let selection = view.selection(sequence.len());
     let text = match (&selection, view.caret) {
@@ -212,5 +216,34 @@ mod tests {
         let long = dna(&"ACGT".repeat(40), crate::model::Topology::Linear);
         let text = selection_text(&long, Span { start: 0, len: 160 }, &TmParams::default());
         assert!(text.contains("GC 50.0%") && !text.contains("Tm "), "{text}");
+    }
+
+    fn status_text(set: Option<&str>) -> Harness<'static> {
+        let sequence = dna("ACGT", crate::model::Topology::Linear);
+        let set = set.map(str::to_owned);
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(800.0, 100.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui(move |ui| {
+                let mut view = SeqViewState::new(&sequence);
+                view.enzyme_set = set.clone();
+                show_contents(ui, &sequence, &view, &TmParams::default());
+            });
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn the_status_bar_names_the_chosen_enzyme_set() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let label = crate::ui::digest_ui::set_label("builtin:single").to_owned();
+        status_text(Some("builtin:single")).get_by_label(&format!("4 bp · linear · {label}"));
+        status_text(Some("mine")).get_by_label("4 bp · linear · mine");
+    }
+
+    #[test]
+    fn without_a_set_the_status_bar_text_does_not_change() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        status_text(None).get_by_label("4 bp · linear");
     }
 }

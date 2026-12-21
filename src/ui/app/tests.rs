@@ -674,6 +674,25 @@ fn ab1_dropped_on_the_sequencing_dialog_is_added_to_it() {
 }
 
 #[test]
+fn opening_an_alignment_file_adds_an_msa_tab() {
+    let directory = temp_dir("alignment-file");
+    let path = directory.join("a.aln");
+    std::fs::write(&path, ">a\nACGT-A\n>b\nACGTTA\n").unwrap();
+    let bad = directory.join("bad.fa");
+    std::fs::write(&bad, ">a\nACGT\n>b\nAC\n").unwrap();
+
+    let mut app = GenoTools::default();
+    app.tabs.clear();
+    app.open_alignment_path(&bad);
+    assert!(app.tabs.is_empty() && app.error.is_some());
+    app.open_alignment_path(&path);
+    assert!(matches!(app.tabs.last(), Some(Tab::MsaResults(_))));
+    assert!(app.error.is_none() && app.notice.is_some());
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
 fn opening_an_open_file_again_focuses_its_tab() {
     let directory = temp_dir("reopen-sequence");
     let path = directory.join("again.fa");
@@ -1402,10 +1421,11 @@ fn test_primer(name: &str) -> crate::model::primer::Primer {
 fn meta_change(document: &mut Document, change: impl FnOnce(&mut crate::model::DocumentData)) {
     let primers = document.data.primers.clone();
     let topology = document.data.sequence.topology;
+    let meta = document.data.sequence.meta.clone();
     change(&mut document.data);
     document
         .history
-        .record_meta_change(&document.data, primers, topology);
+        .record_meta_change(&document.data, primers, topology, meta);
 }
 
 #[test]
@@ -1456,7 +1476,8 @@ fn undo_does_not_record_itself_as_a_primer_change() {
     assert!(!document.history.record_meta_change(
         &document.data,
         document.data.primers.clone(),
-        topology
+        topology,
+        document.data.sequence.meta.clone()
     ));
     drop(primers);
 

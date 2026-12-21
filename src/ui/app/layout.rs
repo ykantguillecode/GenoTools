@@ -62,8 +62,14 @@ impl GenoTools {
                 .iter()
                 .filter(|tab| matches!(tab, Tab::Sequence(_)))
                 .count(),
+            read_tabs: self
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab, Tab::SequencingResults(_)))
+                .count(),
             pcr_panel_open: document.is_some_and(|doc| doc.view.pcr_panel_open),
             gel_panel_open: document.is_some_and(|doc| doc.view.gel_panel_open),
+            info_panel_open: document.is_some_and(|doc| doc.view.info_panel_open),
             common_features_open: document.is_some_and(|doc| doc.view.feature_ui.common.panel_open),
             project_panel_open: self.project_panel_open,
             circular: document
@@ -72,6 +78,50 @@ impl GenoTools {
                 .is_some_and(|doc| doc.data.sequence.kind != crate::model::SeqKind::Protein),
             has_origin_target: document.is_some_and(|doc| doc.origin_target().is_some()),
         }
+    }
+
+    /// Carriles de los demás documentos para el gel de la pestaña `index`.
+    /// Solo se calculan con el gel a la vista y solo para los elegidos.
+    fn gel_sources(&self, index: usize) -> Vec<crate::analysis::gel::GelSource> {
+        let Some(Tab::Sequence(active)) = self.tabs.get(index) else {
+            return Vec::new();
+        };
+        if !active.view.gel_panel_open && active.view.tab != crate::ui::doc_tabs::DocTab::Digest {
+            return Vec::new();
+        }
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != index)
+            .filter_map(|(_, tab)| match tab {
+                Tab::Sequence(doc) if doc.data.sequence.kind != crate::model::SeqKind::Protein => {
+                    let uid = doc.data.uid.clone()?;
+                    let (selected, sites): (Vec<usize>, Vec<_>) =
+                        if active.view.gel_documents.contains(&uid) {
+                            (
+                                doc.view.selected.clone(),
+                                doc.derived
+                                    .digest
+                                    .cuts(doc.data.sequence.methylation)
+                                    .cloned()
+                                    .collect(),
+                            )
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
+                    Some(crate::analysis::gel::GelSource {
+                        uid,
+                        name: doc.data.sequence.name.clone(),
+                        lane: crate::analysis::gel::external_lane(
+                            &doc.data.sequence,
+                            &selected,
+                            &sites,
+                        ),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Firma barata de todo lo que puede cambiar el título de una pestaña.
@@ -494,11 +544,12 @@ impl eframe::App for GenoTools {
                     let mut feature_request = None;
                     let mut history_open = None;
                     let nodes = self.history_nodes(index);
+                    let gel_sources = self.gel_sources(index);
                     if let Some(Tab::Sequence(document)) = self.tabs.get_mut(index) {
                         if let Some(nodes) = nodes {
                             document.view.history = nodes;
                         }
-                        new_document = seqview::show(ui, document);
+                        new_document = seqview::show(ui, document, &gel_sources);
                         feature_request = document.view.feature_ui.take_request();
                         history_open = document.view.history_action.take();
                     }
@@ -702,12 +753,21 @@ impl eframe::App for GenoTools {
                 self.alignment_dialog.open();
             }
 
+            HomeAction::Command(Command::OpenAlignmentFile) => {
+                self.open_alignment_file();
+            }
+
             HomeAction::Command(Command::AnnealOligos) => {
                 self.anneal_dialog.open();
             }
 
             HomeAction::Command(Command::OpenSequencingDialog) => {
                 self.sequencing_dialog.open();
+            }
+
+            HomeAction::Command(Command::OpenContigAssembly) => {
+                let first = self.sequencing_tabs().first().map(|s| s.0);
+                self.contig_dialog.open_for(first);
             }
 
             HomeAction::CreateSequence(kind) => {
@@ -837,6 +897,35 @@ impl eframe::App for GenoTools {
                 self.generate_report();
             }
 
+            HomeAction::Command(Command::Print) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
+                    let result = crate::ui::map_export::print_map_to_temp(
+                        &document.data.sequence.name,
+                        &document.view,
+                        &document.derived,
+                    )
+                    .and_then(|path| {
+                        open::that(&path).map(|()| path).map_err(|e| {
+                            trf!(
+                                "Could not open the PDF: {e}",
+                                "No se pudo abrir el PDF: {e}"
+                            )
+                        })
+                    });
+                    match result {
+                        Ok(path) => {
+                            self.error = None;
+                            self.notice = Some(trf!(
+                                "Map sent to the PDF viewer ({}).",
+                                "Mapa enviado al visor de PDF ({}).",
+                                path.display()
+                            ));
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+            }
+
             HomeAction::Command(Command::SaveVersionedCopy) => {
                 self.save_versioned_session();
             }
@@ -870,6 +959,20 @@ impl eframe::App for GenoTools {
 
             HomeAction::Command(Command::MakeProteinDocument) => {
                 self.create_protein_document();
+            }
+
+            HomeAction::Command(Command::CheckReadingFrames) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
+                    self.fusion_dialog.open_for(&document.data.sequence);
+                }
+            }
+
+            HomeAction::Command(Command::OpenCrispr) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
+                    let n = document.data.sequence.len();
+                    self.crispr_dialog
+                        .open_for(&document.data.sequence, document.view.selection(n));
+                }
             }
 
             HomeAction::Command(Command::OpenMutagenesis) => {
@@ -912,6 +1015,15 @@ impl eframe::App for GenoTools {
                 if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
                     document.view.gel_panel_open = !document.view.gel_panel_open;
                     if document.view.gel_panel_open {
+                        document.show_on_map();
+                    }
+                }
+            }
+
+            HomeAction::Command(Command::ToggleInfoPanel) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.view.info_panel_open = !document.view.info_panel_open;
+                    if document.view.info_panel_open {
                         document.show_on_map();
                     }
                 }
@@ -976,8 +1088,26 @@ impl eframe::App for GenoTools {
         self.recombination_dialog(&ctx);
         self.alignment_dialog(&ctx);
         self.anneal_dialog(&ctx);
+        crate::ui::fusion_dialog::show(&ctx, &mut self.fusion_dialog);
+        if let Some(features) = crate::ui::crispr_dialog::show(&ctx, &mut self.crispr_dialog)
+            && let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active)
+        {
+            let added = features
+                .into_iter()
+                .filter(|f| document.add_annotation(f.clone()))
+                .count();
+            self.notice = Some(trn!(
+                added,
+                "{} CRISPR guide annotated.",
+                "{} CRISPR guides annotated.",
+                "{} guía CRISPR anotada.",
+                "{} guías CRISPR anotadas.",
+                added
+            ));
+        }
         self.sequencing_dialog(&ctx);
         self.read_compare_dialog(&ctx);
+        self.contig_dialog(&ctx);
         self.background_job_ui(&ctx);
 
         let any_unsaved = self.refresh_tab_titles(&ctx);

@@ -105,12 +105,14 @@ const BULGE_37: [f64; 10] = [4.0, 2.9, 3.1, 3.2, 3.3, 3.5, 3.7, 3.9, 4.1, 4.3];
 /// Bucle interno n = 3..=10, kcal/mol a 37 °C.
 const INTERNAL_37: [f64; 8] = [3.2, 3.6, 4.0, 4.4, 4.6, 4.8, 4.9, 4.9];
 
-// UNVERIFIED: working values (a, b per branch, c per unpaired base), kcal/mol. SantaLucia & Hicks 2004: "Multiloops remain the
-// least verified parameters in our model for DNA"; their values are in inaccessible supplementary material.
-// shortcut: linear multiloop with a=3.4, b=0.4, c=0.0; replace with the paper's supplementary values.
-const ML_A_37: f64 = 3.4;
-const ML_B_37: f64 = 0.4;
-const ML_C_37: f64 = 0.0;
+// Verified source: SantaLucia & Hicks 2004, supplementary Table S2 ("Preliminary DNA multi-branched loop dG37"), plus the
+// +2.6 kcal/mol added to every table value. For >= 1 unpaired base and 3, 5, 6, 7 helices the table is exactly
+// 2.6 + (0.2 * helices - 0.2 + 0.2 * unpaired), i.e. a = 2.4, b = 0.2 per helix (closing helix included), c = 0.2 per unpaired base.
+// shortcut: linear fit; the table's 0-unpaired column (+1.4 over the fit for 3, 5, 6, 7 helices) and its 4-helix row
+// (about 1.2 below the fit) are not reproduced, and the paper calls the table preliminary; implement the table lookup to improve it.
+const ML_A_37: f64 = 2.4;
+const ML_B_37: f64 = 0.2;
+const ML_C_37: f64 = 0.2;
 
 // RNA, Turner 2004 via NNDB (https://rna.urmc.rochester.edu/NNDB/), kcal/mol, 37 °C; values in docs/phase10-rna-params.md.
 // Citations: Mittal, Turner & Mathews 2024 J. Mol. Biol. 168549; Turner & Mathews 2009 Nucleic Acids Res. 38:D280;
@@ -686,7 +688,7 @@ mod tests {
         let (p37, p60) = (Params::dna(37.0), Params::dna(60.0));
         let scale: f64 = 333.15 / 310.15;
         assert_eq!(p60.hairpin[4], (3.5 * scale * 100.0).round() as i32);
-        assert_eq!(p60.ml_a, (3.4 * scale * 100.0).round() as i32);
+        assert_eq!(p60.ml_a, (2.4 * scale * 100.0).round() as i32);
         let (dh, ds) = nn(b'C', b'G');
         assert_eq!(
             p60.stack[1][2],
@@ -1082,7 +1084,7 @@ mod tests {
         assert!(go(28).len() > 1);
     }
 
-    /// Salida del código de ADN anterior a T76b/c: el ADN no debe cambiar bit a bit. No editar los valores.
+    /// Valores fijados con el multibucle de ADN de la Tabla S2 (SantaLucia y Hicks 2004, suplemento); se regeneraron al sustituir los parámetros provisionales.
     #[test]
     fn dna_folds_are_pinned() {
         let want: [(&str, &[(f64, &str)]); 5] = [
@@ -1090,16 +1092,16 @@ mod tests {
                 "1",
                 &[
                     (
-                        -3.89,
+                        -3.02,
+                        ".(((((((..(((...)))(((...)))...(((........))).)))))))...........................",
+                    ),
+                    (
+                        -2.69,
                         ".(((((((..(((...))).......((((.......)))).....)))))))...........................",
                     ),
                     (
-                        -3.72,
-                        ".(((((((..(((...)))............(((........))).)))))))...........................",
-                    ),
-                    (
-                        -2.85,
-                        ".(((((((...........(((...)))...(((........))).)))))))...........................",
+                        -2.35,
+                        ".(((((((......................................)))))))...........................",
                     ),
                 ],
             ),

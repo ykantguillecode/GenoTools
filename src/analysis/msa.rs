@@ -131,6 +131,7 @@ pub enum MsaError {
     EmptySequence(String),
     InvalidSequence(String),
     MixedKinds,
+    UnequalLengths(String),
     TooLarge { cells: usize, limit: usize },
 }
 
@@ -163,6 +164,14 @@ impl fmt::Display for MsaError {
                     )
                 )
             }
+            Self::UnequalLengths(name) => write!(
+                f,
+                "{}",
+                trf!(
+                    "The aligned row “{name}” has a different length from the first one.",
+                    "La fila alineada «{name}» tiene distinta longitud que la primera."
+                )
+            ),
             Self::MixedKinds => write!(
                 f,
                 "{}",
@@ -295,6 +304,63 @@ fn progressive_impl(
         conservation,
         tree,
     }))
+}
+
+/// Construye un resultado a partir de filas ya alineadas (importadas de un
+/// archivo): valida, calcula consenso y conservación y un árbol guía UPGMA
+/// sobre las secuencias sin huecos.
+pub fn from_aligned(rows: Vec<MsaRow>, kind: SeqKind) -> Result<MsaResult, MsaError> {
+    if rows.len() < 2 {
+        return Err(MsaError::TooFewSequences);
+    }
+    let mut cleaned = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let sequence: String = strip_whitespace_upper(&row.sequence).replace('.', "-");
+        if sequence.chars().all(|c| c == '-') {
+            return Err(MsaError::EmptySequence(row.name.clone()));
+        }
+        if sequence
+            .chars()
+            .any(|c| !c.is_ascii_alphabetic() && c != '-' && c != '*')
+        {
+            return Err(MsaError::InvalidSequence(row.name.clone()));
+        }
+        if cleaned
+            .first()
+            .is_some_and(|first: &String| first.len() != sequence.len())
+        {
+            return Err(MsaError::UnequalLengths(row.name.clone()));
+        }
+        cleaned.push(sequence);
+    }
+    let ungapped: Vec<String> = cleaned.iter().map(|s| s.replace('-', "")).collect();
+    check_msa_cell_budget(&ungapped)?;
+    let config = if kind == SeqKind::Protein {
+        AlignmentConfig::protein_local()
+    } else {
+        AlignmentConfig::default()
+    };
+    let tree = build_guide_tree(&ungapped, &config, None).unwrap_or(MsaTree::Leaf(0));
+    let profile = Profile {
+        names: rows.iter().map(|r| r.name.clone()).collect(),
+        indices: (0..rows.len()).collect(),
+        rows: cleaned.iter().map(|s| s.as_bytes().to_vec()).collect(),
+    };
+    let (consensus, conservation) = consensus_and_conservation(&profile);
+    let rows = rows
+        .into_iter()
+        .zip(cleaned)
+        .map(|(row, sequence)| MsaRow {
+            name: row.name,
+            sequence,
+        })
+        .collect();
+    Ok(MsaResult {
+        rows,
+        consensus,
+        conservation,
+        tree,
+    })
 }
 
 /// Comprueba el presupuesto de memoria del árbol guía, que alinea cada par de
@@ -771,6 +837,26 @@ mod tests {
         assert_eq!(identity_matrix(&[row("--AA"), row("CC--")])[0][1], None);
     }
     use super::*;
+
+    #[test]
+    fn an_imported_alignment_gets_a_consensus_and_a_tree() {
+        let row = |n: &str, s: &str| MsaRow {
+            name: n.to_owned(),
+            sequence: s.to_owned(),
+        };
+        let result = from_aligned(
+            vec![row("a", "ACGT-A"), row("b", "ACGTTA"), row("c", "ACCT-A")],
+            SeqKind::Dna,
+        )
+        .unwrap();
+        assert_eq!(result.consensus, "ACGTTA");
+        assert_eq!(result.conservation.len(), 6);
+        assert_eq!(result.tree.leaves().len(), 3);
+        assert_eq!(result.rows[0].sequence, "ACGT-A");
+        let ragged = from_aligned(vec![row("a", "AC"), row("b", "ACG")], SeqKind::Dna);
+        assert_eq!(ragged.unwrap_err(), MsaError::UnequalLengths("b".into()));
+        assert!(from_aligned(vec![row("a", "AC")], SeqKind::Dna).is_err());
+    }
 
     fn input(name: &str, sequence: &str) -> MsaInput {
         MsaInput {

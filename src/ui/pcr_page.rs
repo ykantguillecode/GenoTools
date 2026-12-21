@@ -1017,6 +1017,7 @@ pub(crate) fn product_document(
 
     let sequence = Sequence {
         methylation: Default::default(),
+        meta: Default::default(),
         name: trf!("amplicon of {}", "amplicón de {}", data.sequence.name),
         description: trf!(
             "PCR product of “{}”",

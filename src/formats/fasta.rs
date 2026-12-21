@@ -97,6 +97,7 @@ fn finish(rec: Record) -> Result<Sequence, ParseError> {
 
     Ok(Sequence {
         methylation: Default::default(),
+        meta: Default::default(),
         name: if rec.name.is_empty() {
             tr!("Untitled", "Sin título").into()
         } else {
@@ -111,7 +112,7 @@ fn finish(rec: Record) -> Result<Sequence, ParseError> {
     })
 }
 
-fn guess_kind(residues: &str) -> SeqKind {
+pub(crate) fn guess_kind(residues: &str) -> SeqKind {
     let nucleotide = residues.chars().all(|c| "ACGTURYKMSWBDHVN-.".contains(c));
     if !nucleotide {
         SeqKind::Protein

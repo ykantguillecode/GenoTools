@@ -220,6 +220,27 @@ impl Feature {
     }
 }
 
+/// Metadatos de registro editables en el panel Info.
+///
+/// `host` solo viaja en `.grsx`: GenBank no tiene un campo estándar para él.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metadata {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accession: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+}
+
+impl Metadata {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sequence {
     pub name: String,
@@ -246,6 +267,10 @@ pub struct Sequence {
     /// Metilación del huésped (propiedad de la molécula); `None` = no modelada.
     #[serde(default)]
     pub methylation: crate::analysis::methylation::Host,
+
+    /// Accession, autor, huésped y comentario (panel Info).
+    #[serde(default, skip_serializing_if = "Metadata::is_empty")]
+    pub meta: Metadata,
 }
 
 impl Sequence {
@@ -267,6 +292,7 @@ impl Sequence {
             features: Vec::new(),
             warnings: Vec::new(),
             methylation: Default::default(),
+            meta: Default::default(),
         }
     }
 
@@ -290,6 +316,7 @@ impl Sequence {
             && self.residues == other.residues
             && self.features == other.features
             && self.methylation == other.methylation
+            && self.meta == other.meta
     }
 }
 

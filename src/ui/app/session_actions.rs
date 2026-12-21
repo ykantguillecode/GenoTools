@@ -251,6 +251,7 @@ impl GenoTools {
         self.pending_export = None;
         self.quit_exports = None;
         self.read_compare_dialog = ReadCompareDialogState::default();
+        self.contig_dialog = Default::default();
 
         self.tabs.extend(documents.into_iter().map(Tab::sequence));
 

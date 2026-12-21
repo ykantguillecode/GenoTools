@@ -9,6 +9,13 @@ pub(super) enum Section {
     Origin,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Continuing {
+    None,
+    Authors,
+    Comment,
+}
+
 pub(super) struct Builder {
     pub(super) locus_line: usize,
     pub(super) name: String,
@@ -17,6 +24,9 @@ pub(super) struct Builder {
     pub(super) topology: Topology,
     pub(super) definition: String,
     pub(super) in_definition: bool,
+    pub(super) meta: crate::model::Metadata,
+    /// Campo de metadatos cuyas líneas de continuación se están leyendo.
+    pub(super) continuing: Continuing,
     pub(super) section: Section,
     pub(super) feature_lines: Vec<(usize, String)>,
     pub(super) residues: String,
@@ -72,6 +82,10 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
                 }
             }
             Section::Header => {
+                let top_level = !line.starts_with(' ');
+                if top_level {
+                    b.continuing = Continuing::None;
+                }
                 if let Some(rest) = line.strip_prefix("DEFINITION") {
                     b.definition = rest.trim().to_owned();
                     b.in_definition = true;
@@ -81,11 +95,36 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
                 } else if line.starts_with("ORIGIN") {
                     b.section = Section::Origin;
                     b.in_definition = false;
+                } else if let Some(rest) = line.strip_prefix("ACCESSION") {
+                    b.in_definition = false;
+                    b.meta.accession = rest.split_whitespace().next().unwrap_or("").to_owned();
+                } else if let Some(rest) = line.strip_prefix("COMMENT") {
+                    b.in_definition = false;
+                    b.meta.comment = rest.trim().to_owned();
+                    b.continuing = Continuing::Comment;
+                } else if let Some(rest) = line.trim_start().strip_prefix("AUTHORS")
+                    && !top_level
+                {
+                    // shortcut: solo los autores de la primera referencia, varias referencias cuando se editen
+                    if b.meta.author.is_empty() {
+                        b.meta.author = rest.trim().to_owned();
+                        b.continuing = Continuing::Authors;
+                    }
+                } else if line.starts_with("            ") && b.continuing != Continuing::None {
+                    let field = match b.continuing {
+                        Continuing::Authors => &mut b.meta.author,
+                        _ => &mut b.meta.comment,
+                    };
+                    field.push(' ');
+                    field.push_str(line.trim());
                 } else if line.starts_with(' ') && b.in_definition {
                     b.definition.push(' ');
                     b.definition.push_str(line.trim());
                 } else if !line.starts_with(' ') {
                     b.in_definition = false;
+                } else {
+                    // Otra subcabecera de REFERENCE (TITLE, JOURNAL): corta la continuación.
+                    b.continuing = Continuing::None;
                 }
             }
         }
@@ -158,6 +197,8 @@ impl Builder {
             topology: Topology::Linear,
             definition: String::new(),
             in_definition: false,
+            meta: Default::default(),
+            continuing: Continuing::None,
             section: Section::Header,
             feature_lines: Vec::new(),
             residues: String::new(),
@@ -196,6 +237,7 @@ pub(super) fn finish(b: Builder) -> Result<Sequence, ParseError> {
 
     Ok(Sequence {
         methylation: Default::default(),
+        meta: b.meta,
         name: b.name,
         description: b.definition.trim_end_matches('.').trim().to_owned(),
         kind: b.kind,

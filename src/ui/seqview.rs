@@ -418,6 +418,7 @@ impl Document {
 
         let sequence = Sequence {
             methylation: Default::default(),
+            meta: Default::default(),
             name,
             description: self.data.sequence.description.clone(),
             kind: self.data.sequence.kind,
@@ -706,6 +707,8 @@ impl Document {
 
             show_uncut: self.view.show_uncut,
 
+            gel_documents: self.view.gel_documents.clone(),
+
             annotations: self.view.layers.annotations,
 
             orfs: self.view.layers.orfs,
@@ -725,6 +728,8 @@ impl Document {
             pcr_panel_open: self.view.pcr_panel_open,
 
             gel_panel_open: self.view.gel_panel_open,
+
+            info_panel_open: self.view.info_panel_open,
 
             common_features_panel_open: self.view.feature_ui.common.panel_open,
 
@@ -757,6 +762,8 @@ impl Document {
 
         self.view.show_uncut = workspace.show_uncut;
 
+        self.view.gel_documents = workspace.gel_documents.clone();
+
         self.view.layers.annotations = workspace.annotations;
 
         self.view.layers.orfs = workspace.orfs;
@@ -775,6 +782,7 @@ impl Document {
 
         self.view.pcr_panel_open = workspace.pcr_panel_open;
         self.view.gel_panel_open = workspace.gel_panel_open;
+        self.view.info_panel_open = workspace.info_panel_open;
         self.view.feature_ui.common.panel_open = workspace.common_features_panel_open;
         self.view.feature_ui.common.show_on_map = workspace.common_features_on_map;
         self.view.enzyme_set = workspace.enzyme_set.clone();
@@ -991,6 +999,9 @@ pub struct SeqViewState {
     pub(crate) agarose: Agarose,
     pub(crate) show_uncut: bool,
 
+    /// Uids de los otros documentos abiertos cuyo carril se ve en el gel.
+    pub(crate) gel_documents: Vec<String>,
+
     pub(crate) layers: Layers,
 
     pub(crate) orf_min_aa: usize,
@@ -1009,6 +1020,7 @@ pub struct SeqViewState {
     pub(crate) pcr_panel_open: bool,
     pub(crate) pcr_page_open: bool,
     pub(crate) gel_panel_open: bool,
+    pub(crate) info_panel_open: bool,
     /// No se guarda en el `.grsx`.
     pub(crate) gc_panel_open: bool,
 
@@ -1082,6 +1094,7 @@ impl SeqViewState {
             ladder: Ladder::default(),
             agarose: Agarose::default(),
             show_uncut: false,
+            gel_documents: Vec::new(),
 
             layers: Layers {
                 annotations: settings.show_features,
@@ -1104,6 +1117,7 @@ impl SeqViewState {
             pcr_panel_open: false,
             pcr_page_open: false,
             gel_panel_open: false,
+            info_panel_open: false,
             gc_panel_open: false,
 
             zoom: 1.0,
@@ -1406,10 +1420,15 @@ pub struct NewDocument {
     pub as_copy: bool,
 }
 
-pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<NewDocument> {
+pub fn show(
+    ui: &mut egui::Ui,
+    document: &mut Document,
+    extra_lanes: &[crate::analysis::gel::GelSource],
+) -> Option<NewDocument> {
     // shortcut: per-frame primer clone, fine below ~1k primers; route through Document methods if it ever profiles
     let primers_before = document.data.primers.clone();
     let topology_before = document.data.sequence.topology;
+    let meta_before = document.data.sequence.meta.clone();
 
     document.flush_analysis(ui.ctx());
 
@@ -1523,6 +1542,14 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<NewDocument> {
                         if data.sequence.is_empty() {
                             map_placeholder(ui, &data.sequence);
                         } else {
+                            // Antes que los paneles del mapa: el panel Info queda en el borde derecho.
+                            if view.info_panel_open {
+                                let created = data
+                                    .provenance
+                                    .as_ref()
+                                    .map(crate::model::provenance::created_at);
+                                crate::ui::info_panel::show(ui, &mut data.sequence, view, created);
+                            }
                             mapview::show(
                                 ui,
                                 &display,
@@ -1531,6 +1558,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<NewDocument> {
                                 &marks,
                                 &data.primers,
                                 &data.reaction,
+                                extra_lanes,
                             );
                         }
                     }
@@ -1549,7 +1577,7 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<NewDocument> {
                     }
 
                     DocTab::Digest => {
-                        digest_ui::digest_page(ui, &data.sequence, view, derived);
+                        digest_ui::digest_page(ui, &data.sequence, view, derived, extra_lanes);
                     }
 
                     DocTab::Primers => {
@@ -1731,9 +1759,12 @@ pub fn show(ui: &mut egui::Ui, document: &mut Document) -> Option<NewDocument> {
     search_bar::show(ui, document, view_rect);
 
     // Antes del undo/redo: si no, el deshacer se registraría como edición nueva.
-    document
-        .history
-        .record_meta_change(&document.data, primers_before, topology_before);
+    document.history.record_meta_change(
+        &document.data,
+        primers_before,
+        topology_before,
+        meta_before,
+    );
 
     if let Some(command) = command {
         document.apply_edit(command);
@@ -1802,6 +1833,49 @@ mod tests {
         sequence.residues = "ATGAAACCCTAA".to_owned();
 
         sequence
+    }
+
+    #[test]
+    fn info_panel_is_closed_by_default() {
+        assert!(!Document::new(sequence()).view.info_panel_open);
+    }
+
+    #[test]
+    fn editing_the_accession_marks_the_document_dirty() {
+        let mut document = Document::new(sequence());
+        document.mark_saved();
+        assert!(!document.is_dirty());
+        document.data.sequence.meta.accession = "X1".into();
+        assert!(document.is_dirty());
+    }
+
+    #[test]
+    fn the_info_panel_edits_the_description_and_the_comment() {
+        let mut document = Document::new(sequence());
+        document.view.info_panel_open = true;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, document: &mut Document| {
+                    crate::ui::info_panel::show(
+                        ui,
+                        &mut document.data.sequence,
+                        &mut document.view,
+                        None,
+                    );
+                },
+                document,
+            );
+        harness.run();
+        use egui_kittest::kittest::Queryable;
+        let role = egui::accesskit::Role::MultilineTextInput;
+        harness.get_by_role_and_label(role, "Comment").focus();
+        harness.run();
+        harness
+            .get_by_role_and_label(role, "Comment")
+            .type_text("hello");
+        harness.run();
+        assert_eq!(harness.state().data.sequence.meta.comment, "hello");
     }
 
     #[test]
