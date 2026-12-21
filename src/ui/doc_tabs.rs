@@ -1,4 +1,4 @@
-//! Pestañas de vista del documento (barra inferior).
+//! Pestañas de vista del documento (barra superior).
 
 use eframe::egui::{self, Align2, FontId, Sense, Stroke, StrokeKind, vec2};
 
@@ -18,12 +18,12 @@ pub enum DocTab {
 }
 
 impl DocTab {
-    /// Tabs shown in the bottom view tabs (excludes Digest per design)
+    /// Tabs shown in the top view tabs (excludes Digest per design)
     const SELECTOR: [DocTab; 7] = [
         DocTab::Map,
         DocTab::Sequence,
-        DocTab::Features,
         DocTab::Enzymes,
+        DocTab::Features,
         DocTab::Primers,
         DocTab::History,
         DocTab::Structure,
@@ -43,7 +43,7 @@ impl DocTab {
     }
 }
 
-/// Barra inferior con las vistas del documento.
+/// Barra superior con las vistas del documento, en el orden de SnapGene (Map, Sequence, Enzymes, Features, Primers, History).
 /// `with_history`: the History tab only appears for documents that have a lineage.
 /// `with_structure`: the Structure tab appears once a fold exists (or while it is the current tab).
 pub fn view_tabs(
@@ -53,7 +53,7 @@ pub fn view_tabs(
     with_structure: bool,
 ) {
     let p = palette(ui);
-    egui::Panel::bottom("doc_view_tabs")
+    egui::Panel::top("doc_view_tabs")
         .exact_size(VIEW_TABS_H)
         .resizable(false)
         .frame(egui::Frame::new().fill(p.bg))
