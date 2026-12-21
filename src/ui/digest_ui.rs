@@ -1211,6 +1211,26 @@ mod tests {
     use crate::ui::pcr_page::PcrLane;
     use crate::ui::seqview::Document;
 
+    #[test]
+    fn fit_label_truncates_long_labels_and_keeps_short_ones() {
+        let font = egui::FontId::proportional(12.0);
+        egui_kittest::Harness::new_ui(|ui| {
+            let painter = ui.painter().clone();
+            let width = |t: &str| {
+                painter
+                    .layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            };
+            assert_eq!(fit_label(&painter, "PCR 1", &font, 500.0), "PCR 1");
+            let long = "Una etiqueta de carril muy larga";
+            let fitted = fit_label(&painter, long, &font, 60.0);
+            assert!(fitted.ends_with('…') && fitted != long, "{fitted}");
+            assert!(width(&fitted) <= 60.0);
+        })
+        .run();
+    }
+
     fn pcr_only_document(topology: Topology) -> Document {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
         sequence.name = "Template".to_owned();

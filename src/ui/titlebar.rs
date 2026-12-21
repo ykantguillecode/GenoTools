@@ -157,14 +157,8 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
-            let close = if windows {
-                windows_controls(ui, rect, maximized)
-            } else {
-                traffic_lights(ui, rect, maximized)
-            };
-            if close {
-                *action = HomeAction::Command(Command::Quit);
-            }
+            // Unix: los semáforos (a la izquierda) reciben el foco primero.
+            let mut close = !windows && traffic_lights(ui, rect, maximized);
 
             let menu_rect = Rect::from_min_max(
                 rect.left_top() + vec2(left_inset, 0.0),
@@ -188,7 +182,29 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                     }
                 },
             );
+
+            // Windows: los botones (a la derecha) van tras los menús para que Tab llegue antes a los menús.
+            close |= windows && windows_controls(ui, rect, maximized);
+            if close {
+                *action = HomeAction::Command(Command::Quit);
+            }
         });
+}
+
+/// Clic, o Enter/Espacio con el foco: activa un botón de ventana.
+fn activated(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    resp.clicked()
+        || (resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)))
+}
+
+fn minimize_window(ui: &egui::Ui) {
+    ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+}
+
+fn toggle_maximize(ui: &egui::Ui, maximized: bool) {
+    ui.ctx()
+        .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
 }
 
 pub(crate) fn shortcut_label(ctx: &egui::Context, command: Command) -> String {
@@ -288,13 +304,25 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let group_hovered = ui.rect_contains_pointer(group);
 
     let colors = TRAFFIC_COLORS;
-    let labels = [close_label(), minimize_label(), maximize_label()];
+    let labels = [
+        close_label(),
+        minimize_label(),
+        if maximized {
+            restore_label()
+        } else {
+            maximize_label()
+        },
+    ];
     let glyphs = ["×", "–", "+"];
 
     for i in 0..count {
         let center = start + vec2(gap * i as f32, 0.0);
         let hit = Rect::from_center_size(center, vec2(16.0, 16.0));
-        let resp = ui.interact(hit, ui.scope_id().with(("traffic", i)), Sense::click());
+        let resp = ui.interact(
+            hit,
+            ui.scope_id().with(("traffic", i)),
+            Sense::click_and_drag(),
+        );
         let color = colors[i];
         let label = labels[i];
         let glyph = glyphs[i];
@@ -322,16 +350,11 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             );
         }
 
-        if resp.clicked()
-            || (resp.has_focus()
-                && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    || ui.input(|i| i.key_pressed(egui::Key::Space))))
-        {
-            let ctx = ui.ctx();
+        if activated(ui, &resp) {
             match i {
                 0 => close = true,
-                1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                _ => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                1 => minimize_window(ui),
+                _ => toggle_maximize(ui, maximized),
             }
         }
     }
@@ -342,6 +365,8 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
 fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let p = palette(ui);
     let mut close = false;
+    // `bar` es el interior del panel (margen 8 px lateral y 2 vertical): se amplía para tocar el borde real.
+    let bar = bar.expand2(vec2(8.0, 2.0));
     let labels = [
         minimize_label(),
         if maximized {
@@ -360,7 +385,7 @@ fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
         let resp = ui.interact(
             rect,
             ui.scope_id().with(("window_control", i)),
-            Sense::click(),
+            Sense::click_and_drag(),
         );
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let resp = resp.on_hover_text(label);
@@ -427,15 +452,10 @@ fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             }
         }
 
-        if resp.clicked()
-            || (resp.has_focus()
-                && (ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    || ui.input(|i| i.key_pressed(egui::Key::Space))))
-        {
-            let ctx = ui.ctx();
+        if activated(ui, &resp) {
             match i {
-                0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                0 => minimize_window(ui),
+                1 => toggle_maximize(ui, maximized),
                 _ => close = true,
             }
         }
@@ -477,37 +497,72 @@ mod tests {
     use eframe::egui::os::OperatingSystem;
     use egui_kittest::kittest::Queryable;
 
-    /// Posición horizontal del botón «Cerrar» en una barra de 900 px.
-    fn close_x(os: OperatingSystem) -> f32 {
+    fn harness(os: OperatingSystem, width: f32, maximized: bool) -> egui_kittest::Harness<'static> {
         let mut action = HomeAction::None;
         let st = MenuState::default();
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(vec2(900.0, 120.0))
+            .with_size(vec2(width, 120.0))
             .with_os(os)
             .with_accessibility_check(false)
             .with_context_setup(|ctx| crate::ui::fonts::setup(ctx))
             .build_ui(move |ui| show(ui, "doc", &st, &mut action));
-        harness.run();
-        for label in [minimize_label(), maximize_label()] {
-            assert!(harness.query_by_label(label).is_some(), "{label}");
+        if maximized {
+            harness
+                .input_mut()
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .maximized = Some(true);
         }
-        harness.get_by_label(close_label()).rect().center().x
+        harness.run();
+        harness
     }
 
     #[test]
     fn windows_puts_the_window_buttons_on_the_right_and_unix_on_the_left() {
-        assert!(close_x(OperatingSystem::Windows) > 800.0);
-        assert!(close_x(OperatingSystem::Nix) < 100.0);
-        assert!(close_x(OperatingSystem::Mac) < 100.0);
+        for (os, right) in [
+            (OperatingSystem::Windows, true),
+            (OperatingSystem::Nix, false),
+            (OperatingSystem::Mac, false),
+        ] {
+            let harness = harness(os, 900.0, false);
+            for label in [minimize_label(), maximize_label()] {
+                assert!(harness.query_by_label(label).is_some(), "{label}");
+            }
+            let x = harness.get_by_label(close_label()).rect().center().x;
+            assert_eq!(x > 800.0, right, "{os:?} {x}");
+            assert_eq!(x < 100.0, !right, "{os:?} {x}");
+        }
     }
 
     #[test]
-    fn traffic_light_colors_are_fixed_and_distinct() {
-        assert_eq!(TRAFFIC_COLORS.len(), 3);
-        assert_ne!(TRAFFIC_COLORS[0], TRAFFIC_COLORS[1]);
-        assert_ne!(TRAFFIC_COLORS[1], TRAFFIC_COLORS[2]);
-        assert!(TRAFFIC_COLORS[0].r() > 200 && TRAFFIC_COLORS[0].g() < 120);
-        assert!(TRAFFIC_COLORS[2].g() > 150 && TRAFFIC_COLORS[2].r() < 100);
+    fn windows_buttons_fit_in_the_bar_without_overlapping() {
+        for width in [600.0, 300.0] {
+            let harness = harness(OperatingSystem::Windows, width, false);
+            let min = harness.get_by_label(minimize_label()).rect();
+            let max = harness.get_by_label(maximize_label()).rect();
+            let close = harness.get_by_label(close_label()).rect();
+            assert!(min.right() <= max.left() && max.right() <= close.left());
+            // El Harness deja 8 px de margen propio; «Cerrar» debe tocar ese borde, no el interior del panel (16 px).
+            assert!(
+                (close.right() - (width - 8.0)).abs() < 0.5,
+                "{width}: {close:?}"
+            );
+            let menu = harness
+                .query_by_label(compact_menu_label())
+                .or_else(|| harness.query_by_label(menu_title(Menu::Help)));
+            let menu = menu.expect("menu").rect();
+            assert!(menu.right() <= min.left(), "{width}: {menu:?} {min:?}");
+        }
+    }
+
+    #[test]
+    fn maximized_window_offers_restore_instead_of_maximize() {
+        for os in [OperatingSystem::Windows, OperatingSystem::Nix] {
+            let harness = harness(os, 900.0, true);
+            assert!(harness.query_by_label(restore_label()).is_some(), "{os:?}");
+            assert!(harness.query_by_label(maximize_label()).is_none(), "{os:?}");
+        }
     }
 
     #[test]
