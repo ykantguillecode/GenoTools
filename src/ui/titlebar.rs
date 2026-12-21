@@ -12,9 +12,23 @@ use crate::ui::theme::spacing;
 const HEIGHT: f32 = TITLEBAR_H;
 const MENU_LEFT: f32 = 84.0;
 
-/// macOS traffic light colors from theme
-fn traffic_colors(p: &crate::ui::theme::Palette) -> [Color32; 3] {
-    [p.danger, p.warning, p.success]
+// Colores fijos de los semáforos de macOS y Linux. No salen del tema: los del tema (danger, warning, success)
+// daban tonos apagados y distintos entre claro y oscuro.
+const TRAFFIC_COLORS: [Color32; 3] = [
+    Color32::from_rgb(0xFF, 0x5F, 0x57),
+    Color32::from_rgb(0xFE, 0xBC, 0x2E),
+    Color32::from_rgb(0x28, 0xC8, 0x40),
+];
+const TRAFFIC_GLYPH: Color32 = Color32::from_rgb(0x4A, 0x2A, 0x25);
+
+/// Ancho de cada botón de ventana de Windows y color de «cerrar» al pasar el ratón.
+const WIN_BUTTON_W: f32 = 46.0;
+const WIN_CLOSE_HOVER: Color32 = Color32::from_rgb(0xE8, 0x11, 0x23);
+const WIN_CLOSE_PRESSED: Color32 = Color32::from_rgb(0xF1, 0x70, 0x7A);
+
+/// En Windows los botones de ventana van a la derecha con iconos propios; en el resto, semáforos a la izquierda.
+fn windows_chrome(ctx: &egui::Context) -> bool {
+    ctx.os() == egui::os::OperatingSystem::Windows
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +98,10 @@ pub(crate) fn maximize_label() -> &'static str {
     tr!("Maximize", "Maximizar")
 }
 
+pub(crate) fn restore_label() -> &'static str {
+    tr!("Restore", "Restaurar")
+}
+
 /// El botón rojo y File → Quit piden cerrar con `Command::Quit`.
 pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut HomeAction) {
     let p = palette(ui);
@@ -105,8 +123,12 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 )
             });
 
+            let windows = windows_chrome(ui.ctx());
+            let left_inset = if windows { spacing::SP_SM } else { MENU_LEFT };
+            let right_inset = if windows { WIN_BUTTON_W * 3.0 } else { 0.0 };
+
             let full = menus_width(ui, &MENUS.map(menu_title));
-            let compact = rect.width() < MENU_LEFT + full + spacing::SP_SM;
+            let compact = rect.width() < left_inset + right_inset + full + spacing::SP_SM;
             let used = if compact {
                 menus_width(ui, &[compact_menu_label()])
             } else {
@@ -114,13 +136,13 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
             };
 
             // El título ocupa lo que dejen libre los menús.
-            let left = rect.left() + MENU_LEFT + used + spacing::SP_LG;
-            let room = (rect.right() - spacing::SP_MD - left).min(280.0);
+            let left = rect.left() + left_inset + used + spacing::SP_LG;
+            let room = (rect.right() - right_inset - spacing::SP_MD - left).min(280.0);
             if room >= 80.0 {
                 let galley =
                     ellipsis_galley(ui, title, FontId::proportional(13.0), p.fg_muted, room);
                 let pos = egui::pos2(
-                    rect.right() - spacing::SP_MD - galley.size().x,
+                    rect.right() - right_inset - spacing::SP_MD - galley.size().x,
                     rect.center().y - galley.size().y / 2.0,
                 );
                 ui.painter().galley(pos, galley, p.fg_muted);
@@ -135,13 +157,18 @@ pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut Hom
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
-            if traffic_lights(ui, rect, maximized) {
+            let close = if windows {
+                windows_controls(ui, rect, maximized)
+            } else {
+                traffic_lights(ui, rect, maximized)
+            };
+            if close {
                 *action = HomeAction::Command(Command::Quit);
             }
 
             let menu_rect = Rect::from_min_max(
-                rect.left_top() + vec2(MENU_LEFT, 0.0),
-                rect.right_bottom() - vec2(spacing::SP_SM, 0.0),
+                rect.left_top() + vec2(left_inset, 0.0),
+                rect.right_bottom() - vec2(right_inset + spacing::SP_SM, 0.0),
             );
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -260,7 +287,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     );
     let group_hovered = ui.rect_contains_pointer(group);
 
-    let colors = traffic_colors(&p);
+    let colors = TRAFFIC_COLORS;
     let labels = [close_label(), minimize_label(), maximize_label()];
     let glyphs = ["×", "–", "+"];
 
@@ -291,7 +318,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
                 Align2::CENTER_CENTER,
                 glyph,
                 FontId::proportional(11.0),
-                p.fg,
+                TRAFFIC_GLYPH,
             );
         }
 
@@ -305,6 +332,111 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
                 0 => close = true,
                 1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
                 _ => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+            }
+        }
+    }
+    close
+}
+
+/// Botones de ventana al estilo de Windows: minimizar, maximizar o restaurar y cerrar, pegados al borde derecho.
+fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
+    let p = palette(ui);
+    let mut close = false;
+    let labels = [
+        minimize_label(),
+        if maximized {
+            restore_label()
+        } else {
+            maximize_label()
+        },
+        close_label(),
+    ];
+
+    for (i, label) in labels.into_iter().enumerate() {
+        let rect = Rect::from_min_size(
+            egui::pos2(bar.right() - WIN_BUTTON_W * (3 - i) as f32, bar.top()),
+            vec2(WIN_BUTTON_W, HEIGHT),
+        );
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with(("window_control", i)),
+            Sense::click(),
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let resp = resp.on_hover_text(label);
+
+        let is_close = i == 2;
+        let (fill, glyph) = if resp.is_pointer_button_down_on() {
+            if is_close {
+                (Some(WIN_CLOSE_PRESSED), Color32::WHITE)
+            } else {
+                (Some(p.fg.gamma_multiply(0.2)), p.fg)
+            }
+        } else if resp.hovered() {
+            if is_close {
+                (Some(WIN_CLOSE_HOVER), Color32::WHITE)
+            } else {
+                (Some(p.fg.gamma_multiply(0.12)), p.fg)
+            }
+        } else {
+            (None, p.fg)
+        };
+        if let Some(fill) = fill {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::ZERO, fill);
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(2.0),
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(1.5, p.link),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        let c = rect.center();
+        let stroke = egui::Stroke::new(1.0, glyph);
+        let painter = ui.painter();
+        match i {
+            0 => {
+                painter.line_segment([c + vec2(-5.0, 0.5), c + vec2(5.0, 0.5)], stroke);
+            }
+            1 if maximized => {
+                painter.rect_stroke(
+                    Rect::from_min_size(c + vec2(-5.0, -3.0), vec2(8.0, 8.0)),
+                    egui::CornerRadius::ZERO,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment([c + vec2(-3.0, -3.0), c + vec2(-3.0, -5.0)], stroke);
+                painter.line_segment([c + vec2(-3.0, -5.0), c + vec2(5.0, -5.0)], stroke);
+                painter.line_segment([c + vec2(5.0, -5.0), c + vec2(5.0, 3.0)], stroke);
+                painter.line_segment([c + vec2(5.0, 3.0), c + vec2(3.0, 3.0)], stroke);
+            }
+            1 => {
+                painter.rect_stroke(
+                    Rect::from_center_size(c, vec2(10.0, 10.0)),
+                    egui::CornerRadius::ZERO,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            _ => {
+                painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
+                painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
+            }
+        }
+
+        if resp.clicked()
+            || (resp.has_focus()
+                && (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    || ui.input(|i| i.key_pressed(egui::Key::Space))))
+        {
+            let ctx = ui.ctx();
+            match i {
+                0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                _ => close = true,
             }
         }
     }
@@ -343,6 +475,40 @@ pub fn dialog_header(ui: &mut egui::Ui, title: &str) -> bool {
 mod tests {
     use super::*;
     use eframe::egui::os::OperatingSystem;
+    use egui_kittest::kittest::Queryable;
+
+    /// Posición horizontal del botón «Cerrar» en una barra de 900 px.
+    fn close_x(os: OperatingSystem) -> f32 {
+        let mut action = HomeAction::None;
+        let st = MenuState::default();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 120.0))
+            .with_os(os)
+            .with_accessibility_check(false)
+            .with_context_setup(|ctx| crate::ui::fonts::setup(ctx))
+            .build_ui(move |ui| show(ui, "doc", &st, &mut action));
+        harness.run();
+        for label in [minimize_label(), maximize_label()] {
+            assert!(harness.query_by_label(label).is_some(), "{label}");
+        }
+        harness.get_by_label(close_label()).rect().center().x
+    }
+
+    #[test]
+    fn windows_puts_the_window_buttons_on_the_right_and_unix_on_the_left() {
+        assert!(close_x(OperatingSystem::Windows) > 800.0);
+        assert!(close_x(OperatingSystem::Nix) < 100.0);
+        assert!(close_x(OperatingSystem::Mac) < 100.0);
+    }
+
+    #[test]
+    fn traffic_light_colors_are_fixed_and_distinct() {
+        assert_eq!(TRAFFIC_COLORS.len(), 3);
+        assert_ne!(TRAFFIC_COLORS[0], TRAFFIC_COLORS[1]);
+        assert_ne!(TRAFFIC_COLORS[1], TRAFFIC_COLORS[2]);
+        assert!(TRAFFIC_COLORS[0].r() > 200 && TRAFFIC_COLORS[0].g() < 120);
+        assert!(TRAFFIC_COLORS[2].g() > 150 && TRAFFIC_COLORS[2].r() < 100);
+    }
 
     #[test]
     fn redo_shows_both_shortcuts() {
