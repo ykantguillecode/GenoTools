@@ -31,6 +31,22 @@ pub(super) fn startup_window_size(monitor: egui::Vec2) -> egui::Vec2 {
 }
 
 impl GenoTools {
+    /// Los demás documentos nucleotídicos (candidatos a cDNA), sin copiar residuos.
+    fn other_nucleotide_docs(&self) -> impl Iterator<Item = &Document> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, tab)| match tab {
+                Tab::Sequence(d)
+                    if i != self.active
+                        && d.data.sequence.kind != crate::model::SeqKind::Protein =>
+                {
+                    Some(&**d)
+                }
+                _ => None,
+            })
+    }
+
     pub(super) fn menu_state(&self) -> MenuState<'_> {
         let document = match self.tabs.get(self.active) {
             Some(Tab::Sequence(document)) => Some(document),
@@ -67,15 +83,7 @@ impl GenoTools {
                 .iter()
                 .filter(|tab| matches!(tab, Tab::SequencingResults(_)))
                 .count(),
-            other_nucleotide_docs: self
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|&(i, tab)| {
-                    i != self.active
-                        && matches!(tab, Tab::Sequence(d) if d.data.sequence.kind != crate::model::SeqKind::Protein)
-                })
-                .count(),
+            other_nucleotide_docs: self.other_nucleotide_docs().count(),
             pcr_panel_open: document.is_some_and(|doc| doc.view.pcr_panel_open),
             gel_panel_open: document.is_some_and(|doc| doc.view.gel_panel_open),
             info_panel_open: document.is_some_and(|doc| doc.view.info_panel_open),
@@ -987,20 +995,12 @@ impl eframe::App for GenoTools {
 
             HomeAction::Command(Command::AlignCdna) => {
                 let others = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, _)| i != self.active)
-                    .filter_map(|(_, tab)| match tab {
-                        Tab::Sequence(d)
-                            if d.data.sequence.kind != crate::model::SeqKind::Protein =>
-                        {
-                            Some((
-                                d.data.sequence.name.clone(),
-                                d.data.sequence.residues.clone(),
-                            ))
-                        }
-                        _ => None,
+                    .other_nucleotide_docs()
+                    .map(|d| {
+                        (
+                            d.data.sequence.name.clone(),
+                            d.data.sequence.residues.clone(),
+                        )
                     })
                     .collect();
                 if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
@@ -1142,10 +1142,7 @@ impl eframe::App for GenoTools {
         if let Some(features) = crate::ui::splice_dialog::show(&ctx, &mut self.splice_dialog)
             && let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active)
         {
-            let added = features
-                .into_iter()
-                .filter(|f| document.add_annotation(f.clone()))
-                .count();
+            let added = document.add_annotations(features);
             self.notice = Some(trn!(
                 added,
                 "{} exon annotated.",
