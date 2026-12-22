@@ -924,8 +924,8 @@ mod tests {
     fn hairpin_table_is_oligo_loop_dg() {
         let p = Params::dna(37.0);
         assert_eq!((p.hairpin[3], p.hairpin[10]), (350, 460));
-        for n in 3..=60 {
-            assert_eq!(p.hairpin[n], (loop_dg(n) * 100.0).round() as i32, "n={n}");
+        for (n, &dg) in p.hairpin.iter().enumerate().take(61).skip(3) {
+            assert_eq!(dg, (loop_dg(n) * 100.0).round() as i32, "n={n}");
         }
     }
 

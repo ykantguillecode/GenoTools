@@ -609,8 +609,8 @@ impl ChromatogramViewer {
         let seq_end = sequence_block.end.min(self.quality_scores.len());
         let bar_width = (metrics.cw * 0.8).max(0.5);
 
-        for base_idx in seq_start..seq_end {
-            let quality = self.quality_scores[base_idx];
+        let visible = self.quality_scores.iter().enumerate();
+        for (base_idx, &quality) in visible.take(seq_end).skip(seq_start) {
             let x = sequence_block.x_of(base_idx);
             let bar_height =
                 (quality as f32 / 40.0).clamp(0.0, 1.0) * (rect.height() - 2.0).max(1.0);
