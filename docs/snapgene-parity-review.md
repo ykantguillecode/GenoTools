@@ -211,3 +211,13 @@ Sigue sin hacerse, con el motivo verificado: apilamiento coaxial, reparto óptim
 # Estado tras la fase 18 (parcial)
 
 Hecho: el plegamiento de ARN ya incluye d3, apilamiento coaxial (plano y con mismatch), asimetría media y strain del multibucle (estos dos tras el DP, no guían la búsqueda); alternativas en paralelo (ARN 400 nt con alternativas 1,2 s, antes 3,8 s; MFE de 3000 nt: ARN 25,3 s, ADN 47,3 s); ventana principal redondeada (solo en tiempo de ejecución). Sigue fuera: motivo GU especial, sales y otras temperaturas, pseudonudos y las coordenadas f64 (parte B de `docs/phase18-fold-coord-plan.md`).
+
+# Cierre (2026-12-22)
+
+Estado de la lista de paridad tras las fases 14 a 18 y la beta 1 (`v1.0.0-beta.1`). Por decisión del dueño («si no encuentras lo que falta en línea, guárdalo en un .md y dalo por finalizado»), los puntos siguientes se dan por **cerrados sin implementar**. Se buscaron en línea y no hay fuente utilizable; el detalle de cada intento está en `docs/phase18-online-search.md`:
+
+- **Importadores binarios propietarios** (Clone Manager, Vector NTI, MacVector, Geneious, Lasergene, Sequencher, pDRAW32, CLC, Benchling): sin muestras ni especificación pública. Sí se implementaron `.gck` y `.xdna`/`.xprt`.
+- **Escaleras NEB 1 kb / 100 bp, Bio-Rad EZ Load:** las hojas de NEB y Bio-Rad devuelven HTTP 403. Las escaleras siguen en el código con fuente secundaria declarada (`shortcut:`).
+- **Sensibilidad a metilación (Dam/Dcm/CpG) y proveedores de fábrica:** ninguna fuente descargable; REBASE no aclara si sus datos pueden ir en un repositorio GPL. Siguen vacíos de fábrica y editables por el usuario.
+
+Lo demás de la lista está hecho o descartado a propósito, con su límite declarado en el código (`shortcut:`).
