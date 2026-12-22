@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn unreadable_user_files_become_visible_warnings() {
-        let dir = std::env::temp_dir().join(format!("genotools-features-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas-features-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("broken.json"), "{").unwrap();
 

@@ -19,6 +19,7 @@ pub use grsx::{AncestorBlob, StoredDocument, WorkspaceState};
 pub use save::{SessionSaveError, save_session};
 
 /// Identificador actual del formato de sesión.
+// el nombre del formato es histórico (proyecto GenoTools); no cambiarlo: rompería la lectura de .grsx existentes
 pub const SESSION_FORMAT: &str = "genotools-session";
 
 /// Identificador usado por versiones anteriores; se acepta al cargar para no

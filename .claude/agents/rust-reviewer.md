@@ -1,6 +1,6 @@
 ---
 name: rust-reviewer
-description: Revisa el diff de GenoTools buscando errores de coordenadas, panics y cambios de formato de sesión. Solo lectura.
+description: Revisa el diff de Salas buscando errores de coordenadas, panics y cambios de formato de sesión. Solo lectura.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---

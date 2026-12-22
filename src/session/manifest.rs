@@ -52,7 +52,7 @@ impl SessionManifest {
             created_at,
             modified_at,
 
-            application: "GenoTools".to_owned(),
+            application: "Salas".to_owned(),
 
             documents: Vec::new(),
 

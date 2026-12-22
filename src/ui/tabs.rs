@@ -3,7 +3,7 @@ use crate::ui::layout::{DOC_TABS_H, SMALL_BUTTON, svg_button};
 use crate::ui::theme::{palette, spacing};
 use eframe::egui;
 
-use crate::ui::app::{GenoTools, Tab};
+use crate::ui::app::{Salas, Tab};
 use crate::ui::commands::Command;
 use crate::ui::commands::HomeAction;
 
@@ -11,7 +11,7 @@ pub(crate) fn all_tabs_label() -> &'static str {
     tr!("All tabs", "Todas las pestañas")
 }
 
-fn title(app: &GenoTools, i: usize) -> String {
+fn title(app: &Salas, i: usize) -> String {
     // Respaldo para una pestaña que aún no está en la caché.
     app.tab_titles
         .get(i)
@@ -26,7 +26,7 @@ fn close_button(ui: &mut egui::Ui, label: &str) -> bool {
 }
 
 /// Lista de pestañas para cuando no caben en la barra.
-fn overflow_menu(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+fn overflow_menu(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (i, tab) in app.tabs.iter().enumerate() {
             ui.horizontal(|ui| {
@@ -50,7 +50,7 @@ fn overflow_menu(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     });
 }
 
-fn strip(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+fn strip(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     let p = palette(ui);
     let last_active_id = ui.make_persistent_id("tabs_last_active");
     let overflow_id = ui.make_persistent_id("tabs_overflow");
@@ -139,7 +139,7 @@ fn strip(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
 }
 
 /// Pestañas de documento, solo sobre el área de documentos.
-pub fn show(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+pub fn show(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     let frame = egui::Frame::new()
         .fill(palette(ui).bg)
         .inner_margin(egui::Margin::symmetric(spacing::SP_SM as i8, 0));

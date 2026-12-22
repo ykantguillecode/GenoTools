@@ -1,4 +1,4 @@
-use crate::ui::app::{GenoTools, Tab};
+use crate::ui::app::{Salas, Tab};
 use crate::ui::commands::{Command, HomeAction};
 use crate::ui::components::help_text;
 use crate::ui::icons;
@@ -24,7 +24,7 @@ pub fn file_name(p: &Path) -> String {
 }
 
 /// Menú de la pestaña activa: pertenencia a cada colección y colección nueva.
-pub fn collection_menu(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+pub fn collection_menu(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     let Some(Tab::Sequence(document)) = app.tabs.get(app.active) else {
         return;
     };
@@ -56,7 +56,7 @@ pub fn collection_menu(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeActi
 
 /// Colecciones: etiquetas de los documentos abiertos. No se pinta mientras
 /// no haya ninguna (la primera se crea en el menú contextual de la pestaña).
-pub fn collections_section(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+pub fn collections_section(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     let names = app.collection_names();
     let active = match app.tabs.get(app.active) {
         Some(Tab::Sequence(document)) => Some(document),
@@ -121,7 +121,7 @@ pub fn collections_section(ui: &mut egui::Ui, app: &GenoTools, action: &mut Home
     ui.add_space(spacing::SP_SM);
 }
 
-pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+pub fn project_panel(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     collections_section(ui, app, action);
     let Some(folder) = &app.project_folder else {
         ui.add_space(spacing::SP_SM);
@@ -143,7 +143,7 @@ pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction
     folder_view(ui, app, folder, action);
 }
 
-fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut HomeAction) {
+fn folder_view(ui: &mut egui::Ui, app: &Salas, folder: &Path, action: &mut HomeAction) {
     // Texto del buscador, guardado en la memoria temporal de egui
     let search_id = ui.make_persistent_id("project_search");
     let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
@@ -259,7 +259,7 @@ fn folder_view(ui: &mut egui::Ui, app: &GenoTools, folder: &Path, action: &mut H
 const TWO_COLUMNS_FROM: f32 = 760.0;
 
 /// Página de inicio: acciones para abrir y lo abierto recientemente.
-pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+pub fn content(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         let two = ui.available_width() >= TWO_COLUMNS_FROM;
         let width = ui.available_width().min(if two { 880.0 } else { 480.0 });
@@ -289,7 +289,7 @@ pub fn content(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
     });
 }
 
-fn header(ui: &mut egui::Ui, app: &GenoTools) {
+fn header(ui: &mut egui::Ui, app: &Salas) {
     let muted = palette(ui).fg_muted;
     let title = |text: String| {
         RichText::new(text)
@@ -307,10 +307,10 @@ fn header(ui: &mut egui::Ui, app: &GenoTools) {
             ui.add(
                 egui::Image::new(icons::logo())
                     .fit_to_exact_size(egui::Vec2::splat(44.0))
-                    .alt_text(tr!("GenoTools logo", "Logotipo de GenoTools")),
+                    .alt_text(tr!("Salas logo", "Logotipo de Salas")),
             );
             ui.vertical(|ui| {
-                ui.label(title("GenoTools".to_owned()));
+                ui.label(title("Salas".to_owned()));
                 let version = env!("CARGO_PKG_VERSION");
                 ui.label(
                     RichText::new(trf!("Version {version}", "Versión {version}")).color(muted),
@@ -320,7 +320,7 @@ fn header(ui: &mut egui::Ui, app: &GenoTools) {
     }
 }
 
-fn open_actions(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+fn open_actions(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     section_header(ui, tr!("Open", "Abrir"));
     ui.add_space(spacing::SP_XS);
     for command in [
@@ -345,7 +345,7 @@ fn recent_row(ui: &mut egui::Ui, path: &Path) -> bool {
     activated(&response)
 }
 
-fn recent(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+fn recent(ui: &mut egui::Ui, app: &Salas, action: &mut HomeAction) {
     if app.recent_files.is_empty()
         && app.recent_sessions.is_empty()
         && app.recent_projects.is_empty()

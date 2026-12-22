@@ -30,7 +30,7 @@ pub(super) fn startup_window_size(monitor: egui::Vec2) -> egui::Vec2 {
     egui::vec2((monitor.x * 0.90).max(900.0), (monitor.y * 0.90).max(600.0))
 }
 
-impl GenoTools {
+impl Salas {
     /// Los demás documentos nucleotídicos (candidatos a cDNA), sin copiar residuos.
     fn other_nucleotide_docs(&self) -> impl Iterator<Item = &Document> {
         self.tabs
@@ -392,7 +392,7 @@ impl GenoTools {
     }
 }
 
-impl eframe::App for GenoTools {
+impl eframe::App for Salas {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         // Ventana redondeada: las esquinas fuera del radio deben quedar transparentes.
         // shortcut: sin compositor en Linux esas esquinas salen negras, añadir detección si molesta.
@@ -435,11 +435,11 @@ impl eframe::App for GenoTools {
             .tab_titles
             .get(self.active)
             .cloned()
-            .unwrap_or_else(|| "GenoTools".to_owned());
+            .unwrap_or_else(|| "Salas".to_owned());
         let window_title = if matches!(self.tabs.get(self.active), Some(Tab::Home)) {
-            "GenoTools".to_owned()
+            "Salas".to_owned()
         } else {
-            format!("{active_title} — GenoTools")
+            format!("{active_title} — Salas")
         };
 
         if self.window_title != window_title {
@@ -920,7 +920,7 @@ impl eframe::App for GenoTools {
             HomeAction::Command(Command::OpenSession) => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
-                        tr!("GenoTools session", "Sesión de GenoTools"),
+                        tr!("Salas session", "Sesión de Salas"),
                         &[crate::session::SESSION_EXTENSION],
                     )
                     .pick_file()

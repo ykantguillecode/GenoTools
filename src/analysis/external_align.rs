@@ -83,7 +83,7 @@ impl TempDir {
     fn new() -> Result<Self, String> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "genotools-align-{}-{}",
+            "salas-align-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -244,8 +244,7 @@ mod tests {
     use crate::model::SeqKind;
 
     fn temp(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("genotools-ea-test-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas-ea-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

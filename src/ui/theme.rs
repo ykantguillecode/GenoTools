@@ -196,7 +196,7 @@ pub fn system_theme_fallback() -> egui::Theme {
 #[cfg(target_os = "linux")]
 pub fn watch_system_theme(ctx: egui::Context) {
     let _ = std::thread::Builder::new()
-        .name("genotools-theme-watcher".to_owned())
+        .name("salas-theme-watcher".to_owned())
         .spawn(move || {
             // Close the small race between startup detection and subscription.
             if let Ok(mode) = dark_light::detect() {

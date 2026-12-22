@@ -25,7 +25,7 @@ fn create_label() -> &'static str {
 }
 
 /// Sal del id raíz del modal; constante para conservar la identidad entre frames.
-const MODAL_ID_SALT: &str = "genotools.recombination.modal";
+const MODAL_ID_SALT: &str = "salas.recombination.modal";
 
 fn modal_id() -> egui::Id {
     egui::Id::NULL.with(MODAL_ID_SALT)
@@ -58,8 +58,8 @@ impl Mode {
                 "Gateway: el vector circular y el inserto llevan cada uno un par de sitios att. El par se intercambia en el núcleo compartido y da el clon y el subproducto. Los sitios att se leen de las anotaciones llamadas attB1…attR4; la tabla de secuencias incluida está vacía hoy."
             ),
             Self::TaGc => tr!(
-                "TA/GC: both documents are linear. GenoTools adds the single 3' T (vector) and A (insert), or G and C, then ligates both orientations into one circular product.",
-                "TA/GC: ambos documentos son lineales. GenoTools añade la cola 3' de una base, T (vector) y A (inserto), o G y C, y liga las dos orientaciones en un producto circular."
+                "TA/GC: both documents are linear. Salas adds the single 3' T (vector) and A (insert), or G and C, then ligates both orientations into one circular product.",
+                "TA/GC: ambos documentos son lineales. Salas añade la cola 3' de una base, T (vector) y A (inserto), o G y C, y liga las dos orientaciones en un producto circular."
             ),
             Self::Topo => tr!(
                 "TOPO: both documents are linear. TOPO TA joins a 3' T vector to an A-tailed insert, blunt TOPO joins blunt ends, and directional TOPO needs the insert to start with CACC so it goes in one orientation only.",

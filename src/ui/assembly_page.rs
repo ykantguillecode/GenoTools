@@ -52,7 +52,7 @@ const DEFAULT_DESIGNED_OVERLAP: usize = 20;
 
 /// Sal del id raíz del modal. Es constante para conservar la identidad de
 /// la ventana entre frames y no depender de la pila de widgets.
-const MODAL_ID_SALT: &str = "genotools.overlap-assembly.modal";
+const MODAL_ID_SALT: &str = "salas.overlap-assembly.modal";
 
 fn modal_id() -> egui::Id {
     egui::Id::NULL.with(MODAL_ID_SALT)

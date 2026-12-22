@@ -31,7 +31,7 @@ jobs:
           APPIMAGETOOL="$RUNNER_TEMP/appimagetool" packaging/build-linux.sh
 
       - name: Check the rpm installs on Fedora
-        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -c 'dnf install -y /dist/*.rpm && ! ldd /usr/bin/genotools | grep "not found"'
+        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -c 'dnf install -y /dist/*.rpm && ! ldd /usr/bin/salas | grep "not found"'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -69,13 +69,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           # ICO con el PNG de 256 px dentro: cabecera de 22 bytes + PNG.
-          $png = [IO.File]::ReadAllBytes("assets/logo/genotools-256.png")
+          $png = [IO.File]::ReadAllBytes("assets/logo/salas-256.png")
           $head = [byte[]](0,0,1,0,1,0, 0,0,0,0,1,0,32,0) + [BitConverter]::GetBytes([int]$png.Length) + [BitConverter]::GetBytes([int]22)
-          [IO.File]::WriteAllBytes("$PWD/dist/genotools.ico", [byte[]]($head + $png))
+          [IO.File]::WriteAllBytes("$PWD/dist/salas.ico", [byte[]]($head + $png))
           $find = { Get-ChildItem "${env:ProgramFiles(x86)}/Inno Setup*/ISCC.exe", "$env:ProgramFiles/Inno Setup*/ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
           if (-not (& $find)) { choco install innosetup -y --no-progress }
           $version = (Select-String '^version = "(.*)"' Cargo.toml).Matches[0].Groups[1].Value
-          & (& $find) "/DVersion=$version" packaging/genotools.iss
+          & (& $find) "/DVersion=$version" packaging/salas.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
@@ -96,4 +96,4 @@ jobs:
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "GenoTools ${GITHUB_REF_NAME#v}" --generate-notes --prerelease --verify-tag
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Salas ${GITHUB_REF_NAME#v}" --generate-notes --prerelease --verify-tag

@@ -14,13 +14,15 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 dpkg-deb -x dist/*.deb "$WORK/AppDir"
 
-cat > "$WORK/genotools.spec" <<SPEC
-Name: genotools
+cat > "$WORK/salas.spec" <<SPEC
+Name: salas
 Version: ${VERSION/-/\~}
 Release: 1
 Summary: Sequence analysis and molecular cloning
 License: GPL-3.0-or-later
-URL: https://github.com/ykantguillecode/GenoTools
+URL: https://github.com/ykantguillecode/Salas
+Obsoletes: genotools
+Conflicts: genotools
 # Se cargan con dlopen: rpmbuild no las detecta.
 Recommends: xdg-desktop-portal libwayland-client libxkbcommon libxkbcommon-x11 libX11 vulkan-loader mesa-libGL
 
@@ -34,18 +36,18 @@ Desktop application to analyse and clone DNA, RNA and protein sequences.
 cp -a $WORK/AppDir/. %{buildroot}/
 
 %files
-/usr/bin/genotools
-/usr/share/applications/genotools.desktop
-/usr/share/icons/hicolor/256x256/apps/genotools.png
-/usr/share/icons/hicolor/scalable/apps/genotools.svg
-/usr/share/doc/genotools
+/usr/bin/salas
+/usr/share/applications/salas.desktop
+/usr/share/icons/hicolor/256x256/apps/salas.png
+/usr/share/icons/hicolor/scalable/apps/salas.svg
+/usr/share/doc/salas
 SPEC
 rpmbuild -bb --define "_topdir $WORK/rpm" --define "_rpmdir $ROOT/dist" \
-    --define "_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm" "$WORK/genotools.spec"
+    --define "_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm" "$WORK/salas.spec"
 
 # shortcut: el AppImage no incluye bibliotecas (usa las del sistema); linuxdeploy si falla en alguna distro.
-ln -s usr/bin/genotools "$WORK/AppDir/AppRun"
-cp packaging/genotools.desktop assets/logo/genotools-256.png "$WORK/AppDir/"
-mv "$WORK/AppDir/genotools-256.png" "$WORK/AppDir/genotools.png"
-ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run "$WORK/AppDir" "dist/GenoTools-$VERSION-x86_64.AppImage"
+ln -s usr/bin/salas "$WORK/AppDir/AppRun"
+cp packaging/salas.desktop assets/logo/salas-256.png "$WORK/AppDir/"
+mv "$WORK/AppDir/salas-256.png" "$WORK/AppDir/salas.png"
+ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run "$WORK/AppDir" "dist/Salas-$VERSION-x86_64.AppImage"
 ls -l dist

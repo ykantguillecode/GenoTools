@@ -5,7 +5,7 @@ use crate::model::DocumentData;
 use crate::model::provenance::{ParentRef, fingerprint, parent_refs};
 use crate::session::AncestorBlob;
 
-impl GenoTools {
+impl Salas {
     /// Rellena el `uid` de cada padre con el de un documento abierto de igual huella.
     ///
     /// shortcut: two open documents with identical residues resolve to the first match;

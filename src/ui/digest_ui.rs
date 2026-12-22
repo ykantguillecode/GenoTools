@@ -555,7 +555,7 @@ pub(crate) fn enzymes_page(
 
 /// Texto plano: un comentario con el nombre y una enzima por línea.
 fn set_to_text(set: &EnzymeSet) -> String {
-    let mut text = format!("# GenoTools enzyme set: {}\n", set.name);
+    let mut text = format!("# Salas enzyme set: {}\n", set.name);
     for name in &set.enzymes {
         text.push_str(name);
         text.push('\n');
@@ -1330,8 +1330,8 @@ pub(crate) fn enzyme_info_note(name: &str) -> String {
             text.push_str(&parts.join("\n"));
             text.push('\n');
             text.push_str(tr!(
-                "(user-entered data, not verified by GenoTools)",
-                "(datos del usuario, no verificados por GenoTools)"
+                "(user-entered data, not verified by Salas)",
+                "(datos del usuario, no verificados por Salas)"
             ));
         }
     }
@@ -1862,7 +1862,7 @@ mod tests {
             enzymes: vec!["EcoRI".to_owned(), "BamHI".to_owned()],
         };
         let text = set_to_text(&set);
-        assert!(text.starts_with("# GenoTools enzyme set: mine\n"));
+        assert!(text.starts_with("# Salas enzyme set: mine\n"));
         assert_eq!(parse_set_text(&text), (set.enzymes, vec![]));
     }
 

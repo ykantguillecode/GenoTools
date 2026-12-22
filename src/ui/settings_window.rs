@@ -67,12 +67,12 @@ impl Section {
                 "Tus propios tipos de feature y sus colores. Un tipo que ya existe cambia su color en todas partes."
             ),
             Self::Gel => tr!(
-                "Your own gel ladders (2 to 40 band sizes in bp, separated by commas). GenoTools ships no ladder beyond the built-in ones: copy the sizes from your supplier's data sheet.",
-                "Tus propios marcadores de gel (de 2 a 40 tamaños de banda en pb, separados por comas). GenoTools no incluye más marcadores que los integrados: copia los tamaños de la hoja de datos de tu proveedor."
+                "Your own gel ladders (2 to 40 band sizes in bp, separated by commas). Salas ships no ladder beyond the built-in ones: copy the sizes from your supplier's data sheet.",
+                "Tus propios marcadores de gel (de 2 a 40 tamaños de banda en pb, separados por comas). Salas no incluye más marcadores que los integrados: copia los tamaños de la hoja de datos de tu proveedor."
             ),
             Self::Enzymes => tr!(
-                "Suppliers, buffer, temperature, star activity and methylation sensitivity for the enzymes you use. Empty by default: GenoTools ships none of this data, so it is only what you type.",
-                "Proveedores, buffer, temperatura, actividad estrella y sensibilidad a metilación de las enzimas que uses. Vacío de fábrica: GenoTools no incluye estos datos, solo lo que tú escribas."
+                "Suppliers, buffer, temperature, star activity and methylation sensitivity for the enzymes you use. Empty by default: Salas ships none of this data, so it is only what you type.",
+                "Proveedores, buffer, temperatura, actividad estrella y sensibilidad a metilación de las enzimas que uses. Vacío de fábrica: Salas no incluye estos datos, solo lo que tú escribas."
             ),
             Self::NewSequences | Self::Primers => tr!(
                 "Used for sequences you create or open from now on. Open sequences keep their own settings (Display menu).",

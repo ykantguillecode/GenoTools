@@ -7,7 +7,7 @@ use crate::ui::sequencing_dialog;
 use crate::ui::sequencing_results_page::SequencingResultsState;
 use crate::ui::window_frame::WindowFrame;
 
-impl GenoTools {
+impl Salas {
     pub(super) fn request_close(&mut self, index: usize) {
         if self.tabs.get(index).is_some_and(Tab::is_dirty) {
             self.pending_close = Some(index);

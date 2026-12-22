@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_dat_file_that_is_not_uniprot_is_unsupported() {
-        let dir = std::env::temp_dir().join(format!("genotools_dat_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_dat_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("x.dat");
         std::fs::write(&path, "just some data\n1 2 3\n").unwrap();
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_uniprot_dat_file_with_a_bom_is_read() {
-        let dir = std::env::temp_dir().join(format!("genotools_bom_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_bom_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("x.dat");
         let entry = "\u{feff}ID   TEST_HUMAN              Reviewed;          10 AA.\nAC   P12345;\nSQ   SEQUENCE   10 AA;  1000 MW;  0000 CRC64;\n     MKTAYIAKQR\n//\n";
@@ -312,7 +312,7 @@ mod tests {
         for ext in ["gck", "xdna", "xprt"] {
             assert!(all.contains(&ext), "{ext}");
         }
-        let dir = std::env::temp_dir().join(format!("genotools_xdna_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_xdna_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("my plasmid.xdna");
         let mut bytes = vec![0u8; 112];
@@ -342,7 +342,7 @@ mod tests {
 
     #[test]
     fn dna_import_uses_file_stem_as_name() {
-        let dir = std::env::temp_dir().join(format!("genotools_dna_stem_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_dna_stem_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("my construct.dna");
         let mut bytes = packet(0x09, b"SnapGene\0\x01\0\x0f\0\x14");
@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn ape_extension_opens_as_genbank() {
         assert!(openable_extensions().contains(&"ape"));
-        let dir = std::env::temp_dir().join(format!("genotools_ape_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_ape_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.ape");
         std::fs::write(
@@ -377,7 +377,7 @@ mod tests {
         // corren en paralelo y compartirían carpeta.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "genotools_primers_{}_{ext}_{}_{}",
+            "salas_primers_{}_{ext}_{}_{}",
             std::process::id(),
             primers.len(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

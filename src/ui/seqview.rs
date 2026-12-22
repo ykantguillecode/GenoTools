@@ -367,7 +367,7 @@ impl Document {
     /// Documento leído desde un formato de secuencia.
     ///
     /// Establece como referencia el contenido importado.
-    /// Esto no lo convierte en un archivo nativo de GenoTools.
+    /// Esto no lo convierte en un archivo nativo de Salas.
     pub fn from_import(imported: crate::formats::ImportedSequence, source: PathBuf) -> Self {
         let mut data = DocumentData::new(imported.sequence);
         data.reaction = settings::current().reaction;

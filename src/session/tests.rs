@@ -27,7 +27,7 @@ fn temporary_directory() -> PathBuf {
 
     let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
     let directory =
-        std::env::temp_dir().join(format!("genotools-session-it-{}-{id}", std::process::id(),));
+        std::env::temp_dir().join(format!("salas-session-it-{}-{id}", std::process::id(),));
 
     std::fs::create_dir_all(&directory).unwrap();
 
@@ -104,7 +104,7 @@ fn pcr_provenance(document: &Document) -> Provenance {
 
     Provenance::Pcr(PcrProvenance {
         created_at: "2026-01-01T00:00:00Z".to_owned(),
-        application: "GenoTools-test".to_owned(),
+        application: "Salas-test".to_owned(),
         template: TemplateRef::new(sequence, None),
         forward: PrimerRef::new(forward, Some((0, Strand::Forward)), &[]),
         reverse: PrimerRef::new(reverse, Some((12, Strand::Reverse)), &[]),
@@ -1341,7 +1341,7 @@ fn ancestors_are_embedded_once_per_uid() {
     let path = directory.join("once.grsx");
 
     // Dos productos del mismo padre cerrado: un solo blob en el cierre.
-    let mut app = crate::ui::app::GenoTools::for_tests();
+    let mut app = crate::ui::app::Salas::for_tests();
     app.ancestors
         .insert("p".to_owned(), lineage_node("p", Some("p"), None));
 
@@ -1375,7 +1375,7 @@ fn ancestor_without_a_uid_is_skipped_and_the_session_opens() {
     let directory = temporary_directory();
     let path = directory.join("nouid.grsx");
 
-    let mut app = crate::ui::app::GenoTools::for_tests();
+    let mut app = crate::ui::app::Salas::for_tests();
     let mut leaf = Document::from_data(lineage_node("leaf", Some("leaf"), None));
     leaf.data.parents.push(crate::model::provenance::ParentRef {
         uid: None,
@@ -1440,7 +1440,7 @@ fn trimming_to_depth_one_shrinks_the_grsx() {
     let path = directory.join("trim.grsx");
 
     // tpl -> amp -> cl -> gg, con todos los ancestros cerrados.
-    let mut app = crate::ui::app::GenoTools::for_tests();
+    let mut app = crate::ui::app::Salas::for_tests();
     app.ancestors
         .insert("tpl".to_owned(), lineage_node("tpl", Some("tpl"), None));
     app.ancestors.insert(
@@ -1455,7 +1455,7 @@ fn trimming_to_depth_one_shrinks_the_grsx() {
         )));
     app.active = app.tabs.len() - 1;
 
-    let save = |app: &crate::ui::app::GenoTools| {
+    let save = |app: &crate::ui::app::Salas| {
         let documents: Vec<&Document> = app
             .tabs
             .iter()

@@ -2,7 +2,7 @@
 
 ## Project
 
-**GenoTools** is a Rust desktop application for editing and analyzing biological sequences.
+**Salas** is a Rust desktop application for editing and analyzing biological sequences.
 
 It uses Rust, `eframe`/`egui`, `serde`/`serde_json`, `zip`, `rfd`, and `image`.
 

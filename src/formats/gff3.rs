@@ -214,7 +214,7 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
     }
 
     // shortcut: ranges keep file order; a file listing a reverse-strand feature's lines in
-    // another order than GenoTools writes them is read as-is, revisit if a tool needs it.
+    // another order than Salas writes them is read as-is, revisit if a tool needs it.
     let mut groups: HashMap<(usize, String), usize> = HashMap::new();
     for l in &lines {
         let Some(&si) = index.get(&l.seqid) else {
@@ -481,7 +481,7 @@ b\t.\tregion\t1\t4\t.\t+\t.\tID=b;Is_circular=true\n\
     fn truncated_gff3_never_panics() {
         let text = "##gff-version 3\n\
 ##sequence-region x 1 8\n\
-x\tGenoTools\tgene\t1\t3\t.\t+\t.\tID=f1;Name=caf%C3%A9é;note=a%2Cb%\n\
+x\tSalas\tgene\t1\t3\t.\t+\t.\tID=f1;Name=caf%C3%A9é;note=a%2Cb%\n\
 ##FASTA\n>x é desc\nACGTACGT\n";
         for (i, _) in text.char_indices().chain([(text.len(), ' ')]) {
             let _ = parse(&text[..i]);

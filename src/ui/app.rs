@@ -155,7 +155,7 @@ impl Tab {
     }
 }
 
-pub struct GenoTools {
+pub struct Salas {
     pub project_folder: Option<PathBuf>,
     pub recent_files: Vec<PathBuf>,
     pub recent_projects: Vec<PathBuf>,
@@ -318,7 +318,7 @@ impl AutosaveBuild {
 const AUTOSAVE_BACKOFF_INITIAL: Duration = Duration::from_secs(30);
 const AUTOSAVE_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
-impl GenoTools {
+impl Salas {
     /// Pestaña actual del documento `id`, si sigue abierto.
     pub(crate) fn document_index(&self, id: DocId) -> Option<usize> {
         self.tabs
@@ -443,13 +443,13 @@ fn test_autosave_path() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     std::env::temp_dir().join(format!(
-        "genotools-test-recovery-{}-{}.grsx",
+        "salas-test-recovery-{}-{}.grsx",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed),
     ))
 }
 
-impl Default for GenoTools {
+impl Default for Salas {
     fn default() -> Self {
         Self {
             recent_files: load_list(RECENT_FILES),

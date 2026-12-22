@@ -703,7 +703,7 @@ mod tests {
             })
             .collect();
         let path = std::env::temp_dir().join(format!(
-            "genotools-codon-tools-{}-{name}.txt",
+            "salas-codon-tools-{}-{name}.txt",
             std::process::id()
         ));
         std::fs::write(&path, text).expect("write table");
@@ -730,9 +730,9 @@ mod tests {
     #[test]
     fn import_rejects_an_unreadable_file() {
         reset_settings();
-        let missing = std::env::temp_dir().join("genotools-no-such-table.txt");
+        let missing = std::env::temp_dir().join("salas-no-such-table.txt");
         assert!(import_table(&missing).is_err());
-        let junk = std::env::temp_dir().join(format!("genotools-junk-{}.txt", std::process::id()));
+        let junk = std::env::temp_dir().join(format!("salas-junk-{}.txt", std::process::id()));
         std::fs::write(&junk, "not a table").unwrap();
         assert!(import_table(&junk).is_err());
         std::fs::remove_file(junk).ok();
