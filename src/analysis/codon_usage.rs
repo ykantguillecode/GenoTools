@@ -66,11 +66,11 @@ impl CodonWeights {
     /// Uso relativo: peso / media de los sinónimos (1.0 si el grupo no tiene peso).
     pub fn rscu(&self, code: &GeneticCode) -> [f32; TABLE_LEN] {
         let mut out = [1.0; TABLE_LEN];
-        for i in 0..TABLE_LEN {
+        for (i, value) in out.iter_mut().enumerate() {
             let (n, sum) =
                 Self::group(code, code.aa(i)).fold((0, 0.0), |(n, s), j| (n + 1, s + self.0[j]));
             if sum > 0.0 {
-                out[i] = self.0[i] * n as f32 / sum;
+                *value = self.0[i] * n as f32 / sum;
             }
         }
         out
@@ -121,7 +121,7 @@ mod tests {
     fn parses_kazusa_style_lines() {
         let t =
             "UUU 17.6(   714298)  UCU 15.2(   618711)  UAU 12.2(   495699)  UGU 10.6(   430311)\n"
-                .repeat(1)
+                .to_string()
                 + &(4..64)
                     .map(|i| format!("{} {}.5( 100)", codon_text(i).replace('T', "U"), i))
                     .collect::<Vec<_>>()

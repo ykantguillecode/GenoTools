@@ -2144,6 +2144,8 @@ fn two_primer_app(tab: DocTab) -> egui_kittest::Harness<'static, GenoTools> {
     let mut app = GenoTools::for_tests();
     app.tabs = vec![Tab::sequence(document)];
     app.active = 0;
+    // Sin autoguardado: su spinner impide que `run` se asiente en máquinas lentas.
+    app.last_autosave = Some(Instant::now());
     let mut harness = frame_harness(app);
     harness.run();
     harness

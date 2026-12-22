@@ -14,7 +14,7 @@ STRAND_A = "#ffffff"
 STRAND_B = "#6fd0ff"
 RUNG = "#ffffff"
 TILT = math.radians(-28)
-TURNS = 1.75
+TURNS = 1.5
 AMP = 85.0
 LENGTH = 200.0               # semilargo del eje de la hélice
 W = 28.0                     # grosor de las hebras
@@ -24,7 +24,7 @@ RUNGS = 11
 
 def pt(t, phase):
     """Punto (x, y, profundidad) de la hebra en t∈[-1,1]."""
-    a = TURNS * math.pi * (t + 1) + phase
+    a = TURNS * math.pi * t + phase
     u, v = AMP * math.sin(a), LENGTH * t
     x = S / 2 + u * math.cos(TILT) - v * math.sin(TILT)
     y = S / 2 + u * math.sin(TILT) + v * math.cos(TILT)

@@ -183,6 +183,10 @@ mod tests {
     fn status_bar_switches_to_spanish() {
         crate::i18n::set_lang(crate::i18n::Lang::Es);
         let ctx = egui::Context::default();
+        // En macOS `format_shortcut` consulta las fuentes: hace falta un fotograma.
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
         assert!(selection_hint(&ctx).starts_with("Clic o arrastra"));
         assert_eq!(crate::ui::display_panel::display_label(), "Visualización");
     }

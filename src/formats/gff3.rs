@@ -116,7 +116,7 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
             if !ok {
                 return Err(format_error(
                     n,
-                    &tr!(
+                    tr!(
                         "not a GFF3 file: the first line must be ##gff-version 3",
                         "no es un archivo GFF3: la primera línea debe ser ##gff-version 3"
                     ),
@@ -165,7 +165,7 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
     if !seen_version {
         return Err(format_error(
             1,
-            &tr!(
+            tr!(
                 "not a GFF3 file: missing ##gff-version 3",
                 "no es un archivo GFF3: falta ##gff-version 3"
             ),
@@ -174,7 +174,7 @@ pub fn parse(text: &str) -> Result<Vec<Sequence>, ParseError> {
     let Some((offset, before)) = fasta_at else {
         return Err(format_error(
             total + 1,
-            &tr!(
+            tr!(
                 "GFF3 without a ##FASTA section: there is no sequence to open",
                 "GFF3 sin sección ##FASTA: no hay secuencia que abrir"
             ),

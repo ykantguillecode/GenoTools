@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn nucleotide_colours_cover_acgtu() {
         let p = pal();
-        let all = [b'A', b'C', b'G', b'T'].map(|b| base_color(b, &p));
+        let all = b"ACGT".map(|b| base_color(b, &p));
         for (i, c) in all.iter().enumerate() {
             assert_ne!(*c, p.fg_subtle);
             assert!(all[i + 1..].iter().all(|o| o != c));

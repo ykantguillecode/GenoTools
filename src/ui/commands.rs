@@ -190,6 +190,7 @@ pub const FEATURES_MENU: &[MenuEntry] = &[
     Cmd(ScanCommonFeatures),
     Cmd(OpenFeatureLibrary),
     Cmd(ToggleCommonFeatures),
+    Separator,
     Cmd(CreateFeature),
 ];
 
@@ -198,14 +199,17 @@ pub const ACTIONS_MENU: &[MenuEntry] = &[
     Cmd(OpenRestrictionCloning),
     Cmd(OpenGoldenGate),
     Cmd(OpenRecombination),
+    Cmd(AnnealOligos),
+    Separator,
     Cmd(OpenMutagenesis),
+    Cmd(SetOrigin),
+    Cmd(ReverseComplementDocument),
+    Separator,
     Cmd(MakeProteinDocument),
     Cmd(CheckReadingFrames),
     Cmd(OpenReverseTranslate),
     Cmd(OpenCodonTools),
-    Cmd(SetOrigin),
-    Cmd(ReverseComplementDocument),
-    Cmd(AnnealOligos),
+    Separator,
     Cmd(OpenCrispr),
     Cmd(AlignCdna),
 ];
@@ -213,6 +217,7 @@ pub const ACTIONS_MENU: &[MenuEntry] = &[
 pub const TOOLS_MENU: &[MenuEntry] = &[
     Cmd(OpenAlignmentDialog),
     Cmd(OpenAlignmentFile),
+    Separator,
     Cmd(OpenSequencingDialog),
     Cmd(OpenContigAssembly),
 ];

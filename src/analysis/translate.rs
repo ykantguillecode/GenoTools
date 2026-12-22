@@ -33,7 +33,9 @@ pub fn translate_bases(bases: &str, code: &GeneticCode, skip: usize) -> String {
     let Some(rest) = bases.as_bytes().get(skip..) else {
         return String::new();
     };
-    rest.chunks_exact(3)
+    rest.as_chunks::<3>()
+        .0
+        .iter()
         .map(|c| codon_index(c[0], c[1], c[2]).map_or('X', |i| code.aa(i)))
         .collect()
 }
@@ -87,7 +89,7 @@ pub fn frame_letters(
         start += 3;
     }
     // Codón que cruza el origen: empieza en n-1 y su base central es la 0.
-    if circular && lo == 0 && n > first && (n - 1 - first) % 3 == 0 {
+    if circular && lo == 0 && n > first && (n - 1 - first).is_multiple_of(3) {
         out.push((pos_of(0), letter(n - 1)));
     }
     if reverse {

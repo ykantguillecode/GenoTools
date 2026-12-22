@@ -70,3 +70,4 @@ mod theme_contrast_tests;
 pub mod titlebar;
 pub mod toolbar;
 pub mod window_frame;
+pub mod window_resize;

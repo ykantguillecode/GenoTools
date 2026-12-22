@@ -2,10 +2,15 @@
 name = "genotools"
 version = "1.0.0-beta.1"
 edition = "2024"
-description = "Análisis de secuencias y clonación molecular (mapas, enzimas, primers, PCR, ensamblajes, plegado, alineamientos)"
+description = "Sequence analysis and molecular cloning: maps, enzymes, primers, PCR, assemblies, folding and alignments"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/ykantguillecode/GenoTools"
 readme = "README.md"
+
+# Los rangos de features son `Vec<Range>` y muchas veces llevan uno solo.
+[lints.clippy]
+single_range_in_vec_init = "allow"
+too_many_arguments = "allow"
 
 [dependencies]
 dirs = "7.0.0"

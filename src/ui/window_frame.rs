@@ -413,7 +413,7 @@ mod tests {
                 |ui, closed: &mut bool| {
                     let response = WindowFrame::show_modal(
                         ui.ctx(),
-                        egui::Id::new("test_modal"),
+                        egui::Id::unique("test_modal"),
                         "Prueba",
                         320.0,
                         |ui| {

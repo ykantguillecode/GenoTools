@@ -292,7 +292,7 @@ fn partner(seq: &Sequence, sites: &[AttSite]) -> Result<Partner, String> {
         ));
     }
     if sites.len() != 2 {
-        return Err(if sites.len() % 2 == 0 {
+        return Err(if sites.len().is_multiple_of(2) {
             trf!(
                 "\"{}\" carries {} att pairs; Gateway needs exactly one ({})",
                 "\"{}\" lleva {} pares att; Gateway necesita exactamente uno ({})",

@@ -100,6 +100,8 @@ pub(crate) struct FoldJob {
     pub offset: usize,
 }
 
+// Se construye uno por trabajo lanzado: el tamaño no importa.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum JobRequest {
     Pairwise(PairwiseJob),
     ReadComparison(ReadComparisonJob),
@@ -457,17 +459,17 @@ fn run_common_scan(
     let len = job.sequence.len();
     // On a circular molecule scanned whole, append the head so a feature
     // crossing the origin appears contiguous.
-    let wrap = (job.circular && job.start == 0 && job.end == len)
-        .then(|| {
-            let longest = FeatureLibrary::shared()
-                .entries()
-                .iter()
-                .map(|entry| entry.normalized_sequence().len())
-                .max()
-                .unwrap_or(0);
-            longest.saturating_sub(1).min(len)
-        })
-        .unwrap_or(0);
+    let wrap = if job.circular && job.start == 0 && job.end == len {
+        let longest = FeatureLibrary::shared()
+            .entries()
+            .iter()
+            .map(|entry| entry.normalized_sequence().len())
+            .max()
+            .unwrap_or(0);
+        longest.saturating_sub(1).min(len)
+    } else {
+        0
+    };
     let target = format!(
         "{}{}",
         &job.sequence[job.start..job.end],
