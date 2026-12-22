@@ -372,7 +372,7 @@ pub(crate) fn show(
     }
     .finish();
 
-    let total_height = metrics.block_top(metrics.n_blocks());
+    let total_height = metrics.block_top(metrics.n_blocks()) as f32;
 
     let p = palette(ui);
     let tick_color = p.warning; // Restriction sites use warning (semantic: annotation/attention)
@@ -396,12 +396,19 @@ pub(crate) fn show(
         .show_viewport(ui, |ui, viewport| {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(width, total_height), Sense::click_and_drag());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Canvas,
+                    true,
+                    view.canvas_summary(tr!("Sequence view", "Vista de secuencia"), seq),
+                )
+            });
 
             if let Some(position) = view.scroll_to.take() {
                 let block = position.min(metrics.len - 1) / metrics.bpl;
 
                 let target = Rect::from_min_size(
-                    Pos2::new(rect.min.x, rect.min.y + metrics.block_top(block)),
+                    Pos2::new(rect.min.x, rect.min.y + metrics.block_top(block) as f32),
                     vec2(width, metrics.block_height(block)),
                 );
 
@@ -524,9 +531,9 @@ pub(crate) fn show(
 
             let hit_bg = p.warning.gamma_multiply(0.25); // Semantic warning color with transparency
 
-            let first = metrics.block_at(viewport.min.y);
+            let first = metrics.block_at(viewport.min.y as f64);
 
-            let last = metrics.block_at(viewport.max.y) + 1;
+            let last = metrics.block_at(viewport.max.y as f64) + 1;
 
             let visible = (first * metrics.bpl, (last * metrics.bpl).min(metrics.len));
             if view.visible_bases != visible {
@@ -540,7 +547,7 @@ pub(crate) fn show(
 
                 let block_end = (block_start + metrics.bpl).min(metrics.len);
 
-                let top = rect.min.y + metrics.block_top(block_index);
+                let top = rect.min.y + metrics.block_top(block_index) as f32;
 
                 let sequence_y = top + metrics.sequence_top(block_index);
 
@@ -834,6 +841,62 @@ pub(crate) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn canvas_harness(
+        caret: Option<usize>,
+    ) -> egui_kittest::Harness<'static, crate::ui::seqview::Document> {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGTACGTAC".to_owned();
+        let mut document = crate::ui::seqview::Document::new(seq);
+        document.view.caret = caret;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, document: &mut crate::ui::seqview::Document| {
+                    let crate::ui::seqview::Document {
+                        data,
+                        view,
+                        derived,
+                        ..
+                    } = document;
+                    show(ui, data, view, derived, &Marks::empty(), None);
+                },
+                document,
+            );
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn the_sequence_canvas_takes_focus_and_moves_the_caret() {
+        let mut harness = canvas_harness(Some(3));
+        assert!(
+            harness
+                .query_by_label_contains("Sequence view: 10")
+                .is_some()
+        );
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        assert_eq!(harness.state().view.caret, Some(4));
+    }
+
+    #[test]
+    fn shift_arrow_extends_the_selection_on_a_focused_canvas() {
+        let mut harness = canvas_harness(Some(3));
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+        harness.run();
+        let view = &harness.state().view;
+        assert_eq!(
+            view.selection(10),
+            Some(crate::model::Span { start: 3, len: 2 })
+        );
+        assert!(harness.query_by_label_contains("selection 4–5").is_some());
+    }
 
     #[test]
     fn insertion_sites_are_hit_on_their_row() {
@@ -869,7 +932,7 @@ mod tests {
         };
         let under = |x: f32, row: f32| {
             let row = row as usize;
-            let y = metrics.block_top(row) + metrics.lanes_top(row) + 8.0;
+            let y = metrics.block_top(row) as f32 + metrics.lanes_top(row) + 8.0;
             feature_under(&metrics, Pos2::ZERO, Pos2::new(x, y), &seq, &derived)
                 .map(|feature| feature.ranges[0].start)
         };

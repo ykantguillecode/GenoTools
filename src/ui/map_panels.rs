@@ -3,7 +3,7 @@
 //! Se mantienen separados del dibujo lineal/circular para que mapview.rs
 //! conserve solo la representación del mapa.
 
-use crate::analysis::gel::{Agarose, Ladder};
+use crate::analysis::gel::Agarose;
 use crate::model::primer::Primer;
 use crate::model::{SeqKind, Sequence};
 use crate::ui::digest_ui;
@@ -246,13 +246,7 @@ pub(crate) fn show_gel_panel(
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr!("Ladder:", "Marcador:"));
 
-                        egui::ComboBox::from_id_salt("gel_ladder_combo")
-                            .selected_text(view.ladder.label())
-                            .show_ui(ui, |ui| {
-                                for ladder in Ladder::ALL {
-                                    ui.selectable_value(&mut view.ladder, ladder, ladder.label());
-                                }
-                            });
+                        digest_ui::ladder_combo(ui, "gel_ladder_combo", &mut view.ladder);
 
                         ui.label(tr!("Agarose:", "Agarosa:"));
 

@@ -1047,6 +1047,7 @@ fn make_test_sequencing_report() -> SequencingReport {
         consensus: None,
         reads: Vec::new(),
         paired_consensuses: Vec::new(),
+        shotgun: None,
     }
 }
 
@@ -2376,7 +2377,7 @@ fn dragging_the_empty_linear_map_selects_a_range() {
     harness.run();
 
     let map = harness
-        .get_by_label("Sequence map (drag to pan, scroll to zoom)")
+        .get_by_label_contains("Sequence map (drag to pan, scroll to zoom)")
         .rect();
     let from = egui::pos2(map.center().x - 100.0, map.top() + 20.0);
     harness.drag_at(from);
@@ -2400,7 +2401,7 @@ fn clicking_a_circular_map_band_opens_its_properties() {
     harness.run();
 
     let map = harness
-        .get_by_label("Sequence map (drag to pan, scroll to zoom)")
+        .get_by_label_contains("Sequence map (drag to pan, scroll to zoom)")
         .rect();
     // Same radius as `show_circular`; the outer band (GFP) is centred 19 px inside.
     let radius = (map.width() * 0.5 - 170.0)
@@ -3005,4 +3006,28 @@ fn assembling_without_overlaps_reports_the_error_and_opens_nothing() {
     ]);
     assert!(app.open_contigs(0).is_err());
     assert_eq!(app.tabs.len(), 1);
+}
+
+#[test]
+fn the_panel_lists_each_collection_once() {
+    use crate::ui::commands::HomeAction;
+    let mut app = GenoTools::for_tests();
+    for name in ["Alpha", "Beta"] {
+        let mut document = Document::new(crate::model::Sequence::new_empty(SeqKind::Dna));
+        document.data.sequence.name = name.to_owned();
+        document.view.collections = vec!["Shared".to_owned()];
+        app.tabs.push(Tab::sequence(document));
+    }
+    app.active = 1;
+    let mut harness = Harness::builder()
+        .with_context_setup(|ctx| {
+            fonts::setup(ctx);
+            theme::setup_text_styles(ctx);
+        })
+        .build_ui(|ui| {
+            let mut action = HomeAction::None;
+            crate::ui::home::collections_section(ui, &app, &mut action);
+        });
+    harness.run();
+    assert_eq!(harness.query_all_by_label_contains("Shared (2)").count(), 1);
 }

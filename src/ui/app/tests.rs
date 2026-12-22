@@ -1867,7 +1867,7 @@ fn protein_document_translates_the_selection() {
             .view
             .select_span(crate::model::Span { start: 3, len: 9 }, 15);
     }
-    app.create_protein_document();
+    app.create_protein_document(false);
     assert_eq!(app.tabs.len(), 2);
     let protein = active_sequence(&app);
     assert_eq!(protein.residues, "MK");
@@ -1879,10 +1879,10 @@ fn protein_document_translates_the_selection() {
 #[test]
 fn protein_document_without_selection_uses_the_whole_sequence() {
     let mut app = app_with_dna("ATGAAATAA");
-    app.create_protein_document();
+    app.create_protein_document(false);
     assert_eq!(active_sequence(&app).residues, "MK");
     let mut empty = app_with_dna("AT");
-    empty.create_protein_document();
+    empty.create_protein_document(false);
     assert_eq!(empty.tabs.len(), 1);
     assert!(empty.error.is_some());
 }
@@ -1890,8 +1890,36 @@ fn protein_document_without_selection_uses_the_whole_sequence() {
 #[test]
 fn protein_document_is_refused_on_a_protein_document() {
     let mut app = app_with_dna("ATGAAATAA");
-    app.create_protein_document();
-    app.create_protein_document();
+    app.create_protein_document(false);
+    app.create_protein_document(false);
+    assert_eq!(app.tabs.len(), 2);
+}
+
+#[test]
+fn protein_document_from_the_reverse_strand_translates_the_complement() {
+    // ATGAAATAA -> complemento inverso TTATTTCAT -> L F H
+    let mut app = app_with_dna("ATGAAATAA");
+    app.create_protein_document(true);
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(active_sequence(&app).residues, "LFH");
+}
+
+#[test]
+fn reverse_protein_document_gets_its_own_name() {
+    let mut app = app_with_dna("ATGAAATAA");
+    app.create_protein_document(true);
+    assert!(
+        active_sequence(&app).name.contains("reverse")
+            || active_sequence(&app).name.contains("inversa")
+    );
+    assert_ne!(active_sequence(&app).name, "dna (protein)");
+}
+
+#[test]
+fn reverse_make_protein_is_refused_on_a_protein_document() {
+    let mut app = app_with_dna("ATGAAATAA");
+    app.create_protein_document(false);
+    app.create_protein_document(true);
     assert_eq!(app.tabs.len(), 2);
 }
 
@@ -2200,4 +2228,163 @@ fn copy_shortcut_on_the_map_tab() {
             |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "ACGT"),
         );
     assert!(copied);
+}
+
+#[test]
+fn a_lane_pointing_at_a_missing_document_is_dropped_with_a_warning() {
+    let directory = temp_dir("gel-lane-missing");
+    let path = directory.join("lanes.grsx");
+
+    let mut app = GenoTools::for_tests();
+    app.tabs.truncate(1);
+    let mut doc = test_document("Working");
+    doc.data.uid = Some("here".to_owned());
+    let mut other = test_document("Other");
+    other.data.uid = Some("other".to_owned());
+    doc.view.gel_documents = vec!["other".to_owned(), "gone".to_owned()];
+    app.tabs.push(Tab::sequence(doc));
+    app.tabs.push(Tab::sequence(other));
+    app.write_session(path.clone()).expect("session fixture");
+
+    app.open_session_now(path);
+
+    let Some(Tab::Sequence(doc)) = app
+        .tabs
+        .iter()
+        .find(|t| matches!(t, Tab::Sequence(d) if d.data.uid.as_deref() == Some("here")))
+    else {
+        panic!("the working document must be restored");
+    };
+    assert_eq!(doc.view.gel_documents, ["other"]);
+    let notice = app.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("gel lane") || notice.contains("carril"),
+        "no warning: {notice:?}"
+    );
+
+    std::fs::remove_dir_all(directory).expect("temporary test directory cleanup");
+}
+
+#[test]
+fn each_lane_keeps_its_own_enzymes() {
+    let doc = test_document("Lane");
+    let a = crate::analysis::gel::external_lane(&doc.data.sequence, &[0], &[]);
+    let b = crate::analysis::gel::external_lane(&doc.data.sequence, &[1], &[]);
+    assert_ne!(a.label, b.label);
+}
+
+#[test]
+fn open_consensus_leaves_the_reference_unchanged() {
+    let mut app = GenoTools::for_tests();
+    open_doc(&mut app, "ref", "AAAAAAAAAA");
+    let reference = app.tabs.len() - 1;
+    let sequence = {
+        let Tab::Sequence(doc) = &app.tabs[reference] else {
+            panic!("reference tab");
+        };
+        let mut consensus = doc.data.sequence.clone();
+        consensus.residues = "AANNNAAAAA".to_owned();
+        consensus.name = "ref (consensus)".to_owned();
+        consensus
+    };
+
+    app.open_consensus_document(sequence);
+
+    assert_eq!(app.tabs.len(), reference + 2);
+    assert_eq!(app.active, reference + 1);
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains('3')));
+    let Tab::Sequence(original) = &app.tabs[reference] else {
+        panic!("reference tab");
+    };
+    assert_eq!(original.data.sequence.residues, "AAAAAAAAAA");
+    assert!(!original.history.can_undo());
+    let Tab::Sequence(opened) = &app.tabs[reference + 1] else {
+        panic!("consensus tab");
+    };
+    assert_eq!(opened.data.sequence.residues, "AANNNAAAAA");
+    assert_ne!(opened.id, original.id);
+}
+
+fn app_with_collections() -> GenoTools {
+    let mut app = GenoTools::for_tests();
+    let mut first = test_document("Alpha");
+    first.view.collections = vec!["Cloning".to_owned(), "Shared".to_owned()];
+    first.data.sequence.features.push(Feature {
+        name: "lacZ".to_owned(),
+        kind: "CDS".to_owned(),
+        strand: crate::model::Strand::Forward,
+        ranges: vec![0..6],
+        qualifiers: Vec::new(),
+    });
+    let mut second = test_document("Beta");
+    second.view.collections = vec!["Shared".to_owned()];
+    app.tabs = vec![Tab::sequence(first), Tab::sequence(second)];
+    app.active = 0;
+    app
+}
+
+#[test]
+fn collections_round_trip_through_the_session() {
+    let directory = temp_dir("collections-round-trip");
+    let path = directory.join("collections.grsx");
+    let mut app = app_with_collections();
+    app.write_session(path.clone()).expect("session fixture");
+
+    app.open_session_now(path);
+
+    assert_eq!(app.collection_names(), ["Cloning", "Shared"]);
+    assert_eq!(
+        app.collection_members("Shared")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>(),
+        ["Alpha", "Beta"]
+    );
+}
+
+#[test]
+fn a_repeated_or_empty_collection_name_is_dropped() {
+    let names: Vec<String> = ["  A ", "A", "", "   ", "B"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(crate::ui::seqview::clean_collections(&names), ["A", "B"]);
+    let many: Vec<String> = (0..20).map(|i| format!("c{i}")).collect();
+    assert_eq!(crate::ui::seqview::clean_collections(&many).len(), 8);
+    let long = vec!["x".repeat(100)];
+    assert_eq!(crate::ui::seqview::clean_collections(&long)[0].len(), 40);
+
+    let mut document = test_document("Doc");
+    document.apply_workspace(&crate::session::WorkspaceState {
+        collections: vec!["Z".to_owned(), "Z".to_owned(), String::new()],
+        ..Default::default()
+    });
+    assert_eq!(document.view.collections, ["Z"]);
+}
+
+#[test]
+fn the_collection_filter_matches_a_feature_name() {
+    let app = app_with_collections();
+    assert!(app.collection_member_matches(0, "LACZ"));
+    assert!(app.collection_member_matches(0, "alp"));
+    assert!(!app.collection_member_matches(1, "lacz"));
+    assert!(app.collection_member_matches(1, ""));
+}
+
+#[test]
+fn adding_the_active_document_to_a_collection_marks_the_session_dirty() {
+    let mut app = GenoTools::for_tests();
+    let mut document = test_document("Doc");
+    document.mark_saved();
+    app.tabs = vec![Tab::sequence(document)];
+    app.active = 0;
+    assert!(!app.tabs[0].is_dirty());
+
+    app.set_active_collection("Set", true);
+    assert_eq!(app.collection_names(), ["Set"]);
+    assert!(app.tabs[0].is_dirty());
+
+    app.set_active_collection("Set", false);
+    assert!(app.collection_names().is_empty());
+    assert!(!app.tabs[0].is_dirty());
 }

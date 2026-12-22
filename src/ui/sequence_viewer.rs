@@ -62,18 +62,18 @@ impl Metrics {
     }
 
     /// Y of a block from the top of the view.
-    pub fn block_top(&self, block: usize) -> f32 {
+    pub fn block_top(&self, block: usize) -> f64 {
         let lanes_above = self.enz_blocks.partition_point(|&other| other < block);
 
-        block as f32 * self.block_h + lanes_above as f32 * self.enz_h
+        block as f64 * self.block_h as f64 + lanes_above as f64 * self.enz_h as f64
     }
 
     pub fn block_height(&self, block: usize) -> f32 {
-        self.block_top(block + 1) - self.block_top(block)
+        (self.block_top(block + 1) - self.block_top(block)) as f32
     }
 
     /// Block under `y`, clamped to the sequence.
-    pub fn block_at(&self, y: f32) -> usize {
+    pub fn block_at(&self, y: f64) -> usize {
         let (mut low, mut high) = (0, self.n_blocks().saturating_sub(1));
 
         while low < high {
@@ -127,9 +127,11 @@ impl Metrics {
     pub fn hit(&self, origin: Pos2, pos: Pos2) -> (usize, Option<usize>) {
         let relative = pos - origin;
 
-        let block = self.block_at(relative.y);
+        let relative_y = pos.y as f64 - origin.y as f64;
 
-        let local_y = relative.y - self.block_top(block);
+        let block = self.block_at(relative_y);
+
+        let local_y = (relative_y - self.block_top(block)) as f32;
 
         let lane = if self.n_lanes > 0 && local_y >= self.lanes_top(block) {
             let lane = ((local_y - self.lanes_top(block)) / self.lane_h) as usize;
@@ -151,7 +153,7 @@ impl Metrics {
     pub fn boundary(&self, origin: Pos2, pos: Pos2) -> usize {
         let relative = pos - origin;
 
-        let block = self.block_at(relative.y);
+        let block = self.block_at(pos.y as f64 - origin.y as f64);
 
         let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0);
 
@@ -1051,6 +1053,45 @@ mod tests {
             cell_width: 8.0,
             row_height: 18.0,
         }
+    }
+
+    fn big_metrics(len: usize) -> Metrics {
+        Metrics {
+            cw: 10.0,
+            row_h: 18.0,
+            lane_h: 16.0,
+            block_h: 100.0,
+            gutter: 0.0,
+            ruler_h: 12.0,
+            enz_h: 0.0,
+            enz_blocks: Vec::new(),
+            bpl: 80,
+            n_rows: 2,
+            n_lanes: 0,
+            len,
+            forward_h: 7.3,
+            reverse_h: 5.0,
+            chromatogram_h: 0.1,
+            frames: Vec::new(),
+            frames_h: 0.0,
+        }
+    }
+
+    #[test]
+    fn rows_stay_evenly_spaced_at_100_mb() {
+        let metrics = big_metrics(100_000_000);
+        let last = metrics.n_blocks() - 1;
+        assert_eq!(metrics.block_top(last) - metrics.block_top(last - 1), 100.0);
+        assert_eq!(metrics.block_at(metrics.block_top(last) + 1.0), last);
+    }
+
+    #[test]
+    fn hit_round_trips_block_top_at_100_mb() {
+        let metrics = big_metrics(100_000_000);
+        let block = metrics.n_blocks() - 3;
+        let y = (metrics.block_top(block) + 5.0) as f32;
+        let (base, _) = metrics.hit(Pos2::ZERO, Pos2::new(100.0, y));
+        assert_eq!(base / metrics.bpl, block);
     }
 
     #[test]

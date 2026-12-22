@@ -184,3 +184,30 @@ Límites: sin huecos dentro de un exón (un indel lo parte en dos); intrones de 
 ## Prueba manual con la app en uso
 
 La comparación anterior es de listado y capturas estáticas. La prueba con la app abierta la hizo el usuario a mano (2026-12-22) y la dio por buena, sin fallos que corregir. Queda sin documentar qué casos recorrió, y esta máquina no pudo capturar la app real (la captura salía negra), así que no hay evidencia propia de esa prueba.
+
+
+---
+
+# Estado tras la fase 14 (2026-12-22)
+
+Hecho y verificado con tests (1351 pasan; nada probado a mano en la app): ver `docs/phase14-review-leftovers-plan.md`. Cada punto con su límite declarado en el código (`shortcut:`).
+
+Siguen sin hacerse, y por qué: marcadores de PM sin fuente (falta la hoja de datos), proveedores/buffers/temperatura y metilación que bloquee de verdad (falta una fuente con licencia, REBASE sin confirmar), los 18 importadores binarios (sin ficheros de muestra), ARN completo (hay que teclear las tablas de NNDB), Collections (decisión de diseño), colores de historial (exige procedencia por base), numeración de traducciones y salto ribosómico (descartados por nicho), aligners externos y CAP3 (binarios), 1 Gbp y el techo f32 (XL).
+
+Además, por petición del dueño, la fase 15 añade el análisis de secuenciación shotgun (`docs/phase15-shotgun-plan.md`).
+
+# Estado tras la fase 16 (2026-12-22)
+
+Hecho (`docs/phase16-remaining-plan.md`, con tests; nada probado a mano en la app): Collections, colores de historial (procedencia por base del padre directo), numeración de traducciones, salto ribosómico, proveedores/buffer/temperatura/metilación editables por el usuario (vacíos de fábrica), conjuntos por compañía derivados de esos datos, escaleras de gel propias, aligners externos opcionales y aviso del techo f32.
+
+Sin hacer, y qué dato falta: tablas NNDB de ARN completo (fichero con el set publicado), 18 importadores binarios (un fichero de muestra por formato), marcadores de PM con fuente (hoja de datos o catálogo), metilación y proveedores de fábrica (fuente con licencia compatible), fidelidad de Golden Gate y eficiencia CRISPR (tabla publicada), coordenadas f64 para cromosomas enteros (XL) y accesibilidad completa de los lienzos (M-L).
+
+# Estado tras la fase 17 (2026-12-22)
+
+Hecho con fuente primaria (`docs/phase17-primary-data-plan.md`): ARN con tablas NNDB Turner 2004 (mismatches terminales, horquillas especiales, bucles internos 1×1/2×1/2×2, dangles en exterior y multibucle, modelo d2); escaleras Thermo con cita (OneKbPlus corregido a 18 bandas); fidelidad de Golden Gate (Pryor 2020, CC BY); eficiencia CRISPR (Doench 2014 Rule Set 1); navegación por features del mapa con teclado y `widget_info` en gel, arcos y texto de consenso.
+
+Sigue sin hacerse, con el motivo verificado: apilamiento coaxial, reparto óptimo de dangles, asimetría media y strain del multibucle de ARN (coste O(n³) o duplicar el tiempo del DP); escaleras NEB (HTTP 403), Bio-Rad (403) y λ/HindIII de 8 bandas (Promega no publica la lista); importadores binarios (falta un fichero de muestra por formato); metilación y proveedores de fábrica (falta fuente con licencia); coordenadas f64 para cromosomas enteros (XL).
+
+# Estado tras la fase 18 (parcial)
+
+Hecho: el plegamiento de ARN ya incluye d3, apilamiento coaxial (plano y con mismatch), asimetría media y strain del multibucle (estos dos tras el DP, no guían la búsqueda); alternativas en paralelo (ARN 400 nt con alternativas 1,2 s, antes 3,8 s; MFE de 3000 nt: ARN 25,3 s, ADN 47,3 s); ventana principal redondeada (solo en tiempo de ejecución). Sigue fuera: motivo GU especial, sales y otras temperaturas, pseudonudos y las coordenadas f64 (parte B de `docs/phase18-fold-coord-plan.md`).

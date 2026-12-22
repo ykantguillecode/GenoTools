@@ -1,4 +1,4 @@
-//! Diálogo de clonación por restricción y ligación (un vector, un inserto).
+//! Diálogo de clonación por restricción y ligación (un vector y de uno a cuatro insertos).
 //!
 //! La selección vive en la aplicación, no en `DocumentData`: es estado de
 //! trabajo y no se guarda en las sesiones.
@@ -47,8 +47,16 @@ struct CloningKey {
     insert: (DocId, u64),
     vector_enzymes: Vec<usize>,
     insert_enzymes: Vec<usize>,
+    extra: Vec<((DocId, u64), Vec<usize>)>,
     // Warnings are stored already translated.
     lang: crate::i18n::Lang,
+}
+
+/// Inserto adicional (el primero vive en `CloningState::insert`).
+#[derive(Default)]
+struct InsertSlot {
+    doc: Option<DocId>,
+    enzymes: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -58,6 +66,7 @@ pub(crate) struct CloningState {
     insert: Option<DocId>,
     vector_enzymes: Vec<usize>,
     insert_enzymes: Vec<usize>,
+    extra: Vec<InsertSlot>,
     filter: String,
     name: String,
     chosen: Option<usize>,
@@ -117,8 +126,30 @@ impl CloningState {
                 .find(|doc| Some(*doc) != self.vector);
         }
 
+        for slot in &mut self.extra {
+            if slot.doc.is_some() && find(candidates, slot.doc).is_none() {
+                *slot = InsertSlot::default();
+            }
+        }
+
         self.cutters
             .retain(|(doc, ..)| candidates.iter().any(|c| c.doc == *doc));
+    }
+
+    /// Insertos con enzimas y archivo de origen: el primero y los adicionales.
+    /// `None` si falta un documento o un enzima.
+    fn resolved<'a>(
+        &'a self,
+        candidates: &'a [Candidate<'_>],
+    ) -> Option<Vec<(&'a Candidate<'a>, &'a [usize])>> {
+        let list = std::iter::once((self.insert, &self.insert_enzymes[..]))
+            .chain(self.extra.iter().map(|s| (s.doc, &s.enzymes[..])));
+        list.map(|(doc, enzymes)| {
+            find(candidates, doc)
+                .filter(|_| !enzymes.is_empty())
+                .map(|c| (c, enzymes))
+        })
+        .collect()
     }
 
     fn cutters_of(&mut self, candidate: &Candidate<'_>) -> Arc<Vec<usize>> {
@@ -144,17 +175,21 @@ impl CloningState {
 
     fn cached_result(&mut self, candidates: &[Candidate<'_>]) -> Option<Arc<CloneResult>> {
         let vector = find(candidates, self.vector)?;
-        let insert = find(candidates, self.insert)?;
+        let resolved = self.resolved(candidates)?;
 
-        if self.vector_enzymes.is_empty() || self.insert_enzymes.is_empty() {
+        if self.vector_enzymes.is_empty() {
             return None;
         }
 
         let key = CloningKey {
             vector: (vector.doc, vector.revision),
-            insert: (insert.doc, insert.revision),
+            insert: (resolved[0].0.doc, resolved[0].0.revision),
             vector_enzymes: self.vector_enzymes.clone(),
             insert_enzymes: self.insert_enzymes.clone(),
+            extra: resolved[1..]
+                .iter()
+                .map(|(c, e)| ((c.doc, c.revision), e.to_vec()))
+                .collect(),
             lang: crate::i18n::lang(),
         };
 
@@ -164,11 +199,11 @@ impl CloningState {
             return Some(Arc::clone(result));
         }
 
+        let inserts: Vec<_> = resolved.iter().map(|(c, e)| (c.sequence, *e)).collect();
         let result = Arc::new(restriction_clone::restriction_clone(
             vector.sequence,
             &self.vector_enzymes,
-            insert.sequence,
-            &self.insert_enzymes,
+            &inserts,
         ));
 
         self.chosen = None;
@@ -307,11 +342,11 @@ fn create_blocker(
         );
     }
 
-    if state.vector_enzymes.is_empty() || state.insert_enzymes.is_empty() {
+    if state.vector_enzymes.is_empty() || state.resolved(candidates).is_none() {
         return Some(
             tr!(
-                "Select at least one enzyme for the vector and one for the insert.",
-                "Selecciona al menos un enzima para el vector y otro para el inserto."
+                "Select a document and at least one enzyme for the vector and for each insert.",
+                "Selecciona un documento y al menos un enzima para el vector y para cada inserto."
             )
             .to_owned(),
         );
@@ -413,6 +448,53 @@ fn side_column(
     changed
 }
 
+/// Insertos adicionales (hasta `MAX_INSERTS` en total) con su botón de quitar.
+/// Devuelve `true` si cambió algo que invalida el resultado.
+fn extra_inserts(
+    ui: &mut egui::Ui,
+    candidates: &[Candidate<'_>],
+    state: &mut CloningState,
+    filter: &str,
+) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for n in 0..state.extra.len() {
+        ui.add_space(spacing::SP_SM);
+        let cutters = find(candidates, state.extra[n].doc)
+            .map(|c| state.cutters_of(c))
+            .unwrap_or_default();
+        let slot = &mut state.extra[n];
+        let title = trf!("Insert {}", "Inserto {}", n + 2);
+        changed |= side_column(
+            ui,
+            &title,
+            &format!("insert{}", n + 2),
+            candidates,
+            &mut slot.doc,
+            &mut slot.enzymes,
+            &cutters,
+            filter,
+        );
+        if ui.button(tr!("Remove insert", "Quitar inserto")).clicked() {
+            remove = Some(n);
+        }
+    }
+    if let Some(n) = remove {
+        state.extra.remove(n);
+        changed = true;
+    }
+    ui.add_space(spacing::SP_SM);
+    let room = state.extra.len() + 1 < restriction_clone::MAX_INSERTS;
+    if ui
+        .add_enabled(room, egui::Button::new(tr!("Add insert", "Añadir inserto")))
+        .clicked()
+    {
+        state.extra.push(InsertSlot::default());
+        changed = true;
+    }
+    changed
+}
+
 fn muted(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(13.0).color(palette(ui).fg_muted));
 }
@@ -447,7 +529,13 @@ fn candidate_table(ui: &mut egui::Ui, result: &CloneResult, chosen: &mut Option<
                     crate::model::Topology::Circular => tr!("Circular", "Circular"),
                     crate::model::Topology::Linear => tr!("Linear", "Lineal"),
                 });
-                ui.label(c.insert_orientation.label());
+                ui.label(
+                    c.placed
+                        .iter()
+                        .map(|p| p.orientation.label())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
                 ui.label(
                     c.junctions
                         .iter()
@@ -534,8 +622,8 @@ pub(crate) fn show(
                     muted(
                         ui,
                         tr!(
-                            "Not covered: phosphatase/kinase treatment, partial digests, more than one insert, vector self-ligation and methylation.",
-                            "No se cubre: fosfatasa/quinasa, digestiones parciales, más de un inserto, autoligación del vector ni metilación."
+                            "Not covered: phosphatase/kinase treatment, partial digests, vector self-ligation and methylation.",
+                            "No se cubre: fosfatasa/quinasa, digestiones parciales, autoligación del vector ni metilación."
                         ),
                     );
 
@@ -589,6 +677,7 @@ pub(crate) fn show(
                             &filter,
                         );
                     });
+                    changed |= extra_inserts(ui, candidates, state, &filter);
                     if changed {
                         state.chosen = None;
                     }
@@ -688,21 +777,24 @@ pub(crate) fn show(
 
             if (create_clicked || enter)
                 && blocker.is_none()
-                && let (Some(result), Some(chosen), Some(vector), Some(insert)) = (
+                && let (Some(result), Some(chosen), Some(vector), Some(resolved)) = (
                     &result,
                     state.chosen,
                     find(candidates, state.vector),
-                    find(candidates, state.insert),
+                    state.resolved(candidates),
                 )
             {
                 let c = &result.candidates[chosen];
+                let inserts: Vec<_> = resolved.iter().map(|(c, e)| (c.sequence, *e)).collect();
+                let sources: Vec<_> = std::iter::once(vector.source.clone())
+                    .chain(resolved.iter().map(|(c, _)| c.source.clone()))
+                    .collect();
                 let provenance = cloning_provenance(
                     vector.sequence,
                     &state.vector_enzymes,
-                    insert.sequence,
-                    &state.insert_enzymes,
+                    &inserts,
                     c,
-                    [vector.source.clone(), insert.source.clone()],
+                    &sources,
                 );
 
                 let name = product_name(&state.name, default_name());
@@ -832,6 +924,25 @@ mod tests {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
         assert!(!text.contains("PstI"), "only cutters are listed");
+    }
+
+    #[test]
+    fn the_cloning_page_lists_two_inserts() {
+        let (vector, insert) = fixtures();
+        let candidates = candidates(&vector, &insert);
+        let mut state = selected_state();
+        state.extra.push(InsertSlot {
+            doc: Some(DocId(1)),
+            enzymes: state.insert_enzymes.clone(),
+        });
+
+        let text = visible_text(&render(&egui::Context::default(), &candidates, &mut state));
+
+        assert!(text.contains("Insert 2"), "{text}");
+        assert_eq!(state.resolved(&candidates).map(|r| r.len()), Some(2));
+        // An empty extra slot blocks creation.
+        state.extra.push(InsertSlot::default());
+        assert!(state.resolved(&candidates).is_none());
     }
 
     #[test]

@@ -44,14 +44,164 @@ impl SequencingFilePair {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SequencingOptions {
     pub quality_encoding: QualityEncoding,
+    #[serde(default)]
+    pub library: LibraryKind,
+    /// Shotgun only: also assemble the reads de novo.
+    #[serde(default)]
+    pub assemble: bool,
 }
 
 impl Default for SequencingOptions {
     fn default() -> Self {
         Self {
             quality_encoding: QualityEncoding::Phred33,
+            library: LibraryKind::Amplicon,
+            assemble: false,
         }
     }
+}
+
+/// Kind of library behind the reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryKind {
+    /// Amplicon or Sanger: the reads share one locus and get an aligned consensus.
+    #[default]
+    Amplicon,
+    /// Shotgun reads (plasmid or genome): QC and filtering only.
+    Shotgun,
+}
+
+/// Read length class, from the totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadTech {
+    Short,
+    Long,
+}
+
+impl ReadTech {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Short => tr!("Short reads", "Lecturas cortas"),
+            Self::Long => tr!("Long reads", "Lecturas largas"),
+        }
+    }
+
+    /// Filtering rule applied to this kind of reads.
+    pub fn criterion(self) -> &'static str {
+        match self {
+            Self::Short => tr!(
+                "Trimmed with the modified Mott algorithm (error limit 0.05); reads under 35 bp are dropped.",
+                "Recortadas con el algoritmo de Mott modificado (límite de error 0,05); se descartan las de menos de 35 pb."
+            ),
+            Self::Long => tr!(
+                "Not trimmed; reads under 100 bp or with mean quality below Q7 (averaging error probabilities) are dropped.",
+                "Sin recorte; se descartan las de menos de 100 pb o con calidad media inferior a Q7 (promediando probabilidades de error)."
+            ),
+        }
+    }
+
+    /// Variant and gap rules applied to this kind of reads.
+    pub fn variant_criterion(self) -> &'static str {
+        match self {
+            Self::Short => tr!(
+                "Variants: depth of at least 10, at least 4 reads with the alternative, frequency of at least 10% and base quality of at least Q20. Gaps: depth below 10.",
+                "Variantes: profundidad de al menos 10, al menos 4 lecturas con el alternativo, frecuencia de al menos 10 % y calidad de base de al menos Q20. Huecos: profundidad menor que 10."
+            ),
+            Self::Long => tr!(
+                "Variants: depth of at least 10, at least 4 reads with the alternative, frequency of at least 30% (provisional) and base quality of at least Q7. Gaps: depth below 10.",
+                "Variantes: profundidad de al menos 10, al menos 4 lecturas con el alternativo, frecuencia de al menos 30 % (provisional) y calidad de base de al menos Q7. Huecos: profundidad menor que 10."
+            ),
+        }
+    }
+}
+
+/// Reads and bases before and after filtering.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterStats {
+    pub reads_in: u64,
+    pub reads_kept: u64,
+    pub bases_in: u64,
+    pub bases_kept: u64,
+}
+
+/// Shotgun-specific results (a later task adds the assembly).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShotgunReport {
+    pub tech: ReadTech,
+    pub filter: FilterStats,
+    #[serde(default)]
+    pub mapping: Option<MappingReport>,
+    #[serde(default)]
+    pub assembly: Option<AssemblyReport>,
+}
+
+/// De novo assembly (de Bruijn graph) of the shotgun reads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssemblyReport {
+    pub k: usize,
+    pub min_count: u32,
+    /// Longest first, then by sequence; at most 200.
+    pub contigs: Vec<AssembledContig>,
+    pub contig_count: usize,
+    pub total_len: usize,
+    pub n50: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssembledContig {
+    pub sequence: String,
+    pub depth: f32,
+    pub circular: bool,
+}
+
+/// Coverage and variants of the reads mapped to a reference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MappingReport {
+    pub reference_name: String,
+    pub reference_len: usize,
+    pub circular: bool,
+    pub mapped: u64,
+    /// Included in `mapped`.
+    pub ambiguous: u64,
+    pub mean_depth: f64,
+    /// Fraction of the reference with depth >= 1.
+    pub breadth: f64,
+    /// Fraction of the reference with depth >= the calling minimum.
+    pub callable: f64,
+    /// Reference bases per chart point.
+    pub bin: usize,
+    pub depth_mean: Vec<f32>,
+    pub depth_min: Vec<f32>,
+    /// Complete list (it masks the consensus).
+    pub low: Vec<LowRegion>,
+    pub variants: Vec<Variant>,
+    pub variants_truncated: bool,
+}
+
+/// Half-open 0-based stretch with too little depth.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LowRegion {
+    pub start: usize,
+    pub end: usize,
+    /// Depth 0 along the whole stretch.
+    pub empty: bool,
+}
+
+/// A difference between the reads and the reference.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Variant {
+    /// 0-based; for an insertion, the base that follows the insertion point.
+    pub pos: usize,
+    /// Empty for an insertion.
+    pub reference: String,
+    /// Empty for a deletion.
+    pub alt: String,
+    pub depth: u32,
+    pub forward: u32,
+    pub reverse: u32,
+    pub frequency: f32,
+    pub strand_bias: bool,
+    pub homopolymer: bool,
 }
 
 /// Progress information for the sequencing job.
@@ -91,6 +241,10 @@ pub enum SequencingWarning {
     ConsensusPartial {
         used: usize,
         sampled: usize,
+    },
+    /// A shotgun-mode notice.
+    Shotgun {
+        message: String,
     },
 }
 
@@ -280,6 +434,9 @@ pub struct SequencingReport {
     pub reads: Vec<SequencingReadView>,
     /// Paired-read consensuses for each forward/reverse pair.
     pub paired_consensuses: Vec<PairedConsensus>,
+    /// Present only for shotgun runs.
+    #[serde(default)]
+    pub shotgun: Option<ShotgunReport>,
 }
 
 impl SequencingReport {

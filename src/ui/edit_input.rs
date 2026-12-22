@@ -32,6 +32,7 @@ struct Keys {
     right: bool,
     home: bool,
     end: bool,
+    shift: bool,
     text: String,
 }
 
@@ -64,6 +65,7 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
         k.right = i.key_pressed(egui::Key::ArrowRight);
         k.home = i.key_pressed(egui::Key::Home);
         k.end = i.key_pressed(egui::Key::End);
+        k.shift = i.modifiers.shift;
         k
     });
 
@@ -165,6 +167,31 @@ pub fn read(ui: &mut egui::Ui, seq: &Sequence, view: &mut SeqViewState) -> Optio
                 });
             }
         }
+    }
+
+    // Mayús+flecha amplía la selección por el camino del arrastre (`select`/`drag_head_to`).
+    if k.shift && (k.left != k.right) && !k.home && !k.end && len > 0 {
+        let circular = seq.topology == Topology::Circular;
+        let step = |at: usize| match (k.right, circular) {
+            (true, true) => (at + 1) % len,
+            (true, false) => (at + 1).min(len - 1),
+            (false, true) => (at + len - 1) % len,
+            (false, false) => at.saturating_sub(1),
+        };
+        if sel.is_some() {
+            view.drag_head_to(step(view.head), len, circular);
+        } else if let Some(c) = view.caret {
+            let c = c.min(len);
+            // El cursor es un límite entre bases: la primera base es la contigua en esa dirección.
+            let base = if k.right {
+                c.min(len - 1)
+            } else {
+                c.saturating_sub(1).min(len - 1)
+            };
+            view.select(base, base);
+            view.caret = None;
+        }
+        return None;
     }
 
     if k.left || k.right || k.home || k.end {

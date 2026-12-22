@@ -347,4 +347,18 @@ mod tests {
             "{w:?}"
         );
     }
+
+    #[test]
+    fn a_blocked_enzyme_is_refused_by_the_cloning_fragments() {
+        crate::analysis::methylation::set_user_marks(vec![(
+            "ClaI".into(),
+            crate::analysis::methylation::Methylase::Dam.bit(),
+        )]);
+        let mut s = dna("m", "AAGATCGATAAAAAAA", true);
+        s.methylation = crate::analysis::methylation::Host::EcoliDamDcm;
+        let (f, w) = ds_fragments(&s, &[idx("ClaI")]);
+        crate::analysis::methylation::set_user_marks(vec![]);
+        assert!(f.is_empty(), "{f:?}");
+        assert!(w.iter().any(|m| m.contains("blocked")), "{w:?}");
+    }
 }

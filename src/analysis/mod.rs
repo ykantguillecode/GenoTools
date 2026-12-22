@@ -1,5 +1,6 @@
 // src/analysis/mod.rs
 pub mod alignment;
+pub mod ancestry;
 pub mod anneal;
 pub mod assembly_primers;
 pub mod cloning;
@@ -7,9 +8,11 @@ pub mod codon_usage;
 pub mod codons;
 pub mod crispr;
 pub mod digest;
+pub mod external_align;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub mod fold;
+pub(crate) mod fold_tables;
 pub mod fusion;
 pub mod gel;
 pub mod genetic_code;

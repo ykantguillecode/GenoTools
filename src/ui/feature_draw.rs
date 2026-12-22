@@ -121,6 +121,13 @@ pub fn feature_tip(f: &Feature, sequence: &Sequence) -> String {
             protein_kda(p)
         ));
     }
+    for (at, shift) in crate::analysis::codons::slip_points(f) {
+        s.push_str(&trf!(
+            "\nRibosomal slip at {} ({shift:+})",
+            "\nSalto ribosómico en {} ({shift:+})",
+            at + 1
+        ));
+    }
     for (key, label) in [
         (qualifier::START_SIGNAL, tr!("Start", "Inicio")),
         (qualifier::CHANCE_E, tr!("Expected E", "E esperado")),

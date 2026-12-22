@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use crate::analysis::crispr::{Guide, find_guides, guide_feature};
+use crate::analysis::crispr::{Efficiency, Guide, find_guides, guide_feature};
 use crate::model::{Feature, Sequence, Span};
 use crate::ui::theme::spacing;
 use crate::ui::window_frame::{DialogResponse, WindowFrame};
@@ -74,6 +74,10 @@ impl CrisprDialogState {
     }
 }
 
+fn efficiency_text(e: Efficiency) -> String {
+    format!("{:.0}", e.score * 100.0)
+}
+
 /// Devuelve las features a anotar cuando el usuario acepta.
 pub fn show(ctx: &egui::Context, state: &mut CrisprDialogState) -> Option<Vec<Feature>> {
     if !state.open {
@@ -107,8 +111,8 @@ pub fn show(ctx: &egui::Context, state: &mut CrisprDialogState) -> Option<Vec<Fe
                 ui.add(egui::DragValue::new(&mut state.max_gc).range(0.0..=100.0));
             });
             ui.weak(tr!(
-                "No efficiency score: there is no verified published scoring table in the app.",
-                "Sin puntuación de eficiencia: no hay en la app una tabla de puntuación publicada y verificada."
+                "Efficiency: Doench 2014 Rule Set 1 (0-100 %); \"—\" when the 30-nt context is incomplete.",
+                "Eficiencia: Doench 2014 Rule Set 1 (0-100 %); «—» si falta contexto de 30 nt."
             ));
             ui.add_space(spacing::SP_SM);
             let shown = state.visible().count();
@@ -127,6 +131,7 @@ pub fn show(ctx: &egui::Context, state: &mut CrisprDialogState) -> Option<Vec<Fe
                                 tr!("Guide", "Guía"),
                                 "PAM",
                                 "GC %",
+                                tr!("Eff. %", "Efic. %"),
                                 tr!("Sites", "Sitios"),
                             ] {
                                 ui.strong(h);
@@ -138,6 +143,7 @@ pub fn show(ctx: &egui::Context, state: &mut CrisprDialogState) -> Option<Vec<Fe
                                 ui.monospace(&g.guide);
                                 ui.monospace(&g.pam);
                                 ui.label(format!("{:.0}", g.gc));
+                                ui.label(g.efficiency.map_or("—".to_owned(), efficiency_text));
                                 ui.label((g.seed_hits + 1).to_string());
                                 ui.end_row();
                             }
@@ -273,8 +279,39 @@ mod tests {
         state.open_for(&sequence(), None);
         let mut harness = harness(state);
         harness.run();
-        harness.get_by_label_contains("Sin puntuación de eficiencia");
+        harness.get_by_label_contains("Eficiencia: Doench 2014");
         harness.get_by_label("Posición");
         crate::i18n::set_lang(crate::i18n::Lang::En);
+    }
+
+    #[test]
+    fn the_score_replaces_the_no_score_notice() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "CTGAAGAAAAACACGGCAGCAGCAGGGAGT".to_owned();
+        let mut state = CrisprDialogState::default();
+        state.open_for(&seq, None);
+        state.min_gc = 0.0;
+        state.max_gc = 100.0;
+        let g = state
+            .guides
+            .iter()
+            .find(|(g, _)| g.start == 4)
+            .map(|(g, _)| g.clone())
+            .unwrap();
+        let expected = efficiency_text(g.efficiency.expect("30-nt context"));
+        assert_eq!(expected, "78");
+        let mut harness = harness(state);
+        harness.run();
+        harness.get_by_label_contains("Efficiency: Doench 2014");
+        assert!(
+            harness
+                .query_by_label_contains("No efficiency score")
+                .is_none()
+        );
+        harness.get_by_label("Eff. %");
+        harness.get_by_label(&expected);
+        // las guías sin contexto (bordes de la secuencia lineal) muestran «—»
+        assert!(harness.get_all_by_label("—").count() >= 1);
     }
 }

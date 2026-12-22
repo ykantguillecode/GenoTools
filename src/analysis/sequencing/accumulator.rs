@@ -8,7 +8,7 @@ use crate::analysis::iupac::reverse_complement;
 use crate::analysis::sequencing::histogram::{GcHistogram, LengthHistogram, QualityHistogram};
 use crate::analysis::sequencing::report::{PairedConsensus, SequencingReadView};
 use crate::analysis::sequencing::{
-    CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, SequencingOptions,
+    CycleMetrics, FileSummary, Histogram, LibraryKind, MAX_TRACKED_CYCLES, SequencingOptions,
     SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning, consensus,
 };
 use crate::formats::abi::{open_abi, read_base_calls};
@@ -153,8 +153,10 @@ impl SequencingAccumulator {
             }
 
             self.process_record(&record);
-            self.consensus_sample
-                .offer(&record.sequence, &record.qualities);
+            if self.options.library == LibraryKind::Amplicon {
+                self.consensus_sample
+                    .offer(&record.sequence, &record.qualities);
+            }
             file_reads += 1;
             file_bases += record.sequence.len() as u64;
 
@@ -509,12 +511,13 @@ impl SequencingAccumulator {
             consensus: None,
             reads: self.read_views,
             paired_consensuses: Vec::new(),
+            shotgun: None,
         }
     }
 }
 
 /// Analyze multiple sequencing files (FASTQ and/or ABI).
-fn analyze_paths(
+pub(super) fn analyze_paths(
     paths: &[PathBuf],
     options: &SequencingOptions,
     cancel: &AtomicBool,
@@ -575,7 +578,7 @@ fn analyze_paths(
             SequencingWarning::FileSkipped { path, reason }
         }));
     // Hay lecturas FASTQ: la muestra solo contiene esas, así que el consenso es válido también junto a archivos ABI.
-    if report.totals.reads > report.reads.len() as u64 {
+    if options.library == LibraryKind::Amplicon && report.totals.reads > report.reads.len() as u64 {
         match consensus::aligned_consensus(sample, cancel) {
             None => return Err(tr!("Cancelled", "Cancelado").to_string()),
             Some(Ok(consensus)) => {
@@ -663,7 +666,7 @@ const MOTT_CUTOFF: f64 = 0.05;
 const MIN_TRIMMED_LEN: usize = 20;
 
 /// Tramo [inicio, fin) que conserva el recorte de Mott modificado (límite de error 0,05, como phred -trim_alt).
-fn mott_trim(quality: &[u8], cutoff: f64) -> (usize, usize) {
+pub(super) fn mott_trim(quality: &[u8], cutoff: f64) -> (usize, usize) {
     let (mut start, mut sum, mut best) = (0, 0.0, 0.0);
     let mut kept = (0, 0);
     for (index, &q) in quality.iter().enumerate() {

@@ -146,6 +146,7 @@ pub fn line_chart(
         highlight,
         6,
         false,
+        1,
     )
 }
 
@@ -207,6 +208,56 @@ pub fn multi_line_chart(
         highlight,
         10,
         fill,
+        1,
+    )
+}
+
+/// One-based position of the first base of sample `index`.
+fn x_tick_label(index: usize, per_sample: usize) -> String {
+    (index * per_sample + 1).to_string()
+}
+
+/// Line chart whose x axis is in bases: each sample covers `positions_per_sample` bases.
+///
+/// More samples than pixels are merged taking the minimum of each stretch,
+/// so a narrow gap in the depth is never smoothed away.
+pub fn position_chart(
+    ui: &mut Ui,
+    series: &[(&str, &[f32], Color32)],
+    positions_per_sample: usize,
+    x_label: &str,
+    y_label: &str,
+    height: f32,
+) -> Rect {
+    let per = positions_per_sample.max(1);
+    let max_points = (ui.available_width() - 70.0).max(100.0) as usize;
+    let longest = series.iter().map(|(_, d, _)| d.len()).max().unwrap_or(0);
+    let group = longest.div_ceil(max_points).max(1);
+    let merged: Vec<Vec<f32>> = series
+        .iter()
+        .map(|(_, d, _)| {
+            d.chunks(group)
+                .map(|c| c.iter().copied().fold(f32::INFINITY, f32::min))
+                .collect()
+        })
+        .collect();
+    let view: Vec<(&str, &[f32], Color32)> = series
+        .iter()
+        .zip(&merged)
+        .map(|((n, _, c), m)| (*n, m.as_slice(), *c))
+        .collect();
+    draw_lines(
+        ui,
+        &view,
+        x_label,
+        y_label,
+        None,
+        &[],
+        height,
+        None,
+        8,
+        false,
+        per * group,
     )
 }
 
@@ -222,6 +273,7 @@ fn draw_lines(
     highlight: Option<ChartHighlight>,
     x_ticks: usize,
     fill: bool,
+    x_per_sample: usize,
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
@@ -353,7 +405,7 @@ fn draw_lines(
         painter.text(
             plot_rect.max + Vec2::new(0.0, 8.0) + Vec2::new(x - plot_rect.max.x, 0.0),
             egui::Align2::CENTER_TOP,
-            (data_idx + 1).to_string(),
+            x_tick_label(data_idx, x_per_sample),
             egui::FontId::proportional(10.0),
             p.fg_muted,
         );
@@ -748,6 +800,34 @@ mod tests {
         assert_eq!(nice_step(3.0), 1.0);
         assert_eq!(nice_step(17.4), 5.0);
         assert_eq!(nice_step(0.5), 0.1);
+    }
+
+    #[test]
+    fn position_chart_labels_use_base_positions() {
+        // Sample 0 covers bases 1..=50, sample 3 starts at base 151.
+        assert_eq!(x_tick_label(0, 50), "1");
+        assert_eq!(x_tick_label(3, 50), "151");
+        assert_eq!(x_tick_label(7, 1), "8");
+
+        // 2 000 samples of 5 bp in a narrow chart merge by minimum: the gap survives.
+        let mut depth = vec![30.0_f32; 2000];
+        depth[1234] = 0.0;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .with_accessibility_check(false)
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui(|ui| {
+                let rect = position_chart(
+                    ui,
+                    &[("d", depth.as_slice(), Color32::RED)],
+                    5,
+                    "x",
+                    "y",
+                    200.0,
+                );
+                assert!(rect.height() >= 200.0);
+            });
+        harness.run_steps(2);
     }
 
     #[test]

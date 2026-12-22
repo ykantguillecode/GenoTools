@@ -56,6 +56,11 @@ pub enum HomeAction {
     RefreshProjectFiles,
     SelectTab(usize),
     CloseTab(usize),
+    /// El documento activo entra en la colección (se crea si no existe).
+    AddToCollection(String),
+    RemoveFromCollection(String),
+    /// Texto pegado fuera de la vista Secuencia (allí lo lee `edit_input`).
+    Paste(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +81,9 @@ pub enum Command {
     // Editar
     Undo,
     Redo,
+    Cut,
     Copy,
+    Paste,
     SelectAll,
     Find,
 
@@ -109,6 +116,7 @@ pub enum Command {
     OpenRecombination,
     OpenMutagenesis,
     MakeProteinDocument,
+    MakeProteinDocumentReverse,
     CheckReadingFrames,
     OpenReverseTranslate,
     OpenCodonTools,
@@ -161,7 +169,9 @@ pub const EDIT_MENU: &[MenuEntry] = &[
     Cmd(Undo),
     Cmd(Redo),
     Separator,
+    Cmd(Cut),
     Cmd(Copy),
+    Cmd(Paste),
     Cmd(SelectAll),
     Separator,
     Cmd(Find),
@@ -206,6 +216,7 @@ pub const ACTIONS_MENU: &[MenuEntry] = &[
     Cmd(ReverseComplementDocument),
     Separator,
     Cmd(MakeProteinDocument),
+    Cmd(MakeProteinDocumentReverse),
     Cmd(CheckReadingFrames),
     Cmd(OpenReverseTranslate),
     Cmd(OpenCodonTools),
@@ -278,7 +289,9 @@ impl Command {
             Quit => tr!("Quit", "Salir"),
             Undo => tr!("Undo", "Deshacer"),
             Redo => tr!("Redo", "Rehacer"),
+            Cut => tr!("Cut", "Cortar"),
             Copy => tr!("Copy", "Copiar"),
+            Paste => tr!("Paste", "Pegar"),
             SelectAll => tr!("Select all", "Seleccionar todo"),
             Find => tr!("Find…", "Buscar…"),
             DuplicateDocument => tr!("Duplicate document", "Duplicar documento"),
@@ -289,7 +302,7 @@ impl Command {
             CreateVersionedCopy => tr!("Create versioned copy", "Crear copia versionada"),
             SaveVersionedCopy => tr!("Save versioned copy…", "Guardar copia versionada…"),
             GenerateReport => tr!("Generate report…", "Generar informe…"),
-            Print => tr!("Print map…", "Imprimir mapa…"),
+            Print => tr!("Print…", "Imprimir…"),
             ShowMap => tr!("Map", "Mapa"),
             ShowSequence => tr!("Sequence", "Secuencia"),
             ShowFeatures => tr!("Features", "Features"),
@@ -308,6 +321,10 @@ impl Command {
             OpenRecombination => tr!("Gateway, TA/GC, TOPO…", "Gateway, TA/GC, TOPO…"),
             OpenMutagenesis => tr!("Site-directed mutagenesis…", "Mutagénesis dirigida…"),
             MakeProteinDocument => tr!("Make protein document", "Crear documento de proteína"),
+            MakeProteinDocumentReverse => tr!(
+                "Make protein document (reverse strand)",
+                "Crear documento de proteína (hebra inversa)"
+            ),
             CheckReadingFrames => tr!("Check reading frames…", "Comprobar marcos de lectura…"),
             OpenReverseTranslate => tr!("Reverse translate…", "Traducción inversa…"),
             OpenCodonTools => tr!("Codon tools…", "Herramientas de codones…"),
@@ -365,7 +382,9 @@ impl Command {
             Quit => Some(shortcuts::QUIT),
             Undo => Some(shortcuts::UNDO),
             Redo => Some(shortcuts::REDO),
+            Cut => Some(shortcuts::CUT),
             Copy => Some(shortcuts::COPY),
+            Paste => Some(shortcuts::PASTE),
             SelectAll => Some(shortcuts::SELECT_ALL),
             Find => Some(shortcuts::FIND),
             ShowMap => Some(shortcuts::VIEW_MAP),
@@ -396,7 +415,8 @@ impl Command {
             CloseTab => st.active != 0,
             Undo => st.can_undo,
             Redo => st.can_redo,
-            Copy => st.has_selection,
+            Cut | Copy => st.has_selection,
+            Paste => st.has_doc,
             SelectAll | Find => st.has_doc,
             DuplicateDocument | CreateVersionedCopy | GenerateReport | ShowMap | ShowSequence
             | ShowFeatures | ShowEnzymes | ShowPrimers | TogglePcrPanel | ToggleGelPanel
@@ -408,6 +428,7 @@ impl Command {
             Print
             | ReverseComplementDocument
             | MakeProteinDocument
+            | MakeProteinDocumentReverse
             | CheckReadingFrames
             | OpenCrispr
             | ShowStructure => st.has_doc && st.nucleotide,
@@ -490,7 +511,7 @@ pub fn shortcut_action(ctx: &Context, st: &MenuState<'_>, typing: bool) -> Optio
     for command in menu_commands() {
         if matches!(
             command,
-            SaveSession | SaveSessionAs | Undo | Redo | Copy | SelectAll
+            SaveSession | SaveSessionAs | Undo | Redo | Cut | Copy | Paste | SelectAll
         ) || !command.enabled(st)
             || (command == Find && typing)
         {
@@ -533,6 +554,38 @@ pub fn shortcut_action(ctx: &Context, st: &MenuState<'_>, typing: bool) -> Optio
 
     if copy && Copy.enabled(st) {
         return Some(Copy.action(st));
+    }
+
+    let cut = shortcuts::consume(ctx, shortcuts::CUT)
+        || ctx.input_mut(|input| {
+            let before = input.events.len();
+            input
+                .events
+                .retain(|event| !matches!(event, eframe::egui::Event::Cut));
+            input.events.len() != before
+        });
+
+    if cut && Cut.enabled(st) {
+        return Some(Cut.action(st));
+    }
+
+    // El texto llega solo como `Event::Paste`; el comando del menú lo pide con `RequestPaste`.
+    let pasted = ctx.input_mut(|input| {
+        let mut text = None;
+        input.events.retain(|event| match event {
+            eframe::egui::Event::Paste(t) => {
+                text = Some(t.clone());
+                false
+            }
+            _ => true,
+        });
+        text
+    });
+
+    if let Some(text) = pasted
+        && Paste.enabled(st)
+    {
+        return Some(HomeAction::Paste(text));
     }
 
     if shortcuts::consume(ctx, shortcuts::SELECT_ALL) && SelectAll.enabled(st) {
@@ -633,6 +686,18 @@ mod tests {
             assert!(!command.enabled(&st), "{command:?}");
         }
         assert!(OpenAlignmentDialog.enabled(&st));
+    }
+
+    #[test]
+    fn print_is_disabled_without_a_document() {
+        let mut st = MenuState {
+            has_doc: true,
+            nucleotide: true,
+            ..Default::default()
+        };
+        assert!(Print.enabled(&st));
+        st.has_doc = false;
+        assert!(!Print.enabled(&st));
     }
 
     #[test]
@@ -752,6 +817,10 @@ mod tests {
 
         let mut checked = 0;
         for command in menu_commands() {
+            // Pegar llega como `Event::Paste` con texto, no como tecla.
+            if command == Paste {
+                continue;
+            }
             for shortcut in [command.shortcut(), command.alt_shortcut()]
                 .into_iter()
                 .flatten()
@@ -790,5 +859,58 @@ mod tests {
         for shortcut in [shortcuts::VIEW_MAP, shortcuts::VIEW_PRIMERS] {
             assert!(press(&ctx, shortcut, &st).is_none());
         }
+    }
+
+    #[test]
+    fn cut_and_paste_are_in_the_edit_menu() {
+        for command in [Cut, Paste] {
+            assert!(EDIT_MENU.contains(&Cmd(command)), "{command:?}");
+        }
+        let mut st = state(true, Some(DocTab::Map));
+        st.has_selection = false;
+        assert!(!Cut.enabled(&st) && Paste.enabled(&st));
+    }
+
+    #[test]
+    fn paste_on_the_map_tab_inserts_once() {
+        let ctx = Context::default();
+        let run = |st: &MenuState<'_>| {
+            let mut found = None;
+            let mut out = ctx.run_ui(
+                eframe::egui::RawInput {
+                    events: vec![eframe::egui::Event::Paste("ACGT".to_owned())],
+                    ..Default::default()
+                },
+                |ui| found = shortcut_action(ui.ctx(), st, false),
+            );
+            out.textures_delta.clear();
+            found
+        };
+        assert_eq!(
+            run(&state(true, Some(DocTab::Map))),
+            Some(HomeAction::Paste("ACGT".to_owned()))
+        );
+        // En la vista Secuencia lo atiende `edit_input`: no se duplica.
+        assert_eq!(run(&state(true, Some(DocTab::Sequence))), None);
+
+        let mut document =
+            crate::ui::seqview::Document::new(crate::model::Sequence::new_empty(SeqKind::Dna));
+        document.paste_text("ACGT");
+        assert!(document.data.sequence.residues.eq_ignore_ascii_case("ACGT"));
+    }
+
+    #[test]
+    fn cut_outside_the_sequence_tab_is_undoable() {
+        let mut sequence = crate::model::Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AACCGGTT".to_owned();
+        let mut document = crate::ui::seqview::Document::new(sequence);
+        document.view.tab = DocTab::Map;
+        document
+            .view
+            .select_span(crate::model::Span { start: 2, len: 4 }, 8);
+        document.cut_selection(&Context::default());
+        assert_eq!(document.data.sequence.residues, "AATT");
+        document.undo();
+        assert_eq!(document.data.sequence.residues, "AACCGGTT");
     }
 }

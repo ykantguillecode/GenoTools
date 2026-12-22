@@ -88,12 +88,12 @@ pub(crate) fn xml_escape(text: &str) -> String {
 }
 
 /// Finite floats only: NaN and infinities are written as 0.
-fn n(v: f32) -> String {
+pub(crate) fn n(v: f32) -> String {
     format!("{:.2}", if v.is_finite() { v } else { 0.0 })
 }
 
 /// ` {name}="#rrggbb"` plus ` {name}-opacity` when translucent; `none` when invisible.
-fn paint(name: &str, color: Color32) -> String {
+pub(crate) fn paint(name: &str, color: Color32) -> String {
     let [r, g, b, a] = color.to_srgba_unmultiplied();
     if a == 0 {
         return format!(" {name}=\"none\"");

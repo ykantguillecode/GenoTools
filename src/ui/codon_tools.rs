@@ -192,6 +192,14 @@ impl CodonToolsState {
 pub(crate) fn import_table(path: &Path) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let weights = codon_usage::parse(&text)?;
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "table".into(), |s| s.to_string_lossy().into_owned());
+    store_table(&stem, weights)
+}
+
+/// Guarda `weights` en los ajustes con un nombre libre derivado de `stem`.
+fn store_table(stem: &str, weights: CodonWeights) -> Result<String, String> {
     let mut current = settings::current();
     if current.codon_tables.len() >= MAX_CODON_TABLES {
         return Err(trf!(
@@ -200,10 +208,7 @@ pub(crate) fn import_table(path: &Path) -> Result<String, String> {
             MAX_CODON_TABLES
         ));
     }
-    let stem = path
-        .file_stem()
-        .map_or_else(|| "table".into(), |s| s.to_string_lossy().into_owned());
-    let mut name = stem.clone();
+    let mut name = stem.to_owned();
     let mut n = 2;
     while current.codon_tables.iter().any(|t| t.name == name) {
         name = format!("{stem} ({n})");
@@ -376,6 +381,31 @@ fn body(
             state.message = Some(error);
         }
     });
+    if ui
+        .button(tr!(
+            "Build from this document's CDS…",
+            "Calcular desde los CDS de este documento…"
+        ))
+        .clicked()
+    {
+        let code = &CODES[code_idx.min(CODES.len() - 1)];
+        state.message = Some(
+            match codon_usage::weights_from_cds(&data.sequence, code)
+                .and_then(|(weights, n)| Ok((store_table(&data.sequence.name, weights)?, n)))
+            {
+                Ok((name, n)) => {
+                    state.table = tables.len();
+                    trf!(
+                        "Built table “{}” from {} codons.",
+                        "Tabla «{}» calculada con {} codones.",
+                        name,
+                        n
+                    )
+                }
+                Err(error) => error,
+            },
+        );
+    }
     ui.add_space(spacing::SP_SM);
     ui.label(
         RichText::new(tr!(
@@ -925,5 +955,30 @@ mod tests {
         harness.state_mut().2 = 1;
         harness.run();
         harness.get_by_label_contains("outside the sequence");
+    }
+
+    #[test]
+    fn the_codon_tool_offers_building_a_table_from_the_document() {
+        use egui_kittest::kittest::Queryable;
+        reset_settings();
+        let mut data = dna_data(&"GCT".repeat(120));
+        data.sequence.features.push(crate::model::Feature {
+            name: "cds".into(),
+            kind: "CDS".into(),
+            strand: crate::model::Strand::Forward,
+            ranges: crate::model::single_range(0..360),
+            qualifiers: Vec::new(),
+        });
+        let state =
+            CodonToolsState::new(CodonToolsKind::ModifyCodons, &data.sequence, 0..6).unwrap();
+        let mut harness = dialog(state, data);
+        harness.run();
+        harness
+            .get_by_label("Build from this document's CDS…")
+            .click();
+        harness.run();
+        harness.get_by_label_contains("from 120 codons");
+        assert_eq!(settings::current().codon_tables.len(), 1);
+        reset_settings();
     }
 }

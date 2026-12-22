@@ -13,6 +13,66 @@ pub(crate) fn continue_label() -> &'static str {
 }
 
 impl GenoTools {
+    /// Colecciones con algún documento abierto, sin repetir y ordenadas.
+    pub(crate) fn collection_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Sequence(document) => Some(document.view.collections.iter().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Pestañas y nombres de los documentos abiertos de una colección.
+    pub(crate) fn collection_members(&self, name: &str) -> Vec<(usize, String)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| match tab {
+                Tab::Sequence(document) if document.view.collections.iter().any(|c| c == name) => {
+                    Some((index, document.data.sequence.name.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// El filtro (sin distinguir mayúsculas) coincide con el nombre del
+    /// documento o con el de alguna de sus features; vacío admite todo.
+    pub(crate) fn collection_member_matches(&self, index: usize, filter: &str) -> bool {
+        let filter = filter.trim().to_lowercase();
+        let Some(Tab::Sequence(document)) = self.tabs.get(index) else {
+            return false;
+        };
+        filter.is_empty()
+            || document.data.sequence.name.to_lowercase().contains(&filter)
+            || document
+                .data
+                .sequence
+                .features
+                .iter()
+                .any(|feature| feature.name.to_lowercase().contains(&filter))
+    }
+
+    /// Añade o quita el documento activo de una colección.
+    pub(crate) fn set_active_collection(&mut self, name: &str, member: bool) {
+        let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let mut names = std::mem::take(&mut document.view.collections);
+        names.retain(|existing| existing != name.trim());
+        if member {
+            names.push(name.to_owned());
+        }
+        document.view.collections = seqview::clean_collections(&names);
+    }
+
     pub(super) fn unique_document_name(&self, base: &str) -> String {
         let candidate = |suffix: &str| format!("{base} ({suffix})");
         let mut name = candidate(tr!("copy", "copia"));
@@ -67,7 +127,7 @@ impl GenoTools {
     }
 
     /// Traduce la selección (o toda la secuencia) en el marco 1 a un documento de proteína nuevo.
-    pub(super) fn create_protein_document(&mut self) {
+    pub(super) fn create_protein_document(&mut self, reverse: bool) {
         let Some(Tab::Sequence(document)) = self.tabs.get(self.active) else {
             return;
         };
@@ -78,6 +138,14 @@ impl GenoTools {
         let bases = match document.view.selection(sequence.len()) {
             Some(span) => sequence.span_residues(span).unwrap_or_default(),
             None => sequence.residues.clone(),
+        };
+        let bases = if reverse {
+            crate::analysis::iupac::reverse_complement(
+                &bases,
+                sequence.kind == crate::model::SeqKind::Rna,
+            )
+        } else {
+            bases
         };
         let code = &crate::analysis::genetic_code::CODES[document.view.code_idx];
         let protein = crate::analysis::translate::translate_bases(&bases, code, 0);
@@ -92,11 +160,15 @@ impl GenoTools {
             );
             return;
         }
-        let name = self.available_document_name(&trf!(
-            "{} (protein)",
-            "{} (proteína)",
-            document.data.sequence.name
-        ));
+        let name = self.available_document_name(&if reverse {
+            trf!(
+                "{} (protein, reverse)",
+                "{} (proteína, inversa)",
+                document.data.sequence.name
+            )
+        } else {
+            trf!("{} (protein)", "{} (proteína)", document.data.sequence.name)
+        });
         let mut translated = crate::model::Sequence::new_empty(crate::model::SeqKind::Protein);
         translated.name = name;
         translated.residues = protein;

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::analysis::cloning::fidelity;
 use crate::analysis::cloning::golden_gate::{
     self, GoldenGateResult, RiskKind, golden_gate_provenance, product_document,
 };
@@ -186,6 +187,46 @@ fn muted(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(13.0).color(palette(ui).fg_muted));
 }
 
+/// Fidelidad de ligación del conjunto de salidizos (Pryor et al. 2020) y su atribución.
+fn fidelity_note(ui: &mut egui::Ui, result: &GoldenGateResult, enzyme: usize) {
+    let mut set: Vec<String> = result
+        .overhangs
+        .iter()
+        .filter(|o| !o.overhang.is_empty())
+        .map(|o| o.overhang.clone())
+        .collect();
+    set.sort_unstable();
+    set.dedup();
+    let name = ENZYMES[enzyme].name;
+    let Some(f) = fidelity::fidelity(&set, name) else {
+        return;
+    };
+    ui.add_space(spacing::SP_XS);
+    let pct = format!("{:.1}", f.on_target * 100.0);
+    ui.label(trf!(
+        "Predicted ligation fidelity: {pct} %",
+        "Fidelidad de ligación prevista: {pct} %"
+    ));
+    if let Some((a, b, _)) = &f.worst_pair {
+        muted(ui, &trf!("Worst pair: {a} / {b}", "Peor par: {a} / {b}"));
+    }
+    if !fidelity::has_own_table(name) {
+        let (m, l) = if set.first().is_some_and(|s| s.len() == 4) {
+            ("BsaI-HFv2", 4)
+        } else {
+            ("SapI", 3)
+        };
+        muted(
+            ui,
+            &trf!(
+                "No table published for {name}; the {m} table ({l}-base overhangs) is used as an approximation.",
+                "Sin tabla publicada para {name}; se usa la de {m} (salidizos de {l} bases) como aproximación."
+            ),
+        );
+    }
+    muted(ui, fidelity::ATTRIBUTION);
+}
+
 fn overhang_table(ui: &mut egui::Ui, result: &GoldenGateResult, names: &[&str]) {
     egui::Grid::new(modal_id().with("overhangs"))
         .striped(true)
@@ -257,8 +298,8 @@ pub(crate) fn show(
                     muted(
                         ui,
                         tr!(
-                            "Not covered: fidelity scores, MoClo levels, non-Type IIS variants, partial digests, methylation.",
-                            "No se cubre: puntuaciones de fidelidad, niveles MoClo, variantes no Tipo IIS, digestiones parciales, metilación."
+                            "Not covered: MoClo levels, non-Type IIS variants, partial digests, methylation.",
+                            "No se cubre: niveles MoClo, variantes no Tipo IIS, digestiones parciales, metilación."
                         ),
                     );
 
@@ -362,6 +403,7 @@ pub(crate) fn show(
                             let names: Vec<&str> =
                                 parts.iter().map(|c| c.sequence.name.as_str()).collect();
                             overhang_table(ui, result, &names);
+                            fidelity_note(ui, result, state.enzyme);
 
                             if !result.risks.is_empty() {
                                 ui.add_space(spacing::SP_SM);
@@ -653,6 +695,21 @@ mod tests {
         for expected in ["AATG", "CGCT", "GCTT", "Overhangs", "Risks"] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
+    }
+
+    #[test]
+    fn fidelity_percentage_and_attribution_are_shown() {
+        set_lang(Lang::En);
+        let sequences = fixtures();
+        let candidates = candidates(&sequences);
+        let mut state = selected_state(&candidates);
+
+        let text = visible_text(&render(&egui::Context::default(), &candidates, &mut state));
+
+        for expected in ["Predicted ligation fidelity:", "%", "CC BY 4.0"] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert!(!text.contains("fidelity scores"), "{text}");
     }
 
     #[test]

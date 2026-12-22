@@ -18,6 +18,8 @@ pub enum Ladder {
     GeneRuler100Plus,
     OneKbPlus,
     GeneRuler1kbPlus,
+    /// Índice en `Settings::ladders`; sus bandas las resuelve la interfaz.
+    User(u8),
 }
 
 impl Ladder {
@@ -38,33 +40,43 @@ impl Ladder {
             Ladder::LambdaHindIII => "Lambda/HindIII",
             Ladder::GeneRuler1kb => "GeneRuler 1 kb",
             Ladder::GeneRuler100Plus => "GeneRuler 100 bp Plus",
-            Ladder::OneKbPlus => tr!("1 Kb Plus (20 bands)", "1 Kb Plus (20 bandas)"),
+            Ladder::OneKbPlus => "1 Kb Plus (Invitrogen)",
             Ladder::GeneRuler1kbPlus => "GeneRuler 1 kb Plus",
+            Ladder::User(_) => tr!("User ladder", "Marcador propio"),
         }
     }
 
     /// Tamaños de banda de mayor a menor.
     pub fn bands(self) -> &'static [usize] {
         match self {
+            // fuente secundaria (NEB N3232, rango 500-10 002 pb; lista de ApE y fichas de distribuidores; sin hoja primaria, neb.com devuelve HTTP 403); NEB redondea a kb.
+            // shortcut: bandas redondeadas (la real son 10 002, 8 001, 6 001, 5 001, 4 001, 3 001, 2 000, 1 500, 1 000, 517 y 500), sustituir con la hoja NEB.
             Ladder::OneKb => &[10000, 8000, 6000, 5000, 4000, 3000, 2000, 1500, 1000, 500],
+            // fuente secundaria (NEB N3231, 12 bandas de 100 a 1517 pb, 500 y 1000 intensificadas; lista de ApE y fichas de distribuidores; sin hoja primaria, neb.com devuelve HTTP 403).
+            // shortcut: sin hoja primaria de NEB, sustituir si el dueño la aporta.
             Ladder::HundredBp => &[
                 1517, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100,
             ],
+            // fuente: Thermo Fisher MAN0012986, cat. SM0101/SM0102, https://assets.thermofisher.com/TFS-Assets/LSG/manuals/MAN0012986_Lambda_DNA_HindIII_Marker2_250ug_UG.pdf, consultado 2026-12-22 (8 fragmentos; 23130 y 4361 pueden dar una banda de 27491 por los extremos cos). Coincide con NEB N3012.
             Ladder::LambdaHindIII => &[23130, 9416, 6557, 4361, 2322, 2027, 564, 125],
+            // fuente: Thermo Fisher MAN0013004 Rev. D.00, cat. SM0311/SM0312, https://documents.thermofisher.com/TFS-Assets/LSG/manuals/MAN0013004_GeneRuler_1kb_DNALadder_250ug_UG.pdf, consultado 2026-12-22
             Ladder::GeneRuler1kb => &[
                 10000, 8000, 6000, 5000, 4000, 3500, 3000, 2500, 2000, 1500, 1000, 750, 500, 250,
             ],
+            // fuente: Thermo Fisher MAN0013008 Rev. D.00, cat. SM0321/SM0322, https://documents.thermofisher.com/TFS-Assets/LSG/manuals/MAN0013008_GeneRuler_100bp_Plus_DNALadder_50ug_UG.pdf, consultado 2026-12-22
             Ladder::GeneRuler100Plus => &[
                 3000, 2000, 1500, 1200, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100,
             ],
+            // fuente: Invitrogen MAN0000898 Rev. A.0, cat. 10787018/10787026, https://assets.thermofisher.com/TFS-Assets/LSG/manuals/1Kb_Plus_DNA_ladder_man.pdf, consultado 2026-12-22 (18 fragmentos, referencia 1500)
             Ladder::OneKbPlus => &[
-                12000, 11000, 10000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1650, 1000,
-                850, 650, 500, 400, 300, 200, 100,
+                15000, 10000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1500, 1000, 850, 650, 500,
+                400, 300, 200, 100,
             ],
             // fuente: Thermo Fisher MAN0013047 Rev. D.00 (26-jul-2019), cat. SM1331/SM1332, https://documents.thermofisher.com/TFS-Assets/LSG/manuals/MAN0013047_GeneRuler_1kb_Plus_DNALadder_250ug_UG.pdf, consultado 2026-12-18
             Ladder::GeneRuler1kbPlus => &[
                 20000, 10000, 7000, 5000, 4000, 3000, 2000, 1500, 1000, 700, 500, 400, 300, 200, 75,
             ],
+            Ladder::User(_) => &[],
         }
     }
 
@@ -77,8 +89,9 @@ impl Ladder {
             Ladder::LambdaHindIII => (size as f32 / 23130.0).sqrt().clamp(0.3, 1.0),
             Ladder::GeneRuler1kb => bright(matches!(size, 6000 | 3000 | 1000)),
             Ladder::GeneRuler100Plus => bright(size == 1000 || size == 500),
-            Ladder::OneKbPlus => bright(size == 1650),
+            Ladder::OneKbPlus => bright(size == 1500),
             Ladder::GeneRuler1kbPlus => bright(matches!(size, 5000 | 1500 | 500)),
+            Ladder::User(_) => bright(false),
         }
     }
 }
@@ -356,7 +369,23 @@ mod tests {
         }
         assert_eq!(Ladder::GeneRuler1kb.bands().len(), 14);
         assert_eq!(Ladder::GeneRuler100Plus.bands().len(), 14);
-        assert_eq!(Ladder::OneKbPlus.bands().len(), 20);
+        assert_eq!(Ladder::OneKbPlus.bands().len(), 18);
+    }
+
+    #[test]
+    fn invitrogen_1kb_plus_matches_man0000898() {
+        let l = Ladder::OneKbPlus;
+        assert_eq!(
+            l.bands(),
+            &[
+                15000, 10000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1500, 1000, 850, 650, 500,
+                400, 300, 200, 100
+            ]
+        );
+        for &b in l.bands() {
+            assert_eq!(l.intensity(b) == 1.0, b == 1500, "{b}");
+        }
+        assert_eq!(l.label(), "1 Kb Plus (Invitrogen)");
     }
 
     #[test]

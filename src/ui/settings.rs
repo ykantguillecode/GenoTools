@@ -60,6 +60,36 @@ pub struct FeatureKind {
     pub color: [u8; 3],
 }
 
+/// Escalera de gel del usuario: ninguna se envía de fábrica.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GelLadder {
+    pub name: String,
+    /// Tamaños en pb, de mayor a menor.
+    pub bands: Vec<usize>,
+}
+
+pub(crate) const MAX_LADDERS: usize = 8;
+
+/// Datos de una enzima que aporta el usuario (proveedores, buffer...). Nada de fábrica.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnzymeMeta {
+    pub name: String,
+    #[serde(default)]
+    pub suppliers: Vec<String>,
+    #[serde(default)]
+    pub buffer: String,
+    #[serde(default)]
+    pub temperature: String,
+    #[serde(default)]
+    pub star: bool,
+    /// Subconjunto de `METHYLASES`.
+    #[serde(default)]
+    pub blocked: Vec<String>,
+}
+
+pub(crate) const MAX_ENZYME_META: usize = 256;
+pub(crate) const METHYLASES: [&str; 3] = ["dam", "dcm", "cpg"];
+
 /// Mínimos de ORF (aa) que ofrecen los selectores.
 pub(crate) const ORF_PRESETS: [usize; 7] = [30, 50, 75, 100, 150, 200, 300];
 
@@ -134,6 +164,10 @@ pub struct Settings {
     pub enzyme_sets: Vec<EnzymeSet>,
     pub codon_tables: Vec<CodonTable>,
     pub feature_kinds: Vec<FeatureKind>,
+    #[serde(default)]
+    pub ladders: Vec<GelLadder>,
+    #[serde(default)]
+    pub enzyme_meta: Vec<EnzymeMeta>,
 }
 
 impl Default for Settings {
@@ -156,6 +190,8 @@ impl Default for Settings {
             enzyme_sets: Vec::new(),
             codon_tables: Vec::new(),
             feature_kinds: Vec::new(),
+            ladders: Vec::new(),
+            enzyme_meta: Vec::new(),
         }
     }
 }
@@ -258,6 +294,39 @@ impl Settings {
         self.feature_kinds
             .retain(|k| valid_kind_name(&k.name) && seen.insert(k.name.clone()));
         self.feature_kinds.truncate(MAX_FEATURE_KINDS);
+
+        let mut seen = std::collections::HashSet::new();
+        for l in &mut self.ladders {
+            l.name = l.name.trim().to_owned();
+            l.bands.retain(|&b| b > 0);
+            l.bands.sort_unstable_by(|a, b| b.cmp(a));
+            l.bands.dedup();
+        }
+        self.ladders.retain(|l| {
+            !l.name.is_empty() && (2..=40).contains(&l.bands.len()) && seen.insert(l.name.clone())
+        });
+        self.ladders.truncate(MAX_LADDERS);
+
+        let mut seen = std::collections::HashSet::new();
+        for m in &mut self.enzyme_meta {
+            m.name = m.name.trim().to_owned();
+            m.buffer = m.buffer.trim().to_owned();
+            m.temperature = m.temperature.trim().to_owned();
+            let mut sup = std::collections::HashSet::new();
+            m.suppliers = m.suppliers.iter().map(|s| s.trim().to_owned()).collect();
+            m.suppliers
+                .retain(|s| !s.is_empty() && sup.insert(s.clone()));
+            let mut blk = std::collections::HashSet::new();
+            m.blocked
+                .retain(|b| METHYLASES.contains(&b.as_str()) && blk.insert(b.clone()));
+        }
+        self.enzyme_meta.retain(|m| {
+            crate::analysis::restriction::ENZYMES
+                .iter()
+                .any(|e| e.name == m.name)
+                && seen.insert(m.name.clone())
+        });
+        self.enzyme_meta.truncate(MAX_ENZYME_META);
 
         self
     }
@@ -406,8 +475,36 @@ pub fn custom_kind_names() -> Vec<String> {
     with_current(|s| s.feature_kinds.iter().map(|k| k.name.clone()).collect())
 }
 
+/// Escaleras del usuario, sin clonar los ajustes.
+pub(crate) fn with_ladders<R>(read: impl FnOnce(&[GelLadder]) -> R) -> R {
+    with_current(|s| read(&s.ladders))
+}
+
+/// Datos del usuario para una enzima; `None` si no escribió ninguno.
+pub fn enzyme_meta(name: &str) -> Option<EnzymeMeta> {
+    with_current(|s| s.enzyme_meta.iter().find(|m| m.name == name).cloned())
+}
+
 pub fn set_current(settings: Settings) {
     i18n::set_lang(settings.language);
+    crate::analysis::methylation::set_user_marks(
+        settings
+            .enzyme_meta
+            .iter()
+            .filter_map(|m| {
+                let bits = m
+                    .blocked
+                    .iter()
+                    .filter_map(|b| {
+                        crate::analysis::methylation::Methylase::ALL
+                            .into_iter()
+                            .find(|x| x.label().eq_ignore_ascii_case(b))
+                    })
+                    .fold(0u8, |a, x| a | x.bit());
+                (bits != 0).then(|| (m.name.clone(), bits))
+            })
+            .collect(),
+    );
     #[cfg(not(test))]
     {
         *CURRENT
@@ -450,7 +547,7 @@ mod tests {
     fn default_settings_json_is_pinned() {
         assert_eq!(
             serde_json::to_string(&Settings::default()).unwrap(),
-            r#"{"language":"en","theme":"system","autosave_minutes":2,"recent_limit":10,"new_topology":"Linear","show_features":true,"show_enzymes":true,"show_orfs":true,"enzyme_filter":"unique6","orf_min_aa":100,"genetic_code":1,"primer_design":{"min_len":18,"max_len":26,"preferred_len":22,"min_tm":55.0,"max_tm":65.0,"preferred_tm":60.0,"max_tm_difference":2.0,"min_gc":30.0,"max_gc":70.0,"min_product":100,"max_product":1000,"flank":100,"max_results":20},"reaction":{"oligo_nm":50.0,"mono_mm":50.0,"mg_mm":1.5,"dntp_mm":0.6},"enzyme_sets":[],"codon_tables":[],"feature_kinds":[]}"#
+            r#"{"language":"en","theme":"system","autosave_minutes":2,"recent_limit":10,"new_topology":"Linear","show_features":true,"show_enzymes":true,"show_orfs":true,"enzyme_filter":"unique6","orf_min_aa":100,"genetic_code":1,"primer_design":{"min_len":18,"max_len":26,"preferred_len":22,"min_tm":55.0,"max_tm":65.0,"preferred_tm":60.0,"max_tm_difference":2.0,"min_gc":30.0,"max_gc":70.0,"min_product":100,"max_product":1000,"flank":100,"max_results":20},"reaction":{"oligo_nm":50.0,"mono_mm":50.0,"mg_mm":1.5,"dntp_mm":0.6},"enzyme_sets":[],"codon_tables":[],"feature_kinds":[],"ladders":[],"enzyme_meta":[]}"#
         );
         let names: Vec<String> = EnzymeFilter::MODES
             .iter()
@@ -704,5 +801,63 @@ mod tests {
         }
         .sanitized();
         assert_eq!(many.feature_kinds.len(), MAX_FEATURE_KINDS);
+    }
+
+    #[test]
+    fn an_unnamed_or_short_user_ladder_is_dropped() {
+        let l = |name: &str, bands: &[usize]| GelLadder {
+            name: name.to_owned(),
+            bands: bands.to_vec(),
+        };
+        let settings = Settings {
+            ladders: vec![
+                l("ok", &[100, 200]),
+                l(" ", &[100, 200]),
+                l("short", &[100]),
+                l("short2", &[100, 100]),
+                l("ok", &[300, 400]),
+                l("big", &(1..=41).collect::<Vec<_>>()),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.ladders, vec![l("ok", &[200, 100])]);
+    }
+
+    #[test]
+    fn enzyme_metadata_is_empty_by_default() {
+        assert!(Settings::default().enzyme_meta.is_empty());
+        assert!(Settings::default().ladders.is_empty());
+        assert!(enzyme_meta("EcoRI").is_none());
+    }
+
+    #[test]
+    fn enzyme_meta_for_an_unknown_enzyme_is_dropped() {
+        let m = |name: &str| EnzymeMeta {
+            name: name.to_owned(),
+            ..Default::default()
+        };
+        let s = Settings {
+            enzyme_meta: vec![m("EcoRI"), m("NoSuchEnzyme"), m(" EcoRI ")],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.enzyme_meta, vec![m("EcoRI")]);
+    }
+
+    #[test]
+    fn enzyme_meta_keeps_only_known_methylases() {
+        let s = Settings {
+            enzyme_meta: vec![EnzymeMeta {
+                name: "EcoRI".to_owned(),
+                suppliers: vec![" A ".to_owned(), "".to_owned(), "A".to_owned()],
+                blocked: ["dam", "xyz", "cpg", "dam"].map(str::to_owned).to_vec(),
+                ..Default::default()
+            }],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.enzyme_meta[0].blocked, ["dam", "cpg"]);
+        assert_eq!(s.enzyme_meta[0].suppliers, ["A"]);
     }
 }

@@ -172,6 +172,8 @@ pub struct GenoTools {
     /// Último título enviado al viewport del sistema, para no repetir el
     /// comando en cada frame.
     window_title: String,
+    /// Esquinas redondeadas y fondo transparente; solo lo activa `main`.
+    pub rounded_window: bool,
 
     /// El tamaño inicial se ajusta una sola vez al monitor disponible.
     initial_window_sized: bool,
@@ -339,6 +341,7 @@ impl GenoTools {
             project_panel_manual_override: false,
 
             window_title: String::new(),
+            rounded_window: false,
             initial_window_sized: false,
 
             tab_titles: Vec::new(),

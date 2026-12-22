@@ -159,7 +159,7 @@ impl Overlap {
     }
 }
 
-type Index = Vec<(u32, u32)>;
+pub(super) type Index = Vec<(u32, u32)>;
 
 fn base_code(b: u8) -> u32 {
     match b {
@@ -171,7 +171,7 @@ fn base_code(b: u8) -> u32 {
 }
 
 /// 16-meros de `s` con su posición, con código rodante (2 bits por base en un u32).
-fn kmers(s: &[u8]) -> impl Iterator<Item = (usize, u32)> + '_ {
+pub(super) fn kmers(s: &[u8]) -> impl Iterator<Item = (usize, u32)> + '_ {
     let mut code = 0u32;
     s.iter().enumerate().filter_map(move |(i, &b)| {
         code = (code << 2) | base_code(b);
