@@ -875,7 +875,27 @@ fn pair_preview(ui: &mut egui::Ui, seq: &Sequence, pair: &PrimerPair) {
         .show(ui, |ui| {
             let width = content_width.max(ui.available_width());
 
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Canvas,
+                    true,
+                    trf!(
+                        "Primer pair preview, product {} bp, forward {} nt Tm {:.1} °C at {}–{}, reverse {} nt Tm {:.1} °C at {}–{}",
+                        "Vista del par de primers, producto {} pb, directo {} nt Tm {:.1} °C en {}–{}, inverso {} nt Tm {:.1} °C en {}–{}",
+                        pair.product_len(),
+                        pair.forward.sequence.len(),
+                        pair.forward.tm,
+                        pair.forward.range.start + 1,
+                        pair.forward.range.end,
+                        pair.reverse.sequence.len(),
+                        pair.reverse.tm,
+                        pair.reverse.range.start + 1,
+                        pair.reverse.range.end
+                    ),
+                )
+            });
 
             let painter = ui.painter();
             let top = rect.top() + 4.0;
@@ -1057,5 +1077,21 @@ mod tests {
     fn product_tab_is_selected_initially() {
         let designer = PrimerDesigner::new(20..30, &[]);
         assert!(designer.detail_tab == DetailTab::Product);
+    }
+
+    #[test]
+    fn the_pair_preview_announces_both_primers() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let mut seq = Sequence::new_empty(crate::model::SeqKind::Dna);
+        seq.residues = "ACGT".repeat(20);
+        let pair = sample_pair();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui(move |ui| pair_preview(ui, &seq, &pair));
+        harness.run();
+        harness.get_by_label_contains("Primer pair preview, product 34 bp, forward 4 nt Tm 60.0");
     }
 }

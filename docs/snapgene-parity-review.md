@@ -221,3 +221,9 @@ Estado de la lista de paridad tras las fases 14 a 18 y la beta 1 (`v1.0.0-beta.1
 - **Sensibilidad a metilación (Dam/Dcm/CpG) y proveedores de fábrica:** ninguna fuente descargable; REBASE no aclara si sus datos pueden ir en un repositorio GPL. Siguen vacíos de fábrica y editables por el usuario.
 
 Lo demás de la lista está hecho o descartado a propósito, con su límite declarado en el código (`shortcut:`).
+
+## Accesibilidad y coordenadas (verificado el mismo día)
+
+- **Lienzos con `widget_info`:** mapa (con navegación por features con teclado), vista Secuencia (cursor y selección con teclado), gel, diagrama de arcos, texto de consenso, gráficas, filas y regla del MSA, bloque de alineamiento, vista del par de primers y de la unión del primer. Se omitieron a propósito la lista de features (solo un cuadradito decorativo junto a un botón que ya nombra la feature) y los tiradores de redimensionado.
+- **Límite declarado:** las gráficas y las filas del MSA son `Sense::hover`, así que no se enfocan con Tab; un lector de pantalla las encuentra por el árbol de accesibilidad. Solo el mapa y la vista Secuencia se manejan con teclado. Mejorar si alguien lo necesita.
+- **f64:** hecho en el mapa y la vista Secuencia. El minimapa ya usaba `f64`; las gráficas y el SVG no lo necesitan (error de menos de un píxel). El desplazamiento de la vista Secuencia por encima de ~50 Mb avanza a saltos por el offset `f32` de `ScrollArea` de egui (`shortcut:` en `seqview.rs`).

@@ -277,9 +277,34 @@ fn draw_lines(
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), Sense::hover())
-        .0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(available_width, height), Sense::hover());
+    response.widget_info(|| {
+        let values = || series.iter().flat_map(|s| s.1.iter().copied());
+        let min = values().fold(f32::INFINITY, f32::min);
+        let max = values().fold(f32::NEG_INFINITY, f32::max);
+        let points = series.iter().map(|s| s.1.len()).max().unwrap_or(0);
+        let text = if points == 0 {
+            trf!(
+                "Chart: {} versus {}, no data",
+                "Gráfica: {} frente a {}, sin datos",
+                y_label,
+                x_label
+            )
+        } else {
+            trf!(
+                "Chart: {} versus {}, {} series, {} points, from {:.1} to {:.1}",
+                "Gráfica: {} frente a {}, {} series, {} puntos, de {:.1} a {:.1}",
+                y_label,
+                x_label,
+                series.len(),
+                points,
+                min,
+                max
+            )
+        };
+        egui::WidgetInfo::labeled(egui::Role::Canvas, true, text)
+    });
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 4.0, p.surface);
@@ -524,9 +549,23 @@ pub fn bar_chart(
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover())
-        .0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover());
+    response.widget_info(|| {
+        let max = bins.iter().map(|b| b.1).max().unwrap_or(0);
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Bar chart: {} versus {}, {} bars, maximum {}",
+                "Gráfico de barras: {} frente a {}, {} barras, máximo {}",
+                y_label,
+                x_label,
+                bins.len(),
+                max
+            ),
+        )
+    });
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 4.0, p.surface);
@@ -638,9 +677,23 @@ pub fn stacked_bar_chart(
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover())
-        .0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover());
+    response.widget_info(|| {
+        let cycles = series.first().map_or(0, |s| s.1.len());
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Stacked bar chart: {} versus {}, {} series, {} positions",
+                "Gráfico de barras apiladas: {} frente a {}, {} series, {} posiciones",
+                y_label,
+                x_label,
+                series.len(),
+                cycles
+            ),
+        )
+    });
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 4.0, p.surface);
@@ -836,5 +889,24 @@ mod tests {
             ChartHighlight::new(8, 3),
             ChartHighlight { start: 3, end: 8 }
         );
+    }
+
+    #[test]
+    fn charts_announce_their_data() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let bins = vec![("a".to_owned(), 3u64), ("b".to_owned(), 9)];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                bar_chart(ui, &bins, "Quality", "Reads", 120.0, Color32::GRAY);
+            });
+        harness.run();
+        harness.get_by_label_contains("Bar chart: Reads versus Quality, 2 bars, maximum 9");
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        harness.get_by_label_contains("máximo 9");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
     }
 }

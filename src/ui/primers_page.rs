@@ -731,6 +731,17 @@ fn primer_list(
                                     egui::Color32::from_rgb(red, green, blue),
                                 );
 
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Image,
+                                        true,
+                                        trf!(
+                                            "Custom color of primer {}",
+                                            "Color personalizado del primer {}",
+                                            primer.name
+                                        ),
+                                    )
+                                });
                                 response.on_hover_text(
                                     tr!("Custom primer color", "Color personalizado \
                                  del primer"),
