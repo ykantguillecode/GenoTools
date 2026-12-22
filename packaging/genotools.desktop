@@ -8,6 +8,6 @@ Comment[es]=Analiza y clona secuencias de ADN, ARN y proteína
 Exec=genotools
 Icon=genotools
 Terminal=false
-Categories=Education;Science;Biology;
+Categories=Science;Biology;
 Keywords=DNA;sequence;cloning;PCR;primers;restriction;GenBank;FASTA;
 StartupWMClass=GenoTools

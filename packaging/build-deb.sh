@@ -68,8 +68,9 @@ COPY
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 mkdir "$TMPD/debian"
-printf 'Source: %s\n\nPackage: %s\n' "$PKG" "$PKG" > "$TMPD/debian/control"
-SHLIBS=$(cd "$TMPD" && dpkg-shlibdeps -O -e"$STAGE/usr/bin/genotools" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+printf 'Source: %s\n\nPackage: %s\nArchitecture: %s\n' "$PKG" "$PKG" "$ARCH" > "$TMPD/debian/control"
+SHLIBS=$(cd "$TMPD" && dpkg-shlibdeps -O -e"$STAGE/usr/bin/genotools" | sed -n 's/^shlibs:Depends=//p')
+[[ -n $SHLIBS ]] || { echo "dpkg-shlibdeps no devolvió dependencias" >&2; exit 1; }
 
 SIZE=$(du -sk "$STAGE" | cut -f1)
 mkdir -p "$STAGE/DEBIAN"
@@ -92,6 +93,7 @@ Description: sequence analysis and cloning (beta 1)
 CTRL
 
 find "$STAGE" -type d -exec chmod 755 {} +
+find "$STAGE/usr/share" -type f -exec chmod 644 {} +
 mkdir -p "$ROOT/dist"
 fakeroot dpkg-deb --build "$STAGE" "$OUT" >/dev/null
 rm -rf "$STAGE"
