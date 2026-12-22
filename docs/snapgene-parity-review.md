@@ -180,3 +180,7 @@ Multibucle del ADN: ya no es provisional; usa la Tabla S2 del suplemento de Sant
 `Acciones → Alinear cDNA a genómico…` alinea un cDNA (otro documento abierto) contra el documento activo con intrones: semillas de 12-meros, encadenado de exones, ajuste de uniones a GT..AG (CT..AC en la hebra inversa) y anotación de los exones con deshacer. Medido en release: genómico de 51 kb con 8 exones y cDNA de 2 kb en 5,6 ms.
 
 Límites: sin huecos dentro de un exón (un indel lo parte en dos); intrones de hasta 100 kb y genómico de hasta 2 Mb, rechazado por encima de 200 kb en el diálogo; no corrige uniones no canónicas reales; sin puntuación estadística. Es para un gen, no para un cromosoma.
+
+## Prueba manual con la app en uso
+
+La comparación anterior es de listado y capturas estáticas. La prueba con la app abierta la hizo el usuario a mano (2026-12-22) y la dio por buena, sin fallos que corregir. Queda sin documentar qué casos recorrió, y esta máquina no pudo capturar la app real (la captura salía negra), así que no hay evidencia propia de esa prueba.
