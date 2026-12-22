@@ -204,9 +204,20 @@ fn header(ui: &mut egui::Ui, app: &GenoTools) {
         ui.add(egui::Label::new(RichText::new(&path).color(muted)).truncate())
             .on_hover_text(path);
     } else {
-        ui.label(title("GenoTools".to_owned()));
-        let version = env!("CARGO_PKG_VERSION");
-        ui.label(RichText::new(trf!("Version {version}", "Versión {version}")).color(muted));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Image::new(icons::logo())
+                    .fit_to_exact_size(egui::Vec2::splat(44.0))
+                    .alt_text(tr!("GenoTools logo", "Logotipo de GenoTools")),
+            );
+            ui.vertical(|ui| {
+                ui.label(title("GenoTools".to_owned()));
+                let version = env!("CARGO_PKG_VERSION");
+                ui.label(
+                    RichText::new(trf!("Version {version}", "Versión {version}")).color(muted),
+                );
+            });
+        });
     }
 }
 

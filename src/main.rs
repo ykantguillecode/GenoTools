@@ -15,13 +15,26 @@ mod ui;
 
 use eframe::egui;
 
+fn app_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/logo/genotools-256.png"))
+        .expect("el logo embebido es un PNG válido")
+        .into_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    }
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // Arranque amplio; el primer frame lo ajusta al 90 % del monitor.
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_decorations(false),
+            .with_decorations(false)
+            .with_icon(app_icon()),
         ..Default::default()
     };
     eframe::run_native(
@@ -50,4 +63,14 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn app_icon_is_256_rgba() {
+        let icon = super::app_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    }
 }

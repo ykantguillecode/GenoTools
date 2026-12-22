@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "genotools"
-version = "1.0.0-alpha.1"
+version = "1.0.0-beta.1"
 dependencies = [
  "dark-light",
  "dirs",

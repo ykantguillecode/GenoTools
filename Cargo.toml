@@ -1,7 +1,11 @@
 [package]
 name = "genotools"
-version = "1.0.0-alpha.1"
+version = "1.0.0-beta.1"
 edition = "2024"
+description = "Análisis de secuencias y clonación molecular (mapas, enzimas, primers, PCR, ensamblajes, plegado, alineamientos)"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ykantguillecode/GenoTools"
+readme = "README.md"
 
 [dependencies]
 dirs = "7.0.0"

@@ -72,3 +72,8 @@ pub fn zoom_out() -> ImageSource<'static> {
 pub fn zoom_reset() -> ImageSource<'static> {
     egui::include_image!("../../assets/icons/zoom_reset.svg")
 }
+
+/// Logo a color de la aplicación (no se tiñe con el tema).
+pub fn logo() -> ImageSource<'static> {
+    egui::include_image!("../../assets/logo/genotools.svg")
+}
