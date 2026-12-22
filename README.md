@@ -1,10 +1,14 @@
-<p align="center"><img src="assets/logo/genotools-256.png" width="128" alt="GenoTools logo"></p>
+<p align="center"><img src="assets/logo/salas-256.png" width="128" alt="Salas logo"></p>
 
-# GenoTools
+# Salas
 
 A desktop application for analysing and cloning DNA, RNA and protein sequences, written in Rust with [egui](https://github.com/emilk/egui). The interface is available in English and Spanish. Its workflow follows SnapGene's (map, sequence, enzymes, features, primers and history), with partial parity described below.
 
 **Version 1.0.0-beta.1.** This is a beta: the features work and are tested, but some models are deliberately reduced. Those shortcuts are declared in the code (`shortcut:` comments) and in the in-app help.
+
+## Name
+
+Named after Margarita Salas (1938–2019), the Spanish biochemist who worked on the φ29 DNA polymerase. The project was previously called GenoTools.
 
 ## Features
 
@@ -46,12 +50,12 @@ nice cargo test -j2 -- --test-threads=2
 ### Debian package
 
 ```bash
-packaging/build-deb.sh        # writes dist/genotools_1.0.0~beta.1_<arch>.deb
-sudo apt install ./dist/genotools_*.deb
+packaging/build-deb.sh        # writes dist/salas_1.0.0~beta.1_<arch>.deb
+sudo apt install ./dist/salas_*.deb
 ```
 
 The package depends on the glibc version of the machine that built it, so build it on the oldest distribution you want to support. Regenerate the logo with `python3 packaging/make_logo.py` (requires Pillow).
 
 ## License
 
-GenoTools is free software under the **GNU General Public License, version 3 or later** (GPL-3.0-or-later). The full text is in [`LICENSE`](LICENSE). The data in `assets/` is GPL-compatible; the Inter font is distributed under the SIL Open Font License 1.1.
+Salas is free software under the **GNU General Public License, version 3 or later** (GPL-3.0-or-later). The full text is in [`LICENSE`](LICENSE). The data in `assets/` is GPL-compatible; the Inter font is distributed under the SIL Open Font License 1.1.

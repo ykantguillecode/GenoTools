@@ -257,7 +257,7 @@ mod tests {
 
         let id = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let directory =
-            std::env::temp_dir().join(format!("genotools-load-test-{}-{id}", std::process::id()));
+            std::env::temp_dir().join(format!("salas-load-test-{}-{id}", std::process::id()));
 
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -463,7 +463,7 @@ mod tests {
             "version":1,
             "created_at":"2026-01-01T00:00:00Z",
             "modified_at":"2026-01-01T00:00:00Z",
-            "application":"GenoTools",
+            "application":"Salas",
             "documents":[{{"id":"{}","entry":"{}"}}],
             "active_document":null,
             "ancestors":[{{"uid":"a","entry":"{}"}}]

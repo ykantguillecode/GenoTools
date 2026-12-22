@@ -10,7 +10,7 @@ pub(super) fn autosave_interval() -> Duration {
     Duration::from_secs(60 * u64::from(settings::current().autosave_minutes))
 }
 
-impl GenoTools {
+impl Salas {
     pub(super) fn open_sequence(&mut self, path: PathBuf) {
         if let Some(index) = self.tabs.iter().position(
             |tab| matches!(tab, Tab::Sequence(d) if d.storage.source.as_deref() == Some(&*path)),
@@ -496,7 +496,7 @@ impl GenoTools {
         let mut dialog = rfd::FileDialog::new()
             .set_title(tr!("Save session", "Guardar sesión"))
             .add_filter(
-                tr!("GenoTools session", "Sesión de GenoTools"),
+                tr!("Salas session", "Sesión de Salas"),
                 &[session::SESSION_EXTENSION],
             );
 

@@ -41,7 +41,7 @@ pub fn show(ctx: &Context, page: &mut Option<HelpPage>) {
             tr!("Keyboard shortcuts", "Atajos de teclado"),
             "help_shortcuts",
         ),
-        HelpPage::About => (tr!("About GenoTools", "Acerca de GenoTools"), "help_about"),
+        HelpPage::About => (tr!("About Salas", "Acerca de Salas"), "help_about"),
     };
 
     WindowFrame::show_window(
@@ -66,8 +66,12 @@ pub fn show(ctx: &Context, page: &mut Option<HelpPage>) {
                     });
             }
             HelpPage::About => {
-                ui.label(RichText::new("GenoTools").strong());
+                ui.label(RichText::new("Salas").strong());
                 ui.label(trf!("Version {}", "Versión {}", env!("CARGO_PKG_VERSION")));
+                ui.label(tr!(
+                    "Named after Margarita Salas (1938–2019), Spanish biochemist who worked on the φ29 DNA polymerase.",
+                    "Lleva el nombre de Margarita Salas (1938–2019), bioquímica española que trabajó con la ADN polimerasa de φ29."
+                ));
                 ui.label(tr!(
                     "Free software under the GNU General Public License (GPL).",
                     "Software libre bajo la Licencia Pública General de GNU (GPL)."

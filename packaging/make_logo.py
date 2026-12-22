@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genera el logo de GenoTools (doble hélice de ADN): assets/logo/genotools.svg y genotools-256.png.
+"""Genera el logo de Salas (doble hélice de ADN): assets/logo/salas.svg y salas-256.png.
 
 El SVG y el PNG salen de la misma geometría. Uso: python3 packaging/make_logo.py
 """
@@ -98,6 +98,6 @@ def png(size=256, ss=4):
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "genotools.svg").write_text(svg())
-    png().save(OUT / "genotools-256.png")
+    (OUT / "salas.svg").write_text(svg())
+    png().save(OUT / "salas-256.png")
     print("ok")

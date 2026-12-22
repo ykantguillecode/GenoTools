@@ -96,7 +96,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("export");
-    let temporary = directory.join(format!(".{name}.genotools-export.tmp"));
+    let temporary = directory.join(format!(".{name}.salas-export.tmp"));
 
     let result = (|| {
         std::fs::write(&temporary, bytes)?;
@@ -195,7 +195,7 @@ pub fn to_gff3(sequence: &Sequence) -> String {
     let mut output = format!("##gff-version 3\n##sequence-region {seqid} 1 {n}\n");
     if circular {
         output.push_str(&format!(
-            "{seqid}\tGenoTools\tregion\t1\t{n}\t.\t+\t.\tID={};Is_circular=true\n",
+            "{seqid}\tSalas\tregion\t1\t{n}\t.\t+\t.\tID={};Is_circular=true\n",
             gff3::escape(&id, true)
         ));
     }
@@ -269,7 +269,7 @@ pub fn to_gff3(sequence: &Sequence) -> String {
         };
         for ((start, end), phase) in units.iter().zip(&phases) {
             output.push_str(&format!(
-                "{seqid}\tGenoTools\t{kind}\t{start}\t{end}\t.\t{strand}\t{phase}\t{attributes}\n"
+                "{seqid}\tSalas\t{kind}\t{start}\t{end}\t.\t{strand}\t{phase}\t{attributes}\n"
             ));
         }
     }
@@ -598,7 +598,7 @@ mod tests {
             ranges: vec![2..8],
             qualifiers: vec![],
         });
-        let dir = std::env::temp_dir().join(format!("genotools_filters_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_filters_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, extensions) in EXPORT_FILTERS {
             for extension in *extensions {
@@ -695,8 +695,7 @@ mod tests {
     fn genbank_round_trip() {
         let sequence = sample();
 
-        let path =
-            std::env::temp_dir().join(format!("genotools_roundtrip_{}.gb", std::process::id()));
+        let path = std::env::temp_dir().join(format!("salas_roundtrip_{}.gb", std::process::id()));
 
         write_path(&sequence, &path).unwrap();
 
@@ -919,7 +918,7 @@ ORIGIN
         let sequence = sample();
 
         let path =
-            std::env::temp_dir().join(format!("genotools_roundtrip_{}.fasta", std::process::id()));
+            std::env::temp_dir().join(format!("salas_roundtrip_{}.fasta", std::process::id()));
 
         write_path(&sequence, &path).unwrap();
 
@@ -965,7 +964,7 @@ ORIGIN
     fn unknown_extension_is_rejected() {
         let sequence = sample();
 
-        let path = std::env::temp_dir().join("genotools_invalid_export.grsx");
+        let path = std::env::temp_dir().join("salas_invalid_export.grsx");
 
         let error = write_path(&sequence, &path).unwrap_err();
 

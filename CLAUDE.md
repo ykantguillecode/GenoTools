@@ -1,4 +1,6 @@
-# GenoTools
+# Salas
+
+Antes se llamó GenoTools; el formato de sesión sigue siendo `genotools-session` y la configuración migra de `genotools` a `salas`.
 
 App de escritorio en Rust (edición 2024, egui/eframe 0.37) para análisis y clonación de secuencias. Licencia GPL: nada incompatible en `assets/`. No se añaden dependencias nuevas sin motivo.
 

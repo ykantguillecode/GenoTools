@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 const URL: &str = "https://blast.ncbi.nlm.nih.gov/Blast.cgi";
-const TOOL: &str = "GenoTools";
+const TOOL: &str = "Salas";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlastKind {

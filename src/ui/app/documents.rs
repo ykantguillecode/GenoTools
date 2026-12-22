@@ -12,7 +12,7 @@ pub(crate) fn continue_label() -> &'static str {
     tr!("Continue", "Continuar")
 }
 
-impl GenoTools {
+impl Salas {
     /// Colecciones con algún documento abierto, sin repetir y ordenadas.
     pub(crate) fn collection_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
@@ -304,7 +304,7 @@ impl GenoTools {
                     .unwrap_or("session-v2.grsx"),
             )
             .add_filter(
-                tr!("GenoTools session", "Sesión de GenoTools"),
+                tr!("Salas session", "Sesión de Salas"),
                 &[session::SESSION_EXTENSION],
             )
             .save_file()

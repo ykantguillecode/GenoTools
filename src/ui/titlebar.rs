@@ -298,10 +298,7 @@ fn menus(ui: &mut egui::Ui, st: &MenuState<'_>, action: &mut HomeAction) {
         {
             *action = HomeAction::OpenHelp(HelpPage::Shortcuts);
         }
-        if ui
-            .button(tr!("About GenoTools", "Acerca de GenoTools"))
-            .clicked()
-        {
+        if ui.button(tr!("About Salas", "Acerca de Salas")).clicked() {
             *action = HomeAction::OpenHelp(HelpPage::About);
         }
     });

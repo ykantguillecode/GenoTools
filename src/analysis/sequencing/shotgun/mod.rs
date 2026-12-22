@@ -317,7 +317,7 @@ mod tests {
     use std::path::Path;
 
     fn temp(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("genotools-shotgun-{}-{name}", std::process::id()))
+        std::env::temp_dir().join(format!("salas-shotgun-{}-{name}", std::process::id()))
     }
 
     fn fastq(reads: &[(&str, char)]) -> String {

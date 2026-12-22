@@ -18,7 +18,7 @@ mod ui;
 use eframe::egui;
 
 fn app_icon() -> egui::IconData {
-    let img = image::load_from_memory(include_bytes!("../assets/logo/genotools-256.png"))
+    let img = image::load_from_memory(include_bytes!("../assets/logo/salas-256.png"))
         .expect("el logo embebido es un PNG válido")
         .into_rgba8();
     let (width, height) = img.dimensions();
@@ -37,11 +37,12 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 600.0])
             .with_decorations(false)
             .with_transparent(true)
+            .with_app_id("salas") // = StartupWMClass del .desktop
             .with_icon(app_icon()),
         ..Default::default()
     };
     eframe::run_native(
-        "GenoTools",
+        "Salas",
         options,
         Box::new(|cc| {
             ui::fonts::setup(&cc.egui_ctx);
@@ -62,7 +63,7 @@ fn main() -> eframe::Result {
             ui::settings::apply_theme(&cc.egui_ctx, choice);
             ui::theme::watch_system_theme(cc.egui_ctx.clone());
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            let mut app = ui::app::GenoTools::default();
+            let mut app = ui::app::Salas::default();
             app.notice = warning;
             app.rounded_window = true;
             Ok(Box::new(app))

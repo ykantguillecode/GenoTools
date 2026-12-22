@@ -324,7 +324,7 @@ FT                   /note=\"Phosphoserine\"
 
     #[test]
     fn a_txt_file_that_is_not_swissprot_is_still_unsupported() {
-        let dir = std::env::temp_dir().join(format!("genotools_sp_txt_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_sp_txt_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (plain, sp) = (dir.join("a.txt"), dir.join("b.txt"));
         std::fs::write(&plain, "hello\n").unwrap();

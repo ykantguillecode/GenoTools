@@ -34,7 +34,7 @@ fn create_label() -> &'static str {
 }
 
 /// Sal del id raíz del modal; constante para conservar la identidad entre frames.
-const MODAL_ID_SALT: &str = "genotools.restriction-cloning.modal";
+const MODAL_ID_SALT: &str = "salas.restriction-cloning.modal";
 
 fn modal_id() -> egui::Id {
     egui::Id::NULL.with(MODAL_ID_SALT)

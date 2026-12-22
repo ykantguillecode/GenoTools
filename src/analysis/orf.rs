@@ -99,7 +99,7 @@ impl Orf {
         let mut qualifiers = vec![
             ("note".to_owned(), format!("ORF {number}")),
             (qualifier::FRAME.to_owned(), format!("{:+}", self.frame)),
-            ("detected".to_owned(), "GenoTools".to_owned()),
+            ("detected".to_owned(), "Salas".to_owned()),
         ];
         if partial {
             let which = match (self.trunc5, self.trunc3) {

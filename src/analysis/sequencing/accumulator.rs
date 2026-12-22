@@ -910,10 +910,7 @@ mod tests {
     );
 
     fn temporary_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "genotools-sequencing-{}-{name}",
-            std::process::id()
-        ))
+        std::env::temp_dir().join(format!("salas-sequencing-{}-{name}", std::process::id()))
     }
 
     fn analyze_one(path: &Path) -> Result<SequencingReport, Box<dyn std::error::Error>> {

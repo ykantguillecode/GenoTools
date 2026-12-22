@@ -320,10 +320,8 @@ mod tests {
             std::sync::atomic::AtomicUsize::new(0);
 
         let id = NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let directory = std::env::temp_dir().join(format!(
-            "genotools-session-test-{}-{id}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("salas-session-test-{}-{id}", std::process::id()));
 
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -402,7 +400,7 @@ mod tests {
     #[test]
     fn failed_replacement_preserves_destination_and_cleans_temporary() {
         let directory =
-            std::env::temp_dir().join(format!("genotools-atomic-save-{}", std::process::id()));
+            std::env::temp_dir().join(format!("salas-atomic-save-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("existing.grsx");
         std::fs::create_dir(&path).unwrap();

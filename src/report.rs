@@ -131,8 +131,8 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             output.push_str(tr!("- Method: PCR\n", "- Método: PCR\n"));
 
             output.push_str(&trf!(
-                "- Created: {} (GenoTools {})\n",
-                "- Creado: {} (GenoTools {})\n",
+                "- Created: {} (Salas {})\n",
+                "- Creado: {} (Salas {})\n",
                 pcr.created_at,
                 pcr.application,
             ));
@@ -201,8 +201,8 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             ));
 
             output.push_str(&trf!(
-                "- Created: {} (GenoTools {})\n",
-                "- Creado: {} (GenoTools {})\n",
+                "- Created: {} (Salas {})\n",
+                "- Creado: {} (Salas {})\n",
                 overlap.created_at,
                 overlap.application,
             ));
@@ -351,8 +351,8 @@ fn provenance_markdown(provenance: &Provenance) -> String {
             });
 
             output.push_str(&trf!(
-                "- Created: {} (GenoTools {})\n",
-                "- Creado: {} (GenoTools {})\n",
+                "- Created: {} (Salas {})\n",
+                "- Creado: {} (Salas {})\n",
                 cloning.created_at,
                 cloning.application,
             ));
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn report_uses_a_non_colliding_destination() {
         let directory = std::env::temp_dir().join(format!(
-            "genotools-report-{}",
+            "salas-report-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|value| value.as_nanos())

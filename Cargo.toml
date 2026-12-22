@@ -1,10 +1,11 @@
 [package]
-name = "genotools"
+name = "salas"
 version = "1.0.0-beta.1"
 edition = "2024"
 description = "Sequence analysis and molecular cloning: maps, enzymes, primers, PCR, assemblies, folding and alignments"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/ykantguillecode/GenoTools"
+repository = "https://github.com/ykantguillecode/Salas"
+homepage = "https://github.com/ykantguillecode/Salas"
 readme = "README.md"
 
 # Los rangos de features son `Vec<Range>` y muchas veces llevan uno solo.

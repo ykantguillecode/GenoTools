@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn write_map_writes_svg_and_reports_path() {
         let doc = Document::new(plasmid());
-        let dir = std::env::temp_dir().join(format!("genotools_map_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_map_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.svg");
         let message = write_map(&path, MapFormat::Svg, &doc.view, &doc.derived).unwrap();
@@ -697,7 +697,7 @@ mod tests {
     #[test]
     fn write_map_writes_pdf_and_reports_path() {
         let doc = Document::new(plasmid());
-        let dir = std::env::temp_dir().join(format!("genotools_pdf_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("salas_pdf_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.pdf");
         let message = write_map(&path, MapFormat::Pdf, &doc.view, &doc.derived).unwrap();
@@ -709,7 +709,7 @@ mod tests {
     #[test]
     fn write_map_pdf_of_empty_sequence_reports_no_map() {
         let doc = Document::new(Sequence::new_empty(SeqKind::Dna));
-        let path = std::env::temp_dir().join("genotools_never_written.pdf");
+        let path = std::env::temp_dir().join("salas_never_written.pdf");
         let error = write_map(&path, MapFormat::Pdf, &doc.view, &doc.derived).unwrap_err();
         assert!(error.contains("no map"), "{error}");
         assert!(!path.exists());
@@ -733,7 +733,7 @@ mod tests {
     fn write_map_reports_io_errors() {
         let doc = Document::new(plasmid());
         let path = std::env::temp_dir()
-            .join(format!("genotools_missing_{}", std::process::id()))
+            .join(format!("salas_missing_{}", std::process::id()))
             .join("sub")
             .join("m.svg");
         let error = write_map(&path, MapFormat::Svg, &doc.view, &doc.derived).unwrap_err();
