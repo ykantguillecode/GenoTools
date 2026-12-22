@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=GenoTools
+GenericName=Sequence analysis and cloning
+GenericName[es]=Análisis de secuencias y clonación
+Comment=Analyse and clone DNA, RNA and protein sequences
+Comment[es]=Analiza y clona secuencias de ADN, ARN y proteína
+Exec=genotools
+Icon=genotools
+Terminal=false
+Categories=Education;Science;Biology;
+Keywords=DNA;sequence;cloning;PCR;primers;restriction;GenBank;FASTA;
+StartupWMClass=GenoTools

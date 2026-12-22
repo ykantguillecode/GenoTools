@@ -877,6 +877,22 @@ fn home_follows_language() {
 }
 
 #[test]
+fn home_without_project_shows_logo_title_and_version() {
+    let mut harness = snapshot_harness(GenoTools::for_tests(), egui::Theme::Light);
+    harness.run();
+
+    assert!(
+        harness
+            .query_by_label(tr!("GenoTools logo", "Logotipo de GenoTools"))
+            .is_some()
+    );
+    assert!(harness.query_by_label("GenoTools").is_some());
+    let version = env!("CARGO_PKG_VERSION");
+    let label = trf!("Version {version}", "Versión {version}");
+    assert!(harness.query_by_label(&label).is_some());
+}
+
+#[test]
 fn project_panel_auto_collapses_below_760_points() {
     let mut app = GenoTools::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
