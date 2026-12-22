@@ -373,10 +373,14 @@ mod tests {
     }
 
     fn round_trip(sequence: &Sequence, primers: &[Primer], ext: &str) -> ImportedSequence {
+        // Un contador por llamada: dos tests con la misma extensión y nº de primers
+        // corren en paralelo y compartirían carpeta.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "genotools_primers_{}_{ext}_{}",
+            "genotools_primers_{}_{ext}_{}_{}",
             std::process::id(),
-            primers.len()
+            primers.len(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("x.{ext}"));

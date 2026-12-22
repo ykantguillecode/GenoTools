@@ -78,6 +78,6 @@ Coste esperado (estimación): O(n³) con ~5 pasadas en vez de 2; 400 nt MFE +10-
 
 **B2. Vista Secuencia.** `src/ui/sequence_viewer.rs`, `src/ui/sequence_page.rs`. `block_top(&self, usize) -> f64` y `block_at(&self, f64)`; `hit` y `boundary` restan en f64 (llamadas en `sequence_page.rs` ~375, 411, 534, 536, 550, 935). Tests: `rows_stay_evenly_spaced_at_100_mb`, `hit_round_trips_block_top_at_100_mb`. Si aparece un snapshot nuevo fallando, revertir B2 y dejar B1.
 
-**B3. Aviso.** `src/ui/seqview.rs`: sustituir `F32_COORD_LIMIT` por `SCROLL_COORD_LIMIT = 50_000_000` con texto nuevo (el desplazamiento de la vista Secuencia va a saltos). `shortcut: el offset de ScrollArea de egui es f32: a unos 50 Mb avanza de 4 en 4 px; paginar por tramos si alguien trabaja con cromosomas`. Adaptar `a_sequence_over_the_f32_limit_warns_on_open` y `CLAUDE.md`.
+**B3. Aviso.** `src/ui/seqview.rs`: sustituir `F32_COORD_LIMIT` por `SCROLL_COORD_LIMIT = 50_000_000` con texto nuevo (el desplazamiento de la vista Secuencia va a saltos). `shortcut: el offset de ScrollArea de egui es f32: a unos 50 Mb avanza de 4 en 4 px; paginar por tramos si alguien trabaja con cromosomas`. Adaptar `a_sequence_over_the_f32_limit_warns_on_open` y `CLAUDE.md`. Sustituido por la fase 19 (`docs/phase19-virtual-scroll-plan.md`): el aviso y el límite se eliminaron.
 
 Riesgo de snapshots bajo, no nulo (milésimas de píxel; vigilar `sequence_map_*`, `sequence_text_compact_*`, `sequence_es_light`, `map_panels_*`): la lista de fallos de `ui_tests` debe ser la misma antes y después.

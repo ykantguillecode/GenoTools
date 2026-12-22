@@ -124,10 +124,10 @@ impl Metrics {
         range_right(left, end, self.cw)
     }
 
-    pub fn hit(&self, origin: Pos2, pos: Pos2) -> (usize, Option<usize>) {
+    pub fn hit(&self, origin: Pos2, top: f64, pos: Pos2) -> (usize, Option<usize>) {
         let relative = pos - origin;
 
-        let relative_y = pos.y as f64 - origin.y as f64;
+        let relative_y = pos.y as f64 - origin.y as f64 + top;
 
         let block = self.block_at(relative_y);
 
@@ -150,10 +150,10 @@ impl Metrics {
         ((block * self.bpl + index).min(self.len - 1), lane)
     }
 
-    pub fn boundary(&self, origin: Pos2, pos: Pos2) -> usize {
+    pub fn boundary(&self, origin: Pos2, top: f64, pos: Pos2) -> usize {
         let relative = pos - origin;
 
-        let block = self.block_at(pos.y as f64 - origin.y as f64);
+        let block = self.block_at(pos.y as f64 - origin.y as f64 + top);
 
         let unit_x = ((relative.x - self.gutter) / self.cw).max(0.0);
 
@@ -164,6 +164,36 @@ impl Metrics {
         let column = (group * GROUP_SIZE as f32 + within).round() as usize;
 
         (block * self.bpl + column.min(self.bpl)).min(self.len)
+    }
+}
+
+/// Alto máximo del contenido de la barra de desplazamiento (2^22 px: el paso f32 es <= 0,25 px).
+pub(crate) const SCROLL_CAP: f64 = 4_194_304.0;
+
+/// Offset de la barra (f32, hasta `SCROLL_CAP`) para un `top` real en píxeles f64.
+pub(crate) fn bar_offset(top: f64, total: f64, h: f64) -> f32 {
+    if total <= h {
+        return 0.0;
+    }
+    (top / (total - h) * (SCROLL_CAP - h)) as f32
+}
+
+/// Inversa de `bar_offset`.
+pub(crate) fn bar_to_top(offset: f32, total: f64, h: f64) -> f64 {
+    offset as f64 / (SCROLL_CAP - h) * (total - h)
+}
+
+/// Nuevo `top` que deja a la vista `[y, y + block_h)` moviendo lo mínimo, o centrado.
+/// Un bloque más alto que la ventana muestra su inicio. Sin recortar a `0..total - h`.
+pub(crate) fn reveal(top: f64, h: f64, y: f64, block_h: f64, center: bool) -> f64 {
+    if center {
+        y + block_h / 2.0 - h / 2.0
+    } else if block_h >= h || y < top {
+        y
+    } else if y + block_h > top + h {
+        y + block_h - h
+    } else {
+        top
     }
 }
 
@@ -1090,8 +1120,65 @@ mod tests {
         let metrics = big_metrics(100_000_000);
         let block = metrics.n_blocks() - 3;
         let y = (metrics.block_top(block) + 5.0) as f32;
-        let (base, _) = metrics.hit(Pos2::ZERO, Pos2::new(100.0, y));
+        let (base, _) = metrics.hit(Pos2::ZERO, 0.0, Pos2::new(100.0, y));
         assert_eq!(base / metrics.bpl, block);
+    }
+
+    #[test]
+    fn bar_mapping_round_trips_at_100_mb_and_1_gb() {
+        for len in [100_000_000usize, 1_000_000_000] {
+            let metrics = big_metrics(len);
+            let total = metrics.block_top(metrics.n_blocks());
+            let h = 800.0;
+            assert!(total > SCROLL_CAP);
+            let k = total / SCROLL_CAP;
+            assert_eq!(bar_offset(0.0, total, h), 0.0);
+            assert_eq!(bar_offset(total - h, total, h) as f64, SCROLL_CAP - h);
+            assert_eq!(bar_to_top(0.0, total, h), 0.0);
+            assert!((bar_to_top((SCROLL_CAP - h) as f32, total, h) - (total - h)).abs() <= 0.5 * k);
+            let mid = (total - h) / 2.0;
+            let back = bar_to_top(bar_offset(mid, total, h), total, h);
+            assert!((back - mid).abs() <= 0.5 * k, "{back} vs {mid}");
+        }
+    }
+
+    #[test]
+    fn bar_mapping_is_identity_at_the_cap() {
+        let h = 500.0;
+        for top in [0.0, 1234.5, SCROLL_CAP - h] {
+            assert_eq!(bar_offset(top, SCROLL_CAP, h) as f64, top);
+            assert_eq!(bar_to_top(top as f32, SCROLL_CAP, h), top);
+        }
+    }
+
+    #[test]
+    fn reveal_moves_the_minimum_and_centres_on_request() {
+        // Ya visible: no se mueve.
+        assert_eq!(reveal(100.0, 200.0, 150.0, 50.0, false), 100.0);
+        // Por encima: alinea el inicio. Por debajo: alinea el final.
+        assert_eq!(reveal(100.0, 200.0, 40.0, 50.0, false), 40.0);
+        assert_eq!(reveal(100.0, 200.0, 400.0, 50.0, false), 250.0);
+        // Bloque más alto que la ventana: su inicio.
+        assert_eq!(reveal(100.0, 200.0, 400.0, 300.0, false), 400.0);
+        assert_eq!(reveal(0.0, 200.0, 400.0, 100.0, true), 350.0);
+    }
+
+    #[test]
+    fn hit_is_exact_at_1_gb_with_a_scrolled_top() {
+        let metrics = big_metrics(1_000_000_000);
+        let total = metrics.block_top(metrics.n_blocks());
+        let block = metrics.n_blocks() - 5;
+        let top = metrics.block_top(block) - 30.0;
+        assert!(total > SCROLL_CAP);
+        let origin = Pos2::new(0.0, 50.0);
+        // Pantalla y = origin + (offset dentro del bloque - top).
+        let y = origin.y + (metrics.block_top(block) + 5.0 - top) as f32;
+        let (base, _) = metrics.hit(origin, top, Pos2::new(100.0, y));
+        assert_eq!(base / metrics.bpl, block);
+        assert_eq!(
+            metrics.boundary(origin, top, Pos2::new(0.0, y)) / metrics.bpl,
+            block
+        );
     }
 
     #[test]

@@ -38,12 +38,6 @@ use crate::ui::{display_panel, doc_tabs, overlay, search_bar, status_bar};
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
 
 pub(crate) const AUTO_DIGEST_LIMIT: usize = 1_000_000;
-/// Por encima de este tamaño el desplazamiento de la vista Secuencia avanza a saltos.
-pub(crate) const SCROLL_COORD_LIMIT: usize = 50_000_000;
-
-fn coord_warning_needed(len: usize) -> bool {
-    len > SCROLL_COORD_LIMIT
-}
 
 pub(crate) const TM_MIN_LEN: usize = 6;
 pub(crate) const TM_MAX_LEN: usize = 100;
@@ -367,16 +361,6 @@ impl Document {
         };
 
         document.rebuild();
-        // shortcut: el offset de ScrollArea de egui es f32: a unos 50 Mb avanza de 4 en 4 px; paginar por tramos si alguien trabaja con cromosomas
-        if coord_warning_needed(document.data.sequence.len()) {
-            document.derived.pending_message = Some(Ok(trf!(
-                "This sequence has {} bases; above {} the Sequence view scrolls in jumps because egui's scroll offset is f32. The map and positions work normally.",
-                "Esta secuencia tiene {} bases; por encima de {} la vista Secuencia se desplaza a saltos porque el offset de desplazamiento de egui es f32. El mapa y las posiciones funcionan con normalidad.",
-                document.data.sequence.len(),
-                SCROLL_COORD_LIMIT
-            )));
-        }
-
         document
     }
 
@@ -1215,6 +1199,8 @@ pub struct SeqViewState {
     pub(crate) scroll_to: Option<usize>,
     /// El próximo `scroll_to` centra el destino sin animación (minimapa).
     pub(crate) scroll_center: bool,
+    /// Posición vertical real de la vista Secuencia en píxeles (f64, no se guarda en el `.grsx`).
+    pub(crate) scroll_top: f64,
     /// Bases `[inicio, fin)` a la vista en Sequence; no se guarda.
     pub(crate) visible_bases: (usize, usize),
 
@@ -1312,6 +1298,7 @@ impl SeqViewState {
             caret: None,
             scroll_to: None,
             scroll_center: false,
+            scroll_top: 0.0,
             visible_bases: (0, 0),
 
             feature_ui: FeatureUi::default(),
@@ -2068,12 +2055,6 @@ mod tests {
         sequence.residues = "ATGAAACCCTAA".to_owned();
 
         sequence
-    }
-
-    #[test]
-    fn the_scroll_warning_triggers_only_above_the_limit() {
-        assert!(!coord_warning_needed(SCROLL_COORD_LIMIT));
-        assert!(coord_warning_needed(SCROLL_COORD_LIMIT + 1));
     }
 
     #[test]
