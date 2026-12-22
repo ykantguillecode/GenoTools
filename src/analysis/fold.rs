@@ -13,12 +13,13 @@ use super::tm::nn;
 use crate::model::SeqKind;
 
 pub const MAX_FOLD_LEN: usize = 3000;
-/// Alternativas solo hasta esta longitud. Medido en release: ADN 600 nt = 4.2 s (1000 nt = 23 s, por eso se bajó de 1000).
+/// Alternativas solo hasta esta longitud. Medido en release con la tabla S2 del multibucle de ADN:
+/// ADN 600 nt = 11.7 s (antes de la tabla 5.7 s), ARN 400 nt = 3.0 s; un MFE solo de 3000 nt tarda 69 s (cancelable).
 pub fn alt_len_limit(kind: SeqKind) -> usize {
-    // shortcut: límite estimado por escala cúbica desde la medición de 13.4 s a 600 nt, medir y ajustar si cambia el modelo
+    // shortcut: límite por escala cúbica (n^3) desde esas mediciones: ADN 450 nt ≈ 4.9 s; medir de nuevo si cambia el modelo.
     match kind {
         SeqKind::Rna => 400,
-        _ => 600,
+        _ => 450,
     }
 }
 pub const MAX_STRUCTURES: usize = 10;
@@ -79,6 +80,8 @@ struct Params {
     ml_a: i32,
     ml_b: i32,
     ml_c: i32,
+    /// Tabla S2 exacta del multibucle (solo ADN); en ARN `None` y rige el modelo lineal.
+    ml_s2: Option<MlS2>,
     /// Por par AU/GU al final de una hélice (exterior, multibucle, bulge > 1). 0 en ADN.
     term_au: i32,
     /// Por par AU/GU que cierra un bucle interno; sustituye a `term_au`. 0 en ADN.
@@ -87,6 +90,19 @@ struct Params {
     asym: i32,
     /// Admite G·U. `false` en ADN.
     gu: bool,
+}
+
+/// Casos de la Tabla S2 que no son el ajuste lineal (u = bases sin aparear, h = hélices con la de cierre).
+#[derive(Clone, Copy)]
+struct MlS2 {
+    /// h ≠ 4 y u = 0.
+    tight: i32,
+    /// h = 4 y u = 0.
+    four_tight: i32,
+    /// h = 4, ordenada en el origen para u ≥ 1.
+    four: i32,
+    /// h = 4, por base sin aparear.
+    four_free: i32,
 }
 
 /// Extrapolación por encima de la tabla: misma fórmula que `oligo::loop_dg` (Jacobson-Stockmayer).
@@ -106,13 +122,22 @@ const BULGE_37: [f64; 10] = [4.0, 2.9, 3.1, 3.2, 3.3, 3.5, 3.7, 3.9, 4.1, 4.3];
 const INTERNAL_37: [f64; 8] = [3.2, 3.6, 4.0, 4.4, 4.6, 4.8, 4.9, 4.9];
 
 // Verified source: SantaLucia & Hicks 2004, supplementary Table S2 ("Preliminary DNA multi-branched loop dG37"), plus the
-// +2.6 kcal/mol added to every table value. For >= 1 unpaired base and 3, 5, 6, 7 helices the table is exactly
-// 2.6 + (0.2 * helices - 0.2 + 0.2 * unpaired), i.e. a = 2.4, b = 0.2 per helix (closing helix included), c = 0.2 per unpaired base.
-// shortcut: linear fit; the table's 0-unpaired column (+1.4 over the fit for 3, 5, 6, 7 helices) and its 4-helix row
-// (about 1.2 below the fit) are not reproduced, and the paper calls the table preliminary; implement the table lookup to improve it.
+// +2.6 kcal/mol added to every table value; h = helices (closing one included), u = unpaired bases, exact for u = 0..6, h = 3..7.
+// For u >= 1 and h = 3, 5, 6, 7 the table is exactly 2.4 + 0.2·h + 0.2·u (ML_A/B/C below); the 0-unpaired column is above that
+// fit (+1.6, +1.2, +1.0, +0.8 for h = 3, 5, 6, 7) and is the flat ML_TIGHT_37; the h = 4 row is -0.8 + 0.4·u (+2.6) for u >= 1
+// and -1.0 (+2.6) for u = 0.
+// shortcut: u > 6 keeps +0.2 per unpaired base (h = 4: +0.4 until it meets the linear fit at u = 7) instead of Jacobson-Stockmayer,
+// which would need the exact u in the DP state; improve if long multiloop arms matter.
+// shortcut: h > 7 follows the trend (+0.2 per helix with u >= 1, flat 2.0 + 2.6 with u = 0), the table stops at 7.
+// Risk: the paper calls the table preliminary and its h = 4, u = 0 cell is negative (1.6 in total), so the MFE favors compact
+// 4-way junctions; reproduced as published. Tests are exact at 37 °C only: other temperatures scale these constants like the loops.
 const ML_A_37: f64 = 2.4;
 const ML_B_37: f64 = 0.2;
 const ML_C_37: f64 = 0.2;
+const ML_TIGHT_37: f64 = 2.0 + 2.6;
+const ML_FOUR_TIGHT_37: f64 = -1.0 + 2.6;
+const ML_FOUR_37: f64 = -0.8 + 2.6;
+const ML_FOUR_FREE_37: f64 = 0.4;
 
 // RNA, Turner 2004 via NNDB (https://rna.urmc.rochester.edu/NNDB/), kcal/mol, 37 °C; values in docs/phase10-rna-params.md.
 // Citations: Mittal, Turner & Mathews 2024 J. Mol. Biol. 168549; Turner & Mathews 2009 Nucleic Acids Res. 38:D280;
@@ -204,6 +229,12 @@ impl Params {
             ml_a: units(ML_A_37 * scale),
             ml_b: units(ML_B_37 * scale),
             ml_c: units(ML_C_37 * scale),
+            ml_s2: Some(MlS2 {
+                tight: units(ML_TIGHT_37 * scale),
+                four_tight: units(ML_FOUR_TIGHT_37 * scale),
+                four: units(ML_FOUR_37 * scale),
+                four_free: units(ML_FOUR_FREE_37 * scale),
+            }),
             term_au: 0,
             internal_au: 0,
             asym: units(0.3 * scale), // Eq. 12 of SantaLucia & Hicks 2004: |A-B|·0.3, "not completely proven"
@@ -245,6 +276,7 @@ impl Params {
             ml_a: units(RNA_ML_A_37),
             ml_b: units(RNA_ML_PER_HELIX_37),
             ml_c: 0,
+            ml_s2: None,
             term_au: units(RNA_TERM_AU_37),
             internal_au: units(RNA_INTERNAL_AU_37),
             asym: units(RNA_ASYM_37),
@@ -366,6 +398,93 @@ impl Tri {
     }
 }
 
+/// Familias de ramas exactas del multibucle de ADN: `x[k](a,b)` = mínimo con exactamente k+1 ramas (pares de V) dentro de
+/// [a,b], con `free` por base fuera de ramas (`INF` = ramas contiguas). Con `open_last`, el último índice es «k+1 o más».
+struct Branches {
+    free: i32,
+    open_last: bool,
+    x: Vec<Tri>,
+}
+
+impl Branches {
+    fn new(n: usize, free: i32, slots: usize, open_last: bool) -> Self {
+        Self {
+            free,
+            open_last,
+            x: (0..slots).map(|_| Tri::new(n)).collect(),
+        }
+    }
+
+    /// Resto tras la primera rama: k-1 ramas (o k-1 / k si es el último índice abierto).
+    fn rest(&self, k: usize, a: usize, b: usize) -> i32 {
+        let r = self.x[k - 1].get(a, b);
+        if self.open_last && k == self.x.len() - 1 {
+            r.min(self.x[k].get(a, b))
+        } else {
+            r
+        }
+    }
+
+    /// Rellena (i,j) tras fijar V(i,j); `row` = m < j con V(i,m) < INF. Comprobar siempre `< INF`: V es negativo.
+    fn fill(&mut self, v: &Tri, row: &[usize], i: usize, j: usize) {
+        let mut b0 = v.get(i, j);
+        if self.free < INF {
+            b0 = b0
+                .min(self.x[0].get(i + 1, j) + self.free)
+                .min(self.x[0].get(i, j - 1) + self.free);
+        }
+        self.x[0].set(i, j, b0.min(INF));
+        for k in 1..self.x.len() {
+            let mut best = INF;
+            if self.free < INF {
+                best = self.x[k].get(i + 1, j) + self.free;
+            }
+            for &m in row {
+                let rest = self.rest(k, m + 1, j);
+                if rest < INF {
+                    best = best.min(v.get(i, m) + rest);
+                }
+            }
+            self.x[k].set(i, j, best.min(INF));
+        }
+    }
+}
+
+/// Matrices del multibucle exacto de ADN.
+struct MlTables {
+    /// `C(i,j) = min_u wm(i,u-1) + wm(u,j)` (≥ 2 ramas, sin base libre extra).
+    split: Tri,
+    /// Ramas contiguas: 1, 2, 3 y 4 o más.
+    tight: Branches,
+    /// Exactamente 3 ramas, `four_free` por base libre.
+    four: Branches,
+}
+
+/// Candidatos de cierre de V(i,j) con la Tabla S2, en el orden del traceback: tight (2 o 4+ ramas), 4 ramas sin bases libres,
+/// 4 ramas con bases libres, base libre en i+1, en j-1 y en un hueco. `INF` si no aplica.
+// `end()` por rama no se suma: vale 0 en ADN.
+fn ml_terms(p: &Params, s2: &MlS2, ml: &MlTables, wm: &Tri, i: usize, j: usize) -> [i32; 6] {
+    let add = |x: i32, c: i32| if x < INF { x + c } else { INF };
+    let (a, b) = (i + 1, j - 1);
+    let tight = ml.tight.x[1].get(a, b).min(ml.tight.x[3].get(a, b));
+    let lo = p.ml_a + p.ml_b;
+    let mut gap = INF;
+    for u in i + 2..j - 1 {
+        let (l, r) = (wm.get(a, u - 1), wm.get(u + 1, b));
+        if l < INF && r < INF {
+            gap = gap.min(l + r);
+        }
+    }
+    [
+        add(tight, s2.tight),
+        add(ml.tight.x[2].get(a, b), s2.four_tight),
+        add(ml.four.x[2].get(a, b), s2.four),
+        add(ml.split.get(i + 2, b), p.ml_c + lo),
+        add(ml.split.get(a, j - 2), p.ml_c + lo),
+        add(gap, p.ml_c + lo),
+    ]
+}
+
 /// Energía del bucle cerrado por (i,j) y (k,l), o `None` si no es un apilamiento/bulge/interno válido.
 fn interior(p: &Params, s: &[u8], i: usize, k: usize, l: usize, j: usize) -> i32 {
     let (n1, n2) = (k - i - 1, j - l - 1);
@@ -408,8 +527,19 @@ fn mfe(
         |i: usize, j: usize| j - i > MIN_HAIRPIN && pairs(p, s[i], s[j]) && !forbid.forbidden(i, j);
     let mut v = Tri::new(n);
     let mut wm = Tri::new(n);
+    // Solo ADN: el ARN no reserva nada extra.
+    let mut ml = p.ml_s2.map(|s2| {
+        let four_free = s2.four_free;
+        MlTables {
+            split: Tri::new(n),
+            tight: Branches::new(n, INF, 4, true),
+            four: Branches::new(n, four_free, 3, false),
+        }
+    });
+    let mut row: Vec<usize> = Vec::new();
 
     for i in (0..n).rev() {
+        row.clear();
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -434,10 +564,16 @@ fn mfe(
                         }
                     }
                 }
-                for u in i + 1..j - 1 {
-                    let (a, b) = (wm.get(i + 1, u), wm.get(u + 1, j - 1));
-                    if a < INF && b < INF {
-                        best = best.min(a + b + p.ml_a + p.ml_b + end(p, s, i, j));
+                if let (Some(s2), Some(ml)) = (&p.ml_s2, &ml) {
+                    for t in ml_terms(p, s2, ml, &wm, i, j) {
+                        best = best.min(t);
+                    }
+                } else {
+                    for u in i + 1..j - 1 {
+                        let (a, b) = (wm.get(i + 1, u), wm.get(u + 1, j - 1));
+                        if a < INF && b < INF {
+                            best = best.min(a + b + p.ml_a + p.ml_b + end(p, s, i, j));
+                        }
                     }
                 }
             }
@@ -450,10 +586,23 @@ fn mfe(
             if best < INF {
                 w = w.min(best + p.ml_b + end(p, s, i, j));
             }
+            let mut split = INF;
             for u in i + 1..=j {
-                w = w.min(wm.get(i, u - 1).saturating_add(wm.get(u, j)));
+                let (a, b) = (wm.get(i, u - 1), wm.get(u, j));
+                w = w.min(a.saturating_add(b));
+                if a < INF && b < INF {
+                    split = split.min(a + b);
+                }
             }
             wm.set(i, j, w.min(INF));
+            if let Some(ml) = &mut ml {
+                ml.split.set(i, j, split);
+                ml.tight.fill(&v, &row, i, j);
+                ml.four.fill(&v, &row, i, j);
+                if best < INF {
+                    row.push(j);
+                }
+            }
         }
     }
 
@@ -470,10 +619,6 @@ fn mfe(
     }
 
     // Traceback.
-    enum Task {
-        V(usize, usize),
-        Wm(usize, usize),
-    }
     let mut pairs = Vec::new();
     let mut stack = Vec::new();
     let mut j = n;
@@ -516,7 +661,40 @@ fn mfe(
                         }
                     }
                 }
-                if !found {
+                if !found && let (Some(s2), Some(ml)) = (&p.ml_s2, &ml) {
+                    let terms = ml_terms(p, s2, ml, &wm, i, j);
+                    let (a, b) = (i + 1, j - 1);
+                    match terms
+                        .iter()
+                        .position(|&t| t < INF && t == target)
+                        .expect("traceback multibucle S2")
+                    {
+                        0 => {
+                            let k = if ml.tight.x[1].get(a, b) < INF
+                                && ml.tight.x[1].get(a, b) + s2.tight == target
+                            {
+                                1
+                            } else {
+                                3
+                            };
+                            stack.push(Task::Br(Fam::Tight, k, a, b));
+                        }
+                        1 => stack.push(Task::Br(Fam::Tight, 2, a, b)),
+                        2 => stack.push(Task::Br(Fam::Four, 2, a, b)),
+                        3 => stack.push(Task::Split(i + 2, b)),
+                        4 => stack.push(Task::Split(a, j - 2)),
+                        _ => {
+                            let u = (i + 2..j - 1)
+                                .find(|&u| {
+                                    let (l, r) = (wm.get(a, u - 1), wm.get(u + 1, b));
+                                    l < INF && r < INF && l + r + p.ml_c + p.ml_a + p.ml_b == target
+                                })
+                                .expect("traceback hueco del multibucle");
+                            stack.push(Task::Wm(a, u - 1));
+                            stack.push(Task::Wm(u + 1, b));
+                        }
+                    }
+                } else if !found {
                     let u = (i + 1..j - 1)
                         .find(|&u| {
                             let (a, b) = (wm.get(i + 1, u), wm.get(u + 1, j - 1));
@@ -527,6 +705,59 @@ fn mfe(
                         .expect("traceback multibucle");
                     stack.push(Task::Wm(i + 1, u));
                     stack.push(Task::Wm(u + 1, j - 1));
+                }
+            }
+            Task::Split(a, b) => {
+                let target = ml.as_ref().expect("split solo en ADN").split.get(a, b);
+                let u = (a + 1..=b)
+                    .find(|&u| {
+                        let (l, r) = (wm.get(a, u - 1), wm.get(u, b));
+                        l < INF && r < INF && l + r == target
+                    })
+                    .expect("traceback split");
+                stack.push(Task::Wm(a, u - 1));
+                stack.push(Task::Wm(u, b));
+            }
+            Task::Br(fam, k, a, b) => {
+                let ml = ml.as_ref().expect("ramas solo en ADN");
+                let br = match fam {
+                    Fam::Tight => &ml.tight,
+                    Fam::Four => &ml.four,
+                };
+                let target = br.x[k].get(a, b);
+                let free = br.free;
+                if k == 0 {
+                    if v.get(a, b) == target {
+                        stack.push(Task::V(a, b));
+                    } else if br.x[0].get(a + 1, b) < INF && br.x[0].get(a + 1, b) + free == target
+                    {
+                        stack.push(Task::Br(fam, 0, a + 1, b));
+                    } else {
+                        stack.push(Task::Br(fam, 0, a, b - 1));
+                    }
+                } else if free < INF
+                    && br.x[k].get(a + 1, b) < INF
+                    && br.x[k].get(a + 1, b) + free == target
+                {
+                    stack.push(Task::Br(fam, k, a + 1, b));
+                } else {
+                    let open = br.open_last && k == br.x.len() - 1;
+                    let (m, kk) = (a + 1..b)
+                        .find_map(|m| {
+                            let vm = v.get(a, m);
+                            if vm >= INF {
+                                return None;
+                            }
+                            let r = br.x[k - 1].get(m + 1, b);
+                            if r < INF && vm + r == target {
+                                return Some((m, k - 1));
+                            }
+                            let r = br.x[k].get(m + 1, b);
+                            (open && r < INF && vm + r == target).then_some((m, k))
+                        })
+                        .expect("traceback ramas");
+                    stack.push(Task::V(a, m));
+                    stack.push(Task::Br(fam, kk, m + 1, b));
                 }
             }
             Task::Wm(i, j) => {
@@ -555,6 +786,21 @@ fn mfe(
         dg: w[n] as f64 / 100.0,
         pairs,
     })
+}
+
+#[derive(Clone, Copy)]
+enum Fam {
+    Tight,
+    Four,
+}
+
+enum Task {
+    V(usize, usize),
+    Wm(usize, usize),
+    /// Reparte `split(a,b)` en dos `Wm`.
+    Split(usize, usize),
+    /// Familia de ramas, índice k y rango.
+    Br(Fam, usize, usize, usize),
 }
 
 /// Parte los pares en hélices (pares apilados consecutivos).
@@ -699,13 +945,79 @@ mod tests {
         );
     }
 
+    /// Tabla S2 (SantaLucia y Hicks 2004, suplemento) sin el +2.6; filas h = 3..7, columnas u = 0..6.
+    const S2: [[f64; 7]; 5] = [
+        [2.0, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6],
+        [-1.0, -0.4, 0.0, 0.4, 0.8, 1.2, 1.6],
+        [2.0, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0],
+        [2.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2],
+        [2.0, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4],
+    ];
+
+    /// Forma cerrada del multibucle de ADN (0.01 kcal/mol): tabla para u <= 6 y h <= 7, extrapolación declarada fuera.
+    fn ml_s2_energy(p: &Params, h: usize, u: usize) -> i32 {
+        let s2 = p.ml_s2.expect("ADN");
+        let linear = p.ml_a + p.ml_b * h as i32 + p.ml_c * u as i32;
+        match (h, u) {
+            (4, 0) => s2.four_tight,
+            (_, 0) => s2.tight,
+            (4, _) => linear.min(s2.four + s2.four_free * u as i32),
+            _ => linear,
+        }
+    }
+
     #[test]
-    fn multiloop_energy_matches_table_s2_cells_with_unpaired_bases() {
-        // Tabla S2: 2.4 + 0.2·h + 0.2·u, con h contando la hélice de cierre.
+    fn multiloop_energy_is_table_s2_for_every_cell() {
         let p = Params::dna(37.0);
-        let energy = |h: i32, u: i32| p.ml_a + p.ml_b * h + p.ml_c * u;
-        assert_eq!(energy(5, 1), 360); // 1.0 + 2.6 = 3.6
-        assert_eq!(energy(3, 2), 340); // 0.8 + 2.6 = 3.4
+        for (r, row) in S2.iter().enumerate() {
+            for (u, g) in row.iter().enumerate() {
+                assert_eq!(
+                    ml_s2_energy(&p, r + 3, u),
+                    ((g + 2.6) * 100.0).round() as i32,
+                    "h={} u={u}",
+                    r + 3
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn four_helix_row_is_the_most_favorable() {
+        let p = Params::dna(37.0);
+        for u in 0..=5 {
+            let four = ml_s2_energy(&p, 4, u);
+            assert!(
+                four < ml_s2_energy(&p, 3, u) && four < ml_s2_energy(&p, 5, u),
+                "u={u}"
+            );
+        }
+        assert_eq!(ml_s2_energy(&p, 4, 6), ml_s2_energy(&p, 3, 6));
+        assert_eq!(ml_s2_energy(&p, 3, 6), 420);
+    }
+
+    #[test]
+    fn multiloop_beyond_the_table_follows_the_declared_rule() {
+        let p = Params::dna(37.0);
+        for h in [3, 5, 6, 7] {
+            for u in 6..12 {
+                assert_eq!(
+                    ml_s2_energy(&p, h, u + 1) - ml_s2_energy(&p, h, u),
+                    20,
+                    "h={h} u={u}"
+                );
+            }
+        }
+        for u in 7..=12 {
+            assert_eq!(
+                ml_s2_energy(&p, 4, u),
+                p.ml_a + 4 * p.ml_b + u as i32 * p.ml_c
+            );
+        }
+        for u in 1..=12 {
+            assert_eq!(ml_s2_energy(&p, 8, u), ml_s2_energy(&p, 7, u) + 20, "u={u}");
+            assert!(ml_s2_energy(&p, 4, u + 1) > ml_s2_energy(&p, 4, u));
+        }
+        assert_eq!(ml_s2_energy(&p, 8, 0), 460);
     }
 
     #[test]
@@ -816,6 +1128,74 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e, FoldError::NotNucleotide);
+    }
+
+    /// Energía (0.01 kcal/mol) de una estructura anidada puntuada bucle a bucle, sin pasar por el DP; añade a `mls` el
+    /// número de hélices de cada multibucle (cierre incluido).
+    fn eval_loops(
+        p: &Params,
+        s: &[u8],
+        pairs: &[(usize, usize)],
+        ml: &impl Fn(usize, usize) -> i32,
+        mls: &mut Vec<usize>,
+    ) -> i32 {
+        let mut partner = vec![usize::MAX; s.len()];
+        for &(i, j) in pairs {
+            partner[i] = j;
+        }
+        // Pares hijos directos de (i, j), o del exterior si `range` es todo el vector.
+        let children = |from: usize, to: usize| {
+            let (mut out, mut x) = (Vec::new(), from);
+            while x < to {
+                if partner[x] != usize::MAX {
+                    out.push((x, partner[x]));
+                    x = partner[x] + 1;
+                } else {
+                    x += 1;
+                }
+            }
+            out
+        };
+        fn pair_dg(
+            p: &Params,
+            s: &[u8],
+            ml: &impl Fn(usize, usize) -> i32,
+            children: &impl Fn(usize, usize) -> Vec<(usize, usize)>,
+            mls: &mut Vec<usize>,
+            i: usize,
+            j: usize,
+        ) -> i32 {
+            let ch = children(i + 1, j);
+            let mut e = match ch.as_slice() {
+                [] => p.hairpin[j - i - 1],
+                &[(k, l)] => interior(p, s, i, k, l, j),
+                _ => {
+                    let h = ch.len() + 1;
+                    let u = j - i - 1 - ch.iter().map(|&(k, l)| l - k + 1).sum::<usize>();
+                    mls.push(h);
+                    ml(h, u)
+                        + end(p, s, i, j)
+                        + ch.iter().map(|&(k, l)| end(p, s, k, l)).sum::<i32>()
+                }
+            };
+            for &(k, l) in &ch {
+                e += pair_dg(p, s, ml, children, mls, k, l);
+            }
+            e
+        }
+        children(0, s.len())
+            .iter()
+            .map(|&(i, j)| end(p, s, i, j) + pair_dg(p, s, ml, &children, mls, i, j))
+            .sum()
+    }
+
+    fn eval_dg(
+        p: &Params,
+        s: &[u8],
+        pairs: &[(usize, usize)],
+        ml: impl Fn(usize, usize) -> i32,
+    ) -> i32 {
+        eval_loops(p, s, pairs, &ml, &mut Vec::new())
     }
 
     fn run_rna(seq: &str) -> Vec<Folded> {
@@ -1100,7 +1480,7 @@ mod tests {
                 "1",
                 &[
                     (
-                        -3.02,
+                        -3.22,
                         ".(((((((..(((...)))(((...)))...(((........))).)))))))...........................",
                     ),
                     (
@@ -1179,6 +1559,154 @@ mod tests {
                     "{key}"
                 );
             }
+        }
+    }
+
+    /// Valores fijados con el modelo de multibucle de ARN previo a la fase 13b; el MFE de cada uno contiene un multibucle.
+    #[test]
+    fn rna_folds_are_pinned() {
+        let want: [(u64, &[(f64, &str)]); 3] = [
+            (
+                110,
+                &[
+                    (
+                        -13.82,
+                        "((((((((....((((.(((.....))).)))).(((((.((....)).)))))..(((...)))......)))))))).",
+                    ),
+                    (
+                        -12.89,
+                        "((((((((....((((.(((.....))).)))).(((((.((....)).))))).................)))))))).",
+                    ),
+                    (
+                        -12.77,
+                        "((((((((....((((.(((.....))).))))..(((((.......)))))....(((...)))......)))))))).",
+                    ),
+                    (
+                        -12.15,
+                        "((((((((..........(((........((...(((((.((....)).))))))))))............)))))))).",
+                    ),
+                    (
+                        -9.7,
+                        "(((((((..(((..((.............((...(((((.((....)).))))))))).))).))).....)))).....",
+                    ),
+                ],
+            ),
+            (
+                141,
+                &[
+                    (
+                        -12.04,
+                        "..((.(((...((.(((((.........)))))))((((((((.........))))))))..............))).))",
+                    ),
+                    (
+                        -11.4,
+                        "...........((.(((((.........)))))))((((((((.........))))))))....................",
+                    ),
+                    (
+                        -11.05,
+                        "..((((..(((.((((((.((.(((((((...)))...)))).))..)).))))....)))..)))).............",
+                    ),
+                ],
+            ),
+            (
+                814,
+                &[
+                    (
+                        -20.59,
+                        "..................(((((((((..(((((((((......))))))))).((((((....)))))))).)))))))",
+                    ),
+                    (
+                        -19.34,
+                        "..................(((((((....(((((((((......))))))))).((((((....))))))...)))))))",
+                    ),
+                ],
+            ),
+        ];
+        for (seed, folds) in want {
+            let seq = rich(seed, 80);
+            let got = run_rna(&seq);
+            assert_eq!(got.len(), folds.len(), "{seed}");
+            for (f, (dg, db)) in got.iter().zip(folds) {
+                assert_eq!(
+                    (f.dg, dot_bracket(seq.len(), &f.pairs).as_str()),
+                    (*dg, *db),
+                    "{seed}"
+                );
+            }
+            let mut mls = Vec::new();
+            eval_loops(
+                &Params::rna(),
+                &encode(&seq),
+                &got[0].pairs,
+                &|_, _| 0,
+                &mut mls,
+            );
+            assert!(!mls.is_empty(), "{seed}: el MFE no tiene multibucle");
+        }
+    }
+
+    #[test]
+    fn dna_mfe_energy_equals_rescoring_of_its_structure() {
+        let p = Params::dna(37.0);
+        let ml = |h: usize, u: usize| ml_s2_energy(&p, h, u);
+        let (mut h4, mut other) = (0, 0);
+        for k in 1..=30u64 {
+            let mut seed = k;
+            let len = 60 + (splitmix64(&mut seed) % 61) as usize;
+            let seq = random_dna(&mut seed, len);
+            let s = encode(&seq);
+            for f in run(&seq) {
+                assert_eq!(
+                    (f.dg * 100.0).round() as i32,
+                    eval_dg(&p, &s, &f.pairs, ml),
+                    "secuencia {k}: {seq}"
+                );
+                let mut mls = Vec::new();
+                eval_loops(&p, &s, &f.pairs, &ml, &mut mls);
+                h4 += mls.iter().filter(|&&h| h == 4).count();
+                other += mls.iter().filter(|&&h| h != 4).count();
+            }
+        }
+        assert!(h4 > 0 && other > 0, "h4 {h4}, otros {other}");
+    }
+
+    /// Tallo de cierre GGGGGG..CCCCCC con h-1 ramas CGCGC TTTT GCGCG y u bases A repartidas; el `PairMask` deja solo los
+    /// pares diseñados, así que el MFE solo elige entre sus subconjuntos.
+    #[test]
+    fn designed_multiloops_fold_with_the_table_energy() {
+        let p = Params::dna(37.0);
+        for (h, u) in [(3, 0), (3, 3), (4, 0), (4, 2), (5, 0), (5, 1)] {
+            let (mut seq, mut pairs) = ("GGGGGG".to_string(), Vec::new());
+            let gaps = h; // h-1 ramas = h huecos
+            for g in 0..gaps {
+                seq.push_str(&"A".repeat(u / gaps + usize::from(g < u % gaps)));
+                if g < h - 1 {
+                    let o = seq.len();
+                    seq.push_str("CGCGCTTTTGCGCG");
+                    pairs.extend((0..5).map(|d| (o + d, o + 13 - d)));
+                }
+            }
+            seq.push_str("CCCCCC");
+            let n = seq.len();
+            pairs.extend((0..6).map(|d| (d, n - 1 - d)));
+            pairs.sort_unstable();
+            let mut mask = PairMask::new(n);
+            for i in 0..n {
+                for j in i + 1..n {
+                    if !pairs.contains(&(i, j)) {
+                        mask.forbid(i, j);
+                    }
+                }
+            }
+            let s = encode(&seq);
+            let f = mfe(&s, &p, &mask, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
+            assert_eq!(f.pairs, pairs, "h={h} u={u}: {seq}");
+            let table = ((S2[h - 3][u] + 2.6) * 100.0).round() as i32;
+            assert_eq!(
+                (f.dg * 100.0).round() as i32,
+                eval_dg(&p, &s, &pairs, |_, _| 0) + table,
+                "h={h} u={u}"
+            );
         }
     }
 

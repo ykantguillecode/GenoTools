@@ -173,7 +173,7 @@ Hechos, con su límite (todo verificado con tests; nada probado a mano en la app
 
 Pestañas de vista: ahora arriba y en el orden de SnapGene (hecho después). Sigue fuera: alineamiento de cDNA a cromosoma con intrones, Collections, colores de historial, proveedores y metilación real de enzimas, numeración de traducciones, salto ribosómico, aligners externos y los 18 formatos binarios sin ficheros de muestra.
 
-Multibucle del ADN: ya no es provisional; usa la Tabla S2 del suplemento de SantaLucia y Hicks 2004 como ajuste lineal (la columna sin bases libres y la fila de 4 hélices no se reproducen; el artículo la llama preliminar).
+Multibucle del ADN: ya no es provisional; usa la Tabla S2 del suplemento de SantaLucia y Hicks 2004 con sus 35 celdas exactas (0 a 6 bases libres, 3 a 7 hélices; el artículo la llama preliminar y su fila de 4 hélices es la más favorable, así que el MFE prefiere uniones de 4 vías compactas). Fuera de la tabla se extrapola linealmente (el artículo cita Jacobson-Stockmayer, que no cabe en el DP sin llevar u exacto). Coste: ADN de 600 nt con alternativas pasó de 5.7 s a 11.7 s, por lo que el límite de alternativas del ADN baja a 450 nt; un MFE de 3000 nt tarda 69 s (cancelable).
 
 ## Añadido después: alinear cDNA a genómico (2026-12-21)
 
