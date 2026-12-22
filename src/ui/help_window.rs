@@ -12,7 +12,7 @@ pub enum HelpPage {
     About,
 }
 
-/// Cita que pide `docs/snapgene-parity-plan.md` para los datos de enzimas.
+/// Cita que piden los datos de enzimas (REBASE).
 const ENZYME_CITATION: &str = "Roberts et al., Nucleic Acids Res. 2010;38:D234";
 
 /// Comandos con atajo, en el orden de los menús, con el atajo ya formateado.
