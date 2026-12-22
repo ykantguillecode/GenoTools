@@ -98,8 +98,8 @@ pub(crate) fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &mut SeqViewSta
             ));
             ui.label(
                 egui::RichText::new(tr!(
-                    "Bulge and internal-loop tables are verified against SantaLucia & Hicks 2004. The DNA multiloop comes from the paper's preliminary supplementary Table S2 as a linear fit (unpaired-free and 4-helix loops deviate).",
-                    "Las tablas de bulge y bucle interno están verificadas con SantaLucia y Hicks 2004. El multibucle de ADN sale de la Tabla S2 preliminar del suplemento, como ajuste lineal (los bucles sin bases libres y los de 4 hélices se desvían)."
+                    "Bulge and internal-loop tables are verified against SantaLucia & Hicks 2004. The DNA multiloop uses the paper's preliminary supplementary Table S2 as published for 0 to 6 unpaired bases and 3 to 7 helices (its 4-helix row is the most favorable); outside that range it is extrapolated linearly.",
+                    "Las tablas de bulge y bucle interno están verificadas con SantaLucia y Hicks 2004. El multibucle de ADN usa la Tabla S2 preliminar del suplemento tal como se publicó, de 0 a 6 bases libres y de 3 a 7 hélices (su fila de 4 hélices es la más favorable); fuera de ese rango se extrapola linealmente."
                 ))
                 .color(p.warning),
             );
