@@ -4,7 +4,7 @@
 
 A desktop application for analysing and cloning DNA, RNA and protein sequences, written in Rust with [egui](https://github.com/emilk/egui). The interface is available in English and Spanish. Its workflow follows SnapGene's (map, sequence, enzymes, features, primers and history), with partial parity described below.
 
-**Version 1.0.0-beta.1.** This is a beta: the features work and are tested, but some models are deliberately reduced. Those shortcuts are declared in the code (`shortcut:` comments) and in the in-app help.
+**Version 1.0.0-beta.2.** This is a beta: the features work and are tested, but some models are deliberately reduced. Those shortcuts are declared in the code (`shortcut:` comments) and in the in-app help.
 
 ## Name
 
@@ -50,7 +50,7 @@ nice cargo test -j2 -- --test-threads=2
 ### Debian package
 
 ```bash
-packaging/build-deb.sh        # writes dist/salas_1.0.0~beta.1_<arch>.deb
+packaging/build-deb.sh        # writes dist/salas_1.0.0~beta.2_<arch>.deb
 sudo apt install ./dist/salas_*.deb
 ```
 

@@ -1,6 +1,6 @@
 [package]
 name = "salas"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 edition = "2024"
 description = "Sequence analysis and molecular cloning: maps, enzymes, primers, PCR, assemblies, folding and alignments"
 license = "GPL-3.0-or-later"
