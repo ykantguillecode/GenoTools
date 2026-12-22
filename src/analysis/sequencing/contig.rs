@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::analysis::iupac::{reverse_complement, strip_whitespace_upper};
+use crate::model::{Feature, Strand};
 
 pub const MIN_OVERLAP: usize = 30;
 pub const MAX_READS: usize = 32;
@@ -28,9 +29,36 @@ pub struct ContigRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contig {
     pub sequence: String,
-    /// (nombre, desplazamiento en el contig, complemento inverso).
-    pub members: Vec<(String, usize, bool)>,
-    pub min_coverage: usize,
+    pub members: Vec<ContigMember>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContigMember {
+    pub name: String,
+    /// Desplazamiento en el contig.
+    pub offset: usize,
+    /// Longitud de la secuencia limpia de la lectura usada en el análisis.
+    pub len: usize,
+    pub strand: Strand,
+}
+
+impl Contig {
+    /// Un `misc_feature` por lectura.
+    pub fn read_features(&self) -> Vec<Feature> {
+        self.members
+            .iter()
+            .filter_map(|m| {
+                let end = (m.offset + m.len).min(self.sequence.len());
+                (m.offset < end).then(|| Feature {
+                    name: m.name.clone(),
+                    kind: "misc_feature".to_owned(),
+                    strand: m.strand,
+                    ranges: vec![m.offset..end],
+                    qualifiers: Vec::new(),
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,7 +234,7 @@ fn rc_bytes(s: &[u8]) -> Vec<u8> {
 }
 
 /// Consenso por suma de calidades; empate → la lectura de menor índice.
-fn consensus(reads: &[Read], members: &[Placed], weighted: bool) -> (Vec<u8>, usize) {
+fn consensus(reads: &[Read], members: &[Placed], weighted: bool) -> Vec<u8> {
     let mut sorted: Vec<&Placed> = members.iter().collect();
     sorted.sort_by_key(|m| m.read);
     let len = members
@@ -216,7 +244,6 @@ fn consensus(reads: &[Read], members: &[Placed], weighted: bool) -> (Vec<u8>, us
         .unwrap_or(0);
     // por columna y base: (peso, índice de la primera lectura)
     let mut cols = vec![[(0u32, usize::MAX); 4]; len];
-    let mut cover = vec![0usize; len];
     for (order, m) in sorted.iter().enumerate() {
         let r = &reads[m.read];
         let seq = if m.rev {
@@ -236,19 +263,16 @@ fn consensus(reads: &[Read], members: &[Placed], weighted: bool) -> (Vec<u8>, us
             let slot = &mut cols[m.offset + k][base_code(b) as usize];
             slot.0 += q as u32;
             slot.1 = slot.1.min(order);
-            cover[m.offset + k] += 1;
         }
     }
-    let out = cols
-        .iter()
+    cols.iter()
         .map(|c| {
             let best = (0..4)
                 .max_by_key(|&i| (c[i].0, std::cmp::Reverse(c[i].1)))
                 .unwrap_or(0);
             b"ACGT"[best]
         })
-        .collect();
-    (out, cover.into_iter().min().unwrap_or(0))
+        .collect()
 }
 
 fn flip(c: &Cluster, reads: &[Read]) -> Cluster {
@@ -271,7 +295,7 @@ fn join(x: &Cluster, y: &Cluster, d: usize, reads: &[Read], weighted: bool) -> C
         offset: m.offset + d,
         ..m.clone()
     }));
-    let (seq, _) = consensus(reads, &members, weighted);
+    let seq = consensus(reads, &members, weighted);
     Cluster::new(members, seq)
 }
 
@@ -386,16 +410,24 @@ pub fn assemble(input: &[ContigRead]) -> Result<Vec<Contig>, ContigError> {
             if first.rev {
                 c = flip(&c, &reads);
             }
-            let (seq, min_coverage) = consensus(&reads, &c.members, weighted);
+            let seq = consensus(&reads, &c.members, weighted);
             let mut members: Vec<_> = c.members.iter().collect();
             members.sort_by_key(|m| (m.offset, m.read));
             Contig {
                 sequence: String::from_utf8(seq).unwrap_or_default(),
                 members: members
                     .into_iter()
-                    .map(|m| (reads[m.read].name.clone(), m.offset, m.rev))
+                    .map(|m| ContigMember {
+                        name: reads[m.read].name.clone(),
+                        offset: m.offset,
+                        len: reads[m.read].seq.len(),
+                        strand: if m.rev {
+                            Strand::Reverse
+                        } else {
+                            Strand::Forward
+                        },
+                    })
                     .collect(),
-                min_coverage,
             }
         })
         .collect();
@@ -403,7 +435,7 @@ pub fn assemble(input: &[ContigRead]) -> Result<Vec<Contig>, ContigError> {
         b.sequence
             .len()
             .cmp(&a.sequence.len())
-            .then_with(|| a.members[0].0.cmp(&b.members[0].0))
+            .then_with(|| a.members[0].name.cmp(&b.members[0].name))
     });
     Ok(out)
 }
@@ -448,7 +480,31 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].sequence, truth);
         assert_eq!(out[0].members.len(), 3);
-        assert_eq!(out[0].min_coverage, 1);
+    }
+
+    #[test]
+    fn read_features_use_each_reads_own_length_with_duplicate_names() {
+        let truth = dna(280, 4);
+        let reads = vec![
+            read("a", &truth[0..120]),
+            read("a", &truth[80..230]),
+            read("c", &truth[160..280]),
+        ];
+        let out = assemble(&reads).unwrap();
+        let mut ranges: Vec<_> = out[0]
+            .read_features()
+            .into_iter()
+            .map(|f| (f.name, f.ranges[0].clone()))
+            .collect();
+        ranges.sort_by_key(|r| r.1.start);
+        assert_eq!(
+            ranges,
+            vec![
+                ("a".to_owned(), 0..120),
+                ("a".to_owned(), 80..230),
+                ("c".to_owned(), 160..280)
+            ]
+        );
     }
 
     #[test]
@@ -459,9 +515,9 @@ mod tests {
         let out = assemble(&reads).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].sequence, truth);
-        let b = out[0].members.iter().find(|m| m.0 == "b").unwrap();
-        assert!(b.2);
-        assert_eq!(b.1, 80);
+        let b = out[0].members.iter().find(|m| m.name == "b").unwrap();
+        assert_eq!(b.strand, Strand::Reverse);
+        assert_eq!(b.offset, 80);
     }
 
     #[test]
@@ -471,7 +527,15 @@ mod tests {
         reads.push(read("z", &dna(100, 99)));
         let out = assemble(&reads).unwrap();
         assert_eq!(out.len(), 2);
-        assert_eq!(out[1].members, vec![("z".to_string(), 0, false)]);
+        assert_eq!(
+            out[1].members,
+            vec![ContigMember {
+                name: "z".to_owned(),
+                offset: 0,
+                len: 100,
+                strand: Strand::Forward
+            }]
+        );
         assert!(matches!(
             assemble(&[
                 read("a", &dna(100, 5)),

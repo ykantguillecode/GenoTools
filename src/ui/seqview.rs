@@ -546,19 +546,24 @@ impl Document {
         self.add_annotation(feature)
     }
 
+    /// La feature tiene rangos y caben en la secuencia.
+    fn can_hold(&self, f: &Feature) -> bool {
+        !f.ranges.is_empty() && Feature::ranges_fit(&f.ranges, self.data.sequence.len())
+    }
+
+    /// Ya hay una feature con el mismo nombre, tipo, rangos y hebra.
+    fn has_same_feature(&self, f: &Feature) -> bool {
+        self.data.sequence.features.iter().any(|e| {
+            e.name == f.name && e.kind == f.kind && e.ranges == f.ranges && e.strand == f.strand
+        })
+    }
+
     pub(crate) fn add_annotation(&mut self, feature: Feature) -> bool {
-        if feature.ranges.is_empty()
-            || !Feature::ranges_fit(&feature.ranges, self.data.sequence.len())
-        {
+        if !self.can_hold(&feature) {
             return false;
         }
 
-        if self.data.sequence.features.iter().any(|existing| {
-            existing.name == feature.name
-                && existing.kind == feature.kind
-                && existing.ranges == feature.ranges
-                && existing.strand == feature.strand
-        }) {
+        if self.has_same_feature(&feature) {
             self.view.feature_ui.common.message = Some(trf!(
                 "“{}” is already annotated.",
                 "«{}» ya está anotada.",
@@ -584,14 +589,7 @@ impl Document {
         let before = self.data.sequence.features.clone();
         let mut added = 0;
         for feature in features {
-            let n = self.data.sequence.len();
-            let duplicate = self.data.sequence.features.iter().any(|e| {
-                e.name == feature.name
-                    && e.kind == feature.kind
-                    && e.ranges == feature.ranges
-                    && e.strand == feature.strand
-            });
-            if !feature.ranges.is_empty() && Feature::ranges_fit(&feature.ranges, n) && !duplicate {
+            if self.can_hold(&feature) && !self.has_same_feature(&feature) {
                 self.data.sequence.features.push(feature);
                 added += 1;
             }
@@ -2204,6 +2202,25 @@ mod tests {
         document.redo();
 
         assert_eq!(document.data.sequence.features[0], updated);
+    }
+
+    #[test]
+    fn annotating_several_crispr_guides_undoes_in_one_step() {
+        use crate::analysis::crispr::{find_guides, guide_feature};
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "TTACGTTGCAAGTACATGCAATTGGTTACGTTGCAAGTACATGCAATAGGTT".to_owned();
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+        let n = document.data.sequence.len();
+        let features: Vec<_> = find_guides(&document.data.sequence)
+            .iter()
+            .enumerate()
+            .map(|(i, g)| guide_feature(g, &format!("sgRNA {}", i + 1), n))
+            .collect();
+        assert!(features.len() >= 2, "{}", features.len());
+        assert_eq!(document.add_annotations(features.clone()), features.len());
+        document.undo();
+        assert!(document.data.sequence.features.is_empty());
     }
 
     #[test]

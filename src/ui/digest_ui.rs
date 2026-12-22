@@ -2,6 +2,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, scroll_area::ScrollBarVisibility, vec2,
 };
 
+use crate::analysis::digest::Fragment;
 use crate::analysis::gel::{
     Agarose, Band, GelSource, Ladder, Lane, LaneKind, bands_of, build_lanes, last_base, make_lane,
     product_lane, range_of,
@@ -840,11 +841,7 @@ pub(crate) fn digest_page(
                                         Some(fragment) => {
                                             let response = ui
                                                 .link(fragment.len.to_string())
-                                                .on_hover_text(format!(
-                                                    "{}..{}",
-                                                    fragment.start + 1,
-                                                    last_base(fragment, n,),
-                                                ));
+                                                .on_hover_text(fragment_span(fragment, lane.len));
 
                                             // Un fragmento de otro documento no es una región de este.
                                             if response.clicked() && lane.kind != LaneKind::External
@@ -1203,6 +1200,11 @@ pub(crate) fn isoschizomer_note(name: &str) -> String {
     }
 }
 
+/// `inicio..fin` (base 1) de un fragmento de un documento de longitud `len`.
+fn fragment_span(fragment: &Fragment, len: usize) -> String {
+    format!("{}..{}", fragment.start + 1, last_base(fragment, len))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1229,6 +1231,16 @@ mod tests {
             assert!(width(&fitted) <= 60.0);
         })
         .run();
+    }
+
+    #[test]
+    fn an_external_fragment_that_wraps_ends_at_its_own_length() {
+        let fragment = Fragment {
+            start: 30,
+            end: 0,
+            len: 20,
+        };
+        assert_eq!(fragment_span(&fragment, 50), "31..50");
     }
 
     fn pcr_only_document(topology: Topology) -> Document {

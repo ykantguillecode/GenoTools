@@ -108,21 +108,28 @@ pub fn read_path(path: &Path) -> Result<Vec<Sequence>, ParseError> {
         .collect())
 }
 
+/// Los formatos de texto no traen cebadores.
+fn without_primers(
+    parsed: Result<Vec<Sequence>, ParseError>,
+) -> Result<Vec<ImportedSequence>, ParseError> {
+    parsed.map(|sequences| {
+        sequences
+            .into_iter()
+            .map(|sequence| ImportedSequence {
+                sequence,
+                primers: Vec::new(),
+            })
+            .collect()
+    })
+}
+
 pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseError> {
     let ext = lowercase_extension(path);
 
     let result = match ext.as_str() {
         e if FASTA_EXTENSIONS.contains(&e) => {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
-            fasta::parse(&text).map(|sequences| {
-                sequences
-                    .into_iter()
-                    .map(|sequence| ImportedSequence {
-                        sequence,
-                        primers: Vec::new(),
-                    })
-                    .collect()
-            })
+            without_primers(fasta::parse(&text))
         }
         e if GENBANK_EXTENSIONS.contains(&e)
             || EMBL_EXTENSIONS.contains(&e)
@@ -136,31 +143,16 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
             } else {
                 genbank::parse(&text)
             };
-            parsed.map(|sequences| {
-                sequences
-                    .into_iter()
-                    .map(|sequence| ImportedSequence {
-                        sequence,
-                        primers: Vec::new(),
-                    })
-                    .collect()
-            })
+            without_primers(parsed)
         }
         e if SWISSPROT_EXTENSIONS.contains(&e) || e == "txt" => {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
+            let text = text.trim_start_matches('\u{feff}');
             // .txt y .dat son genéricos: solo se aceptan si parecen UniProt.
             if matches!(e, "txt" | "dat") && !text.starts_with("ID   ") {
                 Err(ParseError::Unsupported(format!(".{e}")))
             } else {
-                swissprot::parse(&text).map(|sequences| {
-                    sequences
-                        .into_iter()
-                        .map(|sequence| ImportedSequence {
-                            sequence,
-                            primers: Vec::new(),
-                        })
-                        .collect()
-                })
+                without_primers(swissprot::parse(text))
             }
         }
         "dna" => {
@@ -219,6 +211,18 @@ mod tests {
             panic!("se esperaba un error");
         };
         assert!(matches!(*source, ParseError::Unsupported(e) if e == ".dat"));
+    }
+
+    #[test]
+    fn a_uniprot_dat_file_with_a_bom_is_read() {
+        let dir = std::env::temp_dir().join(format!("genotools_bom_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.dat");
+        let entry = "\u{feff}ID   TEST_HUMAN              Reviewed;          10 AA.\nAC   P12345;\nSQ   SEQUENCE   10 AA;  1000 MW;  0000 CRC64;\n     MKTAYIAKQR\n//\n";
+        std::fs::write(&path, entry).unwrap();
+        let result = read_path(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(result.unwrap()[0].residues, "MKTAYIAKQR");
     }
 
     #[test]
