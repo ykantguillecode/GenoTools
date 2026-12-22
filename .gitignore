@@ -28,3 +28,6 @@
 
 # paquetes generados
 /dist/
+
+# secuencias de prueba descargadas (solo locales)
+/muestras/

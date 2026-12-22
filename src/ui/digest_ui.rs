@@ -86,11 +86,25 @@ impl Builtin {
     }
 }
 
+const SUPPLIER_PREFIX: &str = "supplier:";
+
 pub(crate) fn set_label(id: &str) -> &str {
     match Builtin::parse(id) {
         Some(set) => set.label(),
-        None => id,
+        None => id.strip_prefix(SUPPLIER_PREFIX).unwrap_or(id),
     }
+}
+
+/// Proveedores únicos y ordenados de los metadatos del usuario.
+pub(crate) fn supplier_sets() -> Vec<String> {
+    let mut all: Vec<String> = settings::current()
+        .enzyme_meta
+        .into_iter()
+        .flat_map(|m| m.suppliers)
+        .collect();
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// Un conjunto desconocido (por ejemplo, borrado) no filtra nada.
@@ -100,12 +114,34 @@ fn in_set(set: Option<&str>, user: &[EnzymeSet], index: usize, counts: &[usize])
         None => true,
         Some(name) => match Builtin::parse(name) {
             Some(builtin) => builtin.contains(enzyme, counts.get(index)),
+            None if name.starts_with(SUPPLIER_PREFIX) => settings::enzyme_meta(enzyme.name)
+                .is_some_and(|m| {
+                    m.suppliers
+                        .iter()
+                        .any(|s| s == &name[SUPPLIER_PREFIX.len()..])
+                }),
             None => user
                 .iter()
                 .find(|set| set.name == name)
                 .is_none_or(|set| set.enzymes.iter().any(|e| e == enzyme.name)),
         },
     }
+}
+
+/// (enzimas del conjunto que cortan, enzimas del conjunto).
+pub(crate) fn set_counts(
+    set: Option<&str>,
+    user: &[EnzymeSet],
+    counts: &[usize],
+) -> (usize, usize) {
+    (0..ENZYMES.len())
+        .filter(|&i| in_set(set, user, i, counts))
+        .fold((0, 0), |(cut, total), i| {
+            (
+                cut + usize::from(counts.get(i).is_some_and(|&c| c > 0)),
+                total + 1,
+            )
+        })
 }
 
 /// Devuelve `true` si cambió el huésped de metilación (hay que rehacer el análisis).
@@ -159,7 +195,9 @@ pub(crate) fn enzymes_page(
             .enzyme_set
             .as_deref()
             .filter(|id| {
-                Builtin::parse(id).is_some() || user_sets.iter().any(|set| set.name == *id)
+                Builtin::parse(id).is_some()
+                    || user_sets.iter().any(|set| set.name == *id)
+                    || id.starts_with(SUPPLIER_PREFIX)
             })
             .map(str::to_owned);
         egui::ComboBox::from_id_salt("enzyme_set")
@@ -184,6 +222,20 @@ pub(crate) fn enzymes_page(
                 }
                 for set in &user_sets {
                     ui.selectable_value(&mut view.enzyme_set, Some(set.name.clone()), &set.name);
+                }
+                let suppliers = supplier_sets();
+                if suppliers.is_empty() {
+                    ui.weak(tr!(
+                        "No supplier sets: add suppliers in Settings > enzyme data",
+                        "Sin conjuntos por proveedor: añade proveedores en Ajustes > datos de enzima"
+                    ));
+                }
+                for name in suppliers {
+                    ui.selectable_value(
+                        &mut view.enzyme_set,
+                        Some(format!("{SUPPLIER_PREFIX}{name}")),
+                        &name,
+                    );
                 }
             });
         select_clicked = ui
@@ -412,7 +464,7 @@ pub(crate) fn enzymes_page(
                             toggled = Some(index);
                         }
 
-                        let iso = isoschizomer_note(enzyme.name);
+                        let iso = enzyme_info_note(enzyme.name);
                         let link = ui.link(enzyme.name);
                         if link.clicked()
                             && let Some(site) = sites.first()
@@ -693,7 +745,7 @@ pub(crate) fn digest_page(
 
     if !view.pcr_state.lanes().is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label("PCR:");
+            ui.label(tr!("PCR:", "PCR:"));
 
             for (index, lane) in view.pcr_state.lanes().iter().enumerate() {
                 if ui.small_button(format!("{} ×", lane.label)).clicked() {
@@ -706,13 +758,7 @@ pub(crate) fn digest_page(
     ui.horizontal_wrapped(|ui| {
         ui.label(tr!("Ladder:", "Marcador:"));
 
-        egui::ComboBox::from_id_salt("ladder_combo")
-            .selected_text(view.ladder.label())
-            .show_ui(ui, |ui| {
-                for ladder in Ladder::ALL {
-                    ui.selectable_value(&mut view.ladder, ladder, ladder.label());
-                }
-            });
+        ladder_combo(ui, "ladder_combo", &mut view.ladder);
 
         ui.label(tr!("Agarose:", "Agarosa:"));
 
@@ -970,6 +1016,49 @@ fn fit_label(painter: &egui::Painter, text: &str, font: &egui::FontId, max_width
     String::new()
 }
 
+/// Escalera válida: una `User(i)` borrada de los ajustes vuelve a la de fábrica.
+fn resolve_ladder(l: Ladder) -> Ladder {
+    match l {
+        Ladder::User(i) if usize::from(i) >= settings::with_ladders(<[_]>::len) => {
+            Ladder::default()
+        }
+        l => l,
+    }
+}
+
+pub(crate) fn ladder_label(l: Ladder) -> String {
+    match resolve_ladder(l) {
+        Ladder::User(i) => settings::with_ladders(|ls| ls[usize::from(i)].name.clone()),
+        l => l.label().to_owned(),
+    }
+}
+
+pub(crate) fn ladder_bands(l: Ladder) -> std::borrow::Cow<'static, [usize]> {
+    match resolve_ladder(l) {
+        Ladder::User(i) => settings::with_ladders(|ls| ls[usize::from(i)].bands.clone().into()),
+        l => l.bands().into(),
+    }
+}
+
+/// Las de fábrica más una `User(i)` por escalera guardada.
+pub(crate) fn ladders() -> Vec<Ladder> {
+    let n = settings::with_ladders(<[_]>::len).min(settings::MAX_LADDERS);
+    Ladder::ALL
+        .into_iter()
+        .chain((0..n as u8).map(Ladder::User))
+        .collect()
+}
+
+pub(crate) fn ladder_combo(ui: &mut egui::Ui, id: &str, current: &mut Ladder) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(ladder_label(*current))
+        .show_ui(ui, |ui| {
+            for ladder in ladders() {
+                ui.selectable_value(current, ladder, ladder_label(ladder));
+            }
+        });
+}
+
 pub(crate) fn gel(
     ui: &mut egui::Ui,
     lanes: &[Lane],
@@ -989,9 +1078,17 @@ pub(crate) fn gel(
     // Accessibility: clickable gel for band selection
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::Role::ListItem,
+            egui::Role::Canvas,
             true,
-            tr!("Electrophoresis gel", "Gel de electroforesis"),
+            trn!(
+                lanes.len(),
+                "Electrophoresis gel, {} lane, ladder {}",
+                "Electrophoresis gel, {} lanes, ladder {}",
+                "Gel de electroforesis, {} carril, marcador {}",
+                "Gel de electroforesis, {} carriles, marcador {}",
+                lanes.len(),
+                ladder_label(ladder)
+            ),
         )
     });
 
@@ -1051,10 +1148,10 @@ pub(crate) fn gel(
 
     let mut last_y = f32::MIN;
 
-    for &size in ladder.bands() {
+    for &size in ladder_bands(ladder).iter() {
         let y = y_of(size);
 
-        let alpha = (80.0 + 150.0 * ladder.intensity(size)) as u8;
+        let alpha = (80.0 + 150.0 * resolve_ladder(ladder).intensity(size)) as u8;
 
         painter.rect_filled(
             Rect::from_min_size(Pos2::new(lane_x(0), y - 1.0), vec2(lane_width, 2.5)),
@@ -1200,6 +1297,47 @@ pub(crate) fn isoschizomer_note(name: &str) -> String {
     }
 }
 
+/// Información de enzima: isoesquizómeros más los datos que escribió el usuario, si los hay.
+pub(crate) fn enzyme_info_note(name: &str) -> String {
+    let mut text = isoschizomer_note(name);
+    if let Some(m) = settings::enzyme_meta(name) {
+        let mut parts = Vec::new();
+        if !m.suppliers.is_empty() {
+            parts.push(trf!(
+                "Suppliers: {}",
+                "Proveedores: {}",
+                m.suppliers.join(", ")
+            ));
+        }
+        if !m.buffer.is_empty() {
+            parts.push(trf!("Buffer: {}", "Buffer: {}", m.buffer));
+        }
+        if !m.temperature.is_empty() {
+            parts.push(trf!("Temperature: {}", "Temperatura: {}", m.temperature));
+        }
+        if m.star {
+            parts.push(tr!("Star activity: yes", "Actividad estrella: sí").to_owned());
+        }
+        if !m.blocked.is_empty() {
+            parts.push(trf!(
+                "Blocked by: {}",
+                "Bloqueada por: {}",
+                m.blocked.join(", ")
+            ));
+        }
+        if !parts.is_empty() {
+            text.push('\n');
+            text.push_str(&parts.join("\n"));
+            text.push('\n');
+            text.push_str(tr!(
+                "(user-entered data, not verified by GenoTools)",
+                "(datos del usuario, no verificados por GenoTools)"
+            ));
+        }
+    }
+    text
+}
+
 /// `inicio..fin` (base 1) de un fragmento de un documento de longitud `len`.
 fn fragment_span(fragment: &Fragment, len: usize) -> String {
     format!("{}..{}", fragment.start + 1, last_base(fragment, len))
@@ -1212,6 +1350,68 @@ mod tests {
     use crate::model::{DocumentData, SeqKind, Sequence};
     use crate::ui::pcr_page::PcrLane;
     use crate::ui::seqview::Document;
+
+    fn with_user_ladder(name: &str, bands: &[usize]) {
+        settings::set_current(
+            settings::Settings {
+                ladders: vec![settings::GelLadder {
+                    name: name.to_owned(),
+                    bands: bands.to_vec(),
+                }],
+                ..Default::default()
+            }
+            .sanitized(),
+        );
+    }
+
+    #[test]
+    fn user_ladder_bands_are_sorted_and_deduplicated() {
+        with_user_ladder(" mine ", &[500, 3000, 500, 0, 1500]);
+        assert_eq!(&*ladder_bands(Ladder::User(0)), &[3000, 1500, 500]);
+        assert_eq!(ladder_label(Ladder::User(0)), "mine");
+        settings::set_current(Default::default());
+    }
+
+    #[test]
+    fn a_deleted_user_ladder_falls_back_to_the_default() {
+        settings::set_current(Default::default());
+        assert_eq!(&*ladder_bands(Ladder::User(3)), Ladder::default().bands());
+        assert_eq!(ladder_label(Ladder::User(3)), Ladder::default().label());
+    }
+
+    #[test]
+    fn the_gel_combo_lists_a_user_ladder() {
+        with_user_ladder("mine", &[2000, 1000]);
+        assert_eq!(ladders().len(), Ladder::ALL.len() + 1);
+        assert!(ladders().last() == Some(&Ladder::User(0)));
+        assert_eq!(ladder_label(Ladder::User(0)), "mine");
+        egui_kittest::Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, l: &mut Ladder| ladder_combo(ui, "t", l),
+                Ladder::User(0),
+            )
+            .run();
+        settings::set_current(Default::default());
+    }
+
+    #[test]
+    fn the_enzyme_row_shows_user_metadata() {
+        assert!(!enzyme_info_note("EcoRI").contains("Suppliers"));
+        settings::set_current(settings::Settings {
+            enzyme_meta: vec![settings::EnzymeMeta {
+                name: "EcoRI".to_owned(),
+                suppliers: vec!["Acme".to_owned()],
+                buffer: "B1".to_owned(),
+                star: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let note = enzyme_info_note("EcoRI");
+        assert!(note.contains("Acme") && note.contains("B1") && note.contains("user"));
+        settings::set_current(Default::default());
+    }
 
     #[test]
     fn fit_label_truncates_long_labels_and_keeps_short_ones() {
@@ -1553,6 +1753,72 @@ mod tests {
         assert!(text.contains("ClaI") && !text.contains("MboI"), "{text:?}");
     }
 
+    #[test]
+    fn set_counts_counts_only_enzymes_in_the_set() {
+        let index = |name: &str| ENZYMES.iter().position(|e| e.name == name).unwrap();
+        let mut counts = vec![0; ENZYMES.len()];
+        counts[index("ClaI")] = 1;
+        counts[index("MboI")] = 2;
+        let user = [EnzymeSet {
+            name: "mine".into(),
+            enzymes: vec!["ClaI".into(), "MboI".into(), "EcoRI".into()],
+        }];
+        assert_eq!(set_counts(Some("mine"), &user, &counts), (2, 3));
+        assert_eq!(set_counts(Some("builtin:single"), &[], &counts), (1, 1));
+        assert_eq!(set_counts(None, &[], &counts), (2, ENZYMES.len()));
+    }
+
+    fn with_suppliers() {
+        let meta = |n: &str, s: &[&str]| settings::EnzymeMeta {
+            name: n.into(),
+            suppliers: s.iter().map(|x| (*x).to_owned()).collect(),
+            ..Default::default()
+        };
+        settings::set_current(settings::Settings {
+            enzyme_meta: vec![meta("ClaI", &["Zeta", "Acme"]), meta("MboI", &["Acme"])],
+            ..settings::Settings::default()
+        });
+    }
+
+    #[test]
+    fn supplier_set_contains_only_its_enzymes() {
+        with_suppliers();
+        let index = |name: &str| ENZYMES.iter().position(|e| e.name == name).unwrap();
+        let (c, t) = (Some("supplier:Zeta"), vec![0; ENZYMES.len()]);
+        assert!(in_set(c, &[], index("ClaI"), &t));
+        assert!(!in_set(c, &[], index("MboI"), &t));
+        assert_eq!(set_label("supplier:Zeta"), "Zeta");
+    }
+
+    #[test]
+    fn supplier_sets_come_from_the_metadata() {
+        with_suppliers();
+        assert_eq!(supplier_sets(), ["Acme", "Zeta"]);
+    }
+
+    #[test]
+    fn no_metadata_means_no_supplier_sets() {
+        settings::set_current(settings::Settings::default());
+        assert!(supplier_sets().is_empty());
+    }
+
+    #[test]
+    fn set_counts_works_for_a_supplier_set() {
+        with_suppliers();
+        let index = |name: &str| ENZYMES.iter().position(|e| e.name == name).unwrap();
+        let mut counts = vec![0; ENZYMES.len()];
+        counts[index("ClaI")] = 1;
+        assert_eq!(set_counts(Some("supplier:Acme"), &[], &counts), (1, 2));
+    }
+
+    #[test]
+    fn set_counts_is_zero_without_sites() {
+        let counts = vec![0; ENZYMES.len()];
+        assert_eq!(set_counts(Some("builtin:single"), &[], &counts), (0, 0));
+        let (cut, total) = set_counts(Some("builtin:long"), &[], &counts);
+        assert!(cut == 0 && total > 0);
+    }
+
     fn visible_text_of(
         harness: &egui_kittest::Harness<'static, (Sequence, SeqViewState, DocumentDerived)>,
     ) -> String {
@@ -1718,5 +1984,23 @@ mod tests {
         harness.get_by_label("Other").click();
         harness.run();
         assert_eq!(harness.state().0.view.gel_documents, ["x"]);
+    }
+
+    #[test]
+    fn the_gel_canvas_names_its_lanes() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let lanes = vec![
+            crate::analysis::gel::make_lane("a".into(), 1000, false, vec![400]),
+            crate::analysis::gel::make_lane("b".into(), 1000, false, vec![]),
+        ];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                gel(ui, &lanes, Ladder::OneKbPlus, Agarose::P10, 450.0);
+            });
+        harness.run();
+        harness.get_by_label_contains("Electrophoresis gel, 2 lanes, ladder 1 Kb Plus");
     }
 }

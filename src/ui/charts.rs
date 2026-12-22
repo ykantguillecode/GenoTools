@@ -146,6 +146,7 @@ pub fn line_chart(
         highlight,
         6,
         false,
+        1,
     )
 }
 
@@ -207,6 +208,56 @@ pub fn multi_line_chart(
         highlight,
         10,
         fill,
+        1,
+    )
+}
+
+/// One-based position of the first base of sample `index`.
+fn x_tick_label(index: usize, per_sample: usize) -> String {
+    (index * per_sample + 1).to_string()
+}
+
+/// Line chart whose x axis is in bases: each sample covers `positions_per_sample` bases.
+///
+/// More samples than pixels are merged taking the minimum of each stretch,
+/// so a narrow gap in the depth is never smoothed away.
+pub fn position_chart(
+    ui: &mut Ui,
+    series: &[(&str, &[f32], Color32)],
+    positions_per_sample: usize,
+    x_label: &str,
+    y_label: &str,
+    height: f32,
+) -> Rect {
+    let per = positions_per_sample.max(1);
+    let max_points = (ui.available_width() - 70.0).max(100.0) as usize;
+    let longest = series.iter().map(|(_, d, _)| d.len()).max().unwrap_or(0);
+    let group = longest.div_ceil(max_points).max(1);
+    let merged: Vec<Vec<f32>> = series
+        .iter()
+        .map(|(_, d, _)| {
+            d.chunks(group)
+                .map(|c| c.iter().copied().fold(f32::INFINITY, f32::min))
+                .collect()
+        })
+        .collect();
+    let view: Vec<(&str, &[f32], Color32)> = series
+        .iter()
+        .zip(&merged)
+        .map(|((n, _, c), m)| (*n, m.as_slice(), *c))
+        .collect();
+    draw_lines(
+        ui,
+        &view,
+        x_label,
+        y_label,
+        None,
+        &[],
+        height,
+        None,
+        8,
+        false,
+        per * group,
     )
 }
 
@@ -222,12 +273,38 @@ fn draw_lines(
     highlight: Option<ChartHighlight>,
     x_ticks: usize,
     fill: bool,
+    x_per_sample: usize,
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), Sense::hover())
-        .0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(available_width, height), Sense::hover());
+    response.widget_info(|| {
+        let values = || series.iter().flat_map(|s| s.1.iter().copied());
+        let min = values().fold(f32::INFINITY, f32::min);
+        let max = values().fold(f32::NEG_INFINITY, f32::max);
+        let points = series.iter().map(|s| s.1.len()).max().unwrap_or(0);
+        let text = if points == 0 {
+            trf!(
+                "Chart: {} versus {}, no data",
+                "Gráfica: {} frente a {}, sin datos",
+                y_label,
+                x_label
+            )
+        } else {
+            trf!(
+                "Chart: {} versus {}, {} series, {} points, from {:.1} to {:.1}",
+                "Gráfica: {} frente a {}, {} series, {} puntos, de {:.1} a {:.1}",
+                y_label,
+                x_label,
+                series.len(),
+                points,
+                min,
+                max
+            )
+        };
+        egui::WidgetInfo::labeled(egui::Role::Canvas, true, text)
+    });
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 4.0, p.surface);
@@ -353,7 +430,7 @@ fn draw_lines(
         painter.text(
             plot_rect.max + Vec2::new(0.0, 8.0) + Vec2::new(x - plot_rect.max.x, 0.0),
             egui::Align2::CENTER_TOP,
-            (data_idx + 1).to_string(),
+            x_tick_label(data_idx, x_per_sample),
             egui::FontId::proportional(10.0),
             p.fg_muted,
         );
@@ -472,9 +549,23 @@ pub fn bar_chart(
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover())
-        .0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover());
+    response.widget_info(|| {
+        let max = bins.iter().map(|b| b.1).max().unwrap_or(0);
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Bar chart: {} versus {}, {} bars, maximum {}",
+                "Gráfico de barras: {} frente a {}, {} barras, máximo {}",
+                y_label,
+                x_label,
+                bins.len(),
+                max
+            ),
+        )
+    });
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 4.0, p.surface);
@@ -586,9 +677,23 @@ pub fn stacked_bar_chart(
 ) -> Rect {
     let p = palette(ui);
     let available_width = ui.available_width().max(100.0);
-    let rect = ui
-        .allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover())
-        .0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(available_width, height), egui::Sense::hover());
+    response.widget_info(|| {
+        let cycles = series.first().map_or(0, |s| s.1.len());
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Stacked bar chart: {} versus {}, {} series, {} positions",
+                "Gráfico de barras apiladas: {} frente a {}, {} series, {} posiciones",
+                y_label,
+                x_label,
+                series.len(),
+                cycles
+            ),
+        )
+    });
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 4.0, p.surface);
@@ -751,10 +856,57 @@ mod tests {
     }
 
     #[test]
+    fn position_chart_labels_use_base_positions() {
+        // Sample 0 covers bases 1..=50, sample 3 starts at base 151.
+        assert_eq!(x_tick_label(0, 50), "1");
+        assert_eq!(x_tick_label(3, 50), "151");
+        assert_eq!(x_tick_label(7, 1), "8");
+
+        // 2 000 samples of 5 bp in a narrow chart merge by minimum: the gap survives.
+        let mut depth = vec![30.0_f32; 2000];
+        depth[1234] = 0.0;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .with_accessibility_check(false)
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui(|ui| {
+                let rect = position_chart(
+                    ui,
+                    &[("d", depth.as_slice(), Color32::RED)],
+                    5,
+                    "x",
+                    "y",
+                    200.0,
+                );
+                assert!(rect.height() >= 200.0);
+            });
+        harness.run_steps(2);
+    }
+
+    #[test]
     fn chart_highlight_normalizes_reversed_ranges() {
         assert_eq!(
             ChartHighlight::new(8, 3),
             ChartHighlight { start: 3, end: 8 }
         );
+    }
+
+    #[test]
+    fn charts_announce_their_data() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let bins = vec![("a".to_owned(), 3u64), ("b".to_owned(), 9)];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                bar_chart(ui, &bins, "Quality", "Reads", 120.0, Color32::GRAY);
+            });
+        harness.run();
+        harness.get_by_label_contains("Bar chart: Reads versus Quality, 2 bars, maximum 9");
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        harness.get_by_label_contains("máximo 9");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
     }
 }

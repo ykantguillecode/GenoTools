@@ -44,7 +44,16 @@ pub struct FeatureUi {
     editor: Option<FeatureEditor>,
     pending_edit: Option<FeatureEdit>,
     pending_delete: Option<Feature>,
+    slip: Option<SlipDialog>,
     pub(crate) common: CommonFeaturesUi,
+}
+
+/// Diálogo de «Anotar salto ribosómico…»: `at` es 1-based, la primera base del segundo tramo.
+struct SlipDialog {
+    feature: Feature,
+    at: usize,
+    shift: i8,
+    message: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -352,6 +361,7 @@ enum Action {
     AddPrimerReverse,
     DesignPrimerPair,
     Mutagenesis,
+    AnnotateSlippage,
 }
 
 pub fn show(ctx: &egui::Context, data: &DocumentData, display: &Sequence, view: &mut SeqViewState) {
@@ -361,7 +371,85 @@ pub fn show(ctx: &egui::Context, data: &DocumentData, display: &Sequence, view: 
 
     editor(ctx, &data.sequence, view);
 
+    slip_dialog(ctx, display.len(), view);
+
     blast_status(ctx, view);
+}
+
+fn slip_dialog(ctx: &egui::Context, n: usize, view: &mut SeqViewState) {
+    let Some(dialog) = view.feature_ui.slip.as_mut() else {
+        return;
+    };
+    let mut open = true;
+    let (mut apply, mut cancel) = (false, false);
+    let width = overlay::dialog_width(ctx, 360.0);
+    WindowFrame::show_window(
+        ctx,
+        egui::Id::unique("feature_slip"),
+        tr!("Annotate ribosomal slippage", "Anotar salto ribosómico"),
+        width,
+        None,
+        false,
+        &mut open,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr!(
+                    "First base of the second segment",
+                    "Primera base del segundo tramo"
+                ));
+                ui.add(egui::DragValue::new(&mut dialog.at).range(1..=n.max(1)));
+            });
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut dialog.shift,
+                    -1,
+                    tr!("-1 (one base read twice)", "-1 (una base se lee dos veces)"),
+                );
+                ui.selectable_value(
+                    &mut dialog.shift,
+                    1,
+                    tr!("+1 (one base skipped)", "+1 (una base se salta)"),
+                );
+            });
+            if let Some(message) = &dialog.message {
+                ui.colored_label(ui.visuals().error_fg_color, message);
+            }
+            ui.horizontal(|ui| {
+                apply = ui.button(tr!("Annotate", "Anotar")).clicked();
+                cancel = ui.button(tr!("Cancel", "Cancelar")).clicked();
+            });
+        },
+    );
+    if apply {
+        match crate::analysis::codons::annotate_slippage(
+            &dialog.feature,
+            dialog.at - 1,
+            dialog.shift,
+            n,
+        ) {
+            Some(updated) => {
+                let edit = FeatureEdit {
+                    index: None,
+                    original: dialog.feature.clone(),
+                    updated,
+                    create: false,
+                };
+                view.feature_ui.slip = None;
+                view.feature_ui.pending_edit = Some(edit);
+            }
+            None => {
+                dialog.message = Some(
+                    tr!(
+                        "Needs a single-range feature without a slip, and a base inside it with room on both sides.",
+                        "Hace falta una feature de un solo rango sin salto previo y una base dentro con hueco a ambos lados."
+                    )
+                    .to_owned(),
+                );
+            }
+        }
+    } else if cancel || !open {
+        view.feature_ui.slip = None;
+    }
 }
 
 fn editor(ctx: &egui::Context, sequence: &Sequence, view: &mut SeqViewState) {
@@ -399,6 +487,9 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
     let can_mutate = mutagenesis_state(&data.sequence, &feature).is_some();
 
     let can_use_feature = feature_sequence(sequence, &feature).is_some();
+
+    let is_cds = feature.kind == "CDS" && feature.qualifier("ribosomal_slippage").is_none();
+    let single_range = feature.ranges.len() == 1;
 
     let mut chosen = None;
     let mut delete_clicked = false; // `item` borrows `chosen` for the whole menu
@@ -525,6 +616,16 @@ fn menu(ctx: &egui::Context, data: &DocumentData, sequence: &Sequence, view: &mu
                     {
                         delete_clicked = true;
                     }
+
+                    item(
+                        ui,
+                        is_cds && single_range,
+                        tr!(
+                            "Annotate ribosomal slippage…",
+                            "Anotar salto ribosómico…"
+                        ),
+                        Action::AnnotateSlippage,
+                    );
 
                     ui.separator();
 
@@ -706,6 +807,21 @@ fn perform(
         Action::CreateHere => view.feature_ui.start_create(feature.ranges.clone()),
 
         Action::Delete => view.feature_ui.pending_delete = Some(feature.clone()),
+
+        Action::AnnotateSlippage => {
+            let range = &feature.ranges[0];
+            let at = view
+                .selection(sequence.len())
+                .map(|span| span.start)
+                .filter(|start| *start > range.start && *start < range.end)
+                .unwrap_or(range.start + (range.end - range.start) / 2);
+            view.feature_ui.slip = Some(SlipDialog {
+                feature: feature.clone(),
+                at: at + 1,
+                shift: -1,
+                message: None,
+            });
+        }
 
         Action::AlignFeature | Action::FindSimilar | Action::ExtractFeature => {
             let Some(feature_seq) = feature_sequence(sequence, feature) else {
@@ -1067,6 +1183,14 @@ fn properties(
                                     }
                                 }
 
+                                for (at, shift) in crate::analysis::codons::slip_points(&feature) {
+                                    row(
+                                        ui,
+                                        tr!("Ribosomal slip", "Salto ribosómico"),
+                                        format!("{} ({shift:+})", at + 1),
+                                    );
+                                }
+
                                 for (key, value) in &feature.qualifiers {
                                     let shown = |key: &str| {
                                         key == "translation" || qualifier::DETAIL.contains(&key)
@@ -1117,7 +1241,51 @@ fn properties(
                             egui::ScrollArea::vertical()
                                 .max_height(120.0)
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new(protein).monospace());
+                                    use crate::analysis::codons::{
+                                        exon_codon_bounds, number_from, numbered_lines,
+                                    };
+                                    let first = number_from(&feature);
+                                    // sin /number_from ni exones se deja la proteína tal cual
+                                    if feature.qualifier("number_from").is_none()
+                                        && feature.ranges.len() < 2
+                                    {
+                                        ui.label(RichText::new(protein).monospace());
+                                    }
+                                    for (number, line) in numbered_lines(protein, first, 50)
+                                        .into_iter()
+                                        .filter(|_| {
+                                            feature.qualifier("number_from").is_some()
+                                                || feature.ranges.len() > 1
+                                        })
+                                    {
+                                        let blocks: Vec<&str> = line
+                                            .as_bytes()
+                                            .chunks(10)
+                                            .map(|c| std::str::from_utf8(c).unwrap_or(""))
+                                            .collect();
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{number:>6}  {}",
+                                                blocks.join(" ")
+                                            ))
+                                            .monospace(),
+                                        );
+                                    }
+                                    // shortcut: numeración por exón solo con rangos de una hebra; sin numeración por dominio ni por isoforma
+                                    if feature.kind == "CDS" && feature.ranges.len() > 1 {
+                                        let skip = crate::analysis::codons::codon_skip(&feature);
+                                        for (i, (a, b)) in
+                                            exon_codon_bounds(&feature, skip).iter().enumerate()
+                                        {
+                                            ui.weak(trf!(
+                                                "exon {}: {}–{}",
+                                                "exón {}: {}–{}",
+                                                i + 1,
+                                                first + *a as i64,
+                                                first + *b as i64
+                                            ));
+                                        }
+                                    }
                                 });
                         }
                     } else {
@@ -1843,5 +2011,37 @@ mod tests {
         harness.key_press(egui::Key::Delete);
         harness.run();
         assert!(harness.state().1);
+    }
+
+    #[test]
+    fn the_properties_panel_numbers_the_translation() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let mut sequence = template();
+        sequence.residues = "ATGAAACCCGGGTTTAAATAA".to_owned();
+        let mut feature = selection_feature_ranges(vec![0..6, 9..21]);
+        feature.kind = "CDS".to_owned();
+        feature.qualifiers = vec![
+            ("translation".into(), "MKPGFK".into()),
+            ("number_from".into(), "100".into()),
+        ];
+        let data = DocumentData::new(sequence.clone());
+        let mut view = SeqViewState::new(&sequence);
+        view.feature_ui.open_properties(&feature);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 700.0))
+            .with_accessibility_check(false)
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, (data, view): &mut (DocumentData, SeqViewState)| {
+                    let display = data.sequence.clone();
+                    show(ui.ctx(), data, &display, view);
+                },
+                (data, view),
+            );
+        harness.run_steps(3);
+        harness.get_by_label_contains("100  MKPGFK");
+        harness.get_by_label("exon 1: 100–101");
+        harness.get_by_label("exon 2: 102–105");
     }
 }

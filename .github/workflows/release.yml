@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+    # Ensayo sin publicar al tocar el empaquetado.
+    branches: [dev]
+    paths: ['packaging/**', '.github/workflows/release.yml']
+
+jobs:
+  linux:
+    # El más antiguo disponible: la glibc fija la distro mínima.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev dpkg-dev fakeroot rpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build packages
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool" packaging/build-linux.sh
+
+      - name: Check the rpm installs on Fedora
+        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -c 'dnf install -y /dist/*.rpm && ! ldd /usr/bin/genotools | grep "not found"'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: packaging/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-packages
+          path: dist/*.dmg
+
+  windows:
+    runs-on: windows-latest
+    env:
+      # Sin depender del redistribuible de Visual C++.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Build installer
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          # ICO con el PNG de 256 px dentro: cabecera de 22 bytes + PNG.
+          $png = [IO.File]::ReadAllBytes("assets/logo/genotools-256.png")
+          $head = [byte[]](0,0,1,0,1,0, 0,0,0,0,1,0,32,0) + [BitConverter]::GetBytes([int]$png.Length) + [BitConverter]::GetBytes([int]22)
+          [IO.File]::WriteAllBytes("$PWD/dist/genotools.ico", [byte[]]($head + $png))
+          $find = { Get-ChildItem "${env:ProgramFiles(x86)}/Inno Setup*/ISCC.exe", "$env:ProgramFiles/Inno Setup*/ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not (& $find)) { choco install innosetup -y --no-progress }
+          $version = (Select-String '^version = "(.*)"' Cargo.toml).Matches[0].Groups[1].Value
+          & (& $find) "/DVersion=$version" packaging/genotools.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: dist/*.exe
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "GenoTools ${GITHUB_REF_NAME#v}" --generate-notes --prerelease --verify-tag

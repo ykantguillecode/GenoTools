@@ -23,6 +23,7 @@ use crate::ui::feature_draw::{INSERTION_REACH, draw_insertion, feature_hit};
 use crate::ui::feature_menu::selection_feature_ranges;
 use crate::ui::map_panels::{show_gc_panel, show_gel_panel, show_pcr_panel};
 use crate::ui::seqview::{DocumentDerived, SeqViewState};
+use crate::ui::shortcuts;
 
 /// Id temporal con el rectángulo del mapa en pantalla, para «Guardar mapa como…» (PNG).
 pub(crate) fn map_rect_id() -> egui::Id {
@@ -243,6 +244,11 @@ fn map_pointer(
 
 // ---------- Mapa lineal ----------
 
+/// Pixel x of `pos` when `start..start + span` fills `left..left + width`; subtracts in f64 so it holds past 2^24 bases.
+fn map_x(left: f32, width: f32, start: f64, span: f64, pos: f64) -> f32 {
+    left + (width as f64 * (pos - start) / span) as f32
+}
+
 fn show_linear(
     ui: &mut egui::Ui,
     seq: &Sequence,
@@ -251,14 +257,17 @@ fn show_linear(
     marks: &Marks,
 ) {
     let n = seq.len();
-    let n_f = n as f32;
+    let n_f = n as f64;
     let circular = seq.topology == Topology::Circular;
 
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     ui.data_mut(|data| data.insert_temp(map_rect_id(), rect));
 
     // Accessibility: clickable map for pan/zoom
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_label()));
+    feature_keys(ui.ctx(), &response, seq, derived, view);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_summary(seq, derived, view))
+    });
 
     let painter = ui.painter_at(rect);
 
@@ -279,32 +288,32 @@ fn show_linear(
             )
         });
 
-        let span = n_f / view.zoom;
+        let span = n_f / view.zoom as f64;
 
         if (factor - 1.0).abs() > 1e-4 {
             let fraction = hover.map_or(0.5, |position| {
                 ((position.x - left) / width).clamp(0.0, 1.0)
             });
 
-            let anchor = view.view_start + fraction * span;
+            let anchor = view.view_start + fraction as f64 * span;
 
             view.zoom = (view.zoom * factor).clamp(1.0, max_zoom);
 
-            view.view_start = anchor - fraction * (n_f / view.zoom);
+            view.view_start = anchor - fraction as f64 * (n_f / view.zoom as f64);
 
             ui.ctx().request_repaint();
         }
 
-        view.view_start -= scroll_x / width * (n_f / view.zoom);
+        view.view_start -= (scroll_x / width) as f64 * (n_f / view.zoom as f64);
     }
 
     if response.dragged_by(egui::PointerButton::Middle) {
         let delta = ui.input(|input| input.pointer.delta().x);
 
-        view.view_start -= delta / width * (n_f / view.zoom);
+        view.view_start -= (delta / width) as f64 * (n_f / view.zoom as f64);
     }
 
-    let span = n_f / view.zoom;
+    let span = n_f / view.zoom as f64;
 
     view.view_start = if circular {
         view.view_start.rem_euclid(n_f)
@@ -314,10 +323,10 @@ fn show_linear(
 
     let visible_start = view.view_start;
 
-    let x_of = |position: f32| left + width * (position - visible_start) / span;
+    let x_of = |position: f64| map_x(left, width, visible_start, span, position);
 
     let base_at = |x: f32| {
-        let position = visible_start + (x - left) / width * span;
+        let position = visible_start + ((x - left) / width) as f64 * span;
 
         if circular {
             (position.rem_euclid(n_f) as usize).min(n - 1)
@@ -328,7 +337,7 @@ fn show_linear(
 
     let all_shifts = [-n_f, 0.0, n_f];
 
-    let shifts: &[f32] = if circular {
+    let shifts: &[f64] = if circular {
         &all_shifts
     } else {
         &all_shifts[1..2]
@@ -336,7 +345,7 @@ fn show_linear(
 
     let bar_y = rect.center().y - 20.0;
 
-    let show_bases = seq.kind != SeqKind::Protein && width / span >= MIN_PX_PER_BASE;
+    let show_bases = seq.kind != SeqKind::Protein && width / span as f32 >= MIN_PX_PER_BASE;
 
     let sequence_top = bar_y + 24.0;
 
@@ -380,9 +389,9 @@ fn show_linear(
             let hi = (high.ceil() as usize + 1).min(n);
 
             for (start, end) in marks.overlapping(lo, hi).take(3000) {
-                let x0 = x_of(start as f32 + shift);
+                let x0 = x_of(start as f64 + shift);
 
-                let x1 = x_of(end as f32 + shift).max(x0 + 2.0);
+                let x1 = x_of(end as f64 + shift).max(x0 + 2.0);
 
                 painter.rect_filled(
                     Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)),
@@ -397,9 +406,9 @@ fn show_linear(
 
     for range in selection.into_iter().flat_map(|span| span.ranges(n)) {
         for &shift in shifts {
-            let x0 = x_of(range.start as f32 + shift);
+            let x0 = x_of(range.start as f64 + shift);
 
-            let x1 = x_of(range.end as f32 + shift).max(x0 + 2.0);
+            let x1 = x_of(range.end as f64 + shift).max(x0 + 2.0);
 
             painter.rect_filled(
                 Rect::from_min_max(Pos2::new(x0, bar_y - 7.0), Pos2::new(x1, bar_y + 7.0)),
@@ -435,8 +444,8 @@ fn show_linear(
 
     let mut tick = (visible_start as usize / step) * step;
 
-    while tick as f32 <= visible_start + span && (circular || tick <= n) {
-        let x = x_of(tick as f32);
+    while tick as f64 <= visible_start + span && (circular || tick <= n) {
+        let x = x_of(tick as f64);
 
         let shown = if circular { tick % n } else { tick };
 
@@ -479,8 +488,8 @@ fn show_linear(
             for &shift in shifts {
                 painter.rect_filled(
                     Rect::from_min_max(
-                        Pos2::new(x_of(range.start as f32 + shift), sequence_top),
-                        Pos2::new(x_of(range.end as f32 + shift), end_y),
+                        Pos2::new(x_of(range.start as f64 + shift), sequence_top),
+                        Pos2::new(x_of(range.end as f64 + shift), end_y),
                     ),
                     egui::CornerRadius::ZERO,
                     selection_bg,
@@ -500,9 +509,9 @@ fn show_linear(
             }
 
             for &shift in shifts {
-                let x0 = x_of(site.start as f32 + shift);
+                let x0 = x_of(site.start as f64 + shift);
 
-                let x1 = x_of((site.start + site.len) as f32 + shift);
+                let x1 = x_of((site.start + site.len) as f64 + shift);
 
                 if x1 < rect.left() || x0 > rect.right() {
                     continue;
@@ -535,7 +544,7 @@ fn show_linear(
                 complementary
             };
 
-            let center_x = (x_of(unwrapped as f32) + x_of((unwrapped + 1) as f32)) / 2.0;
+            let center_x = (x_of(unwrapped as f64) + x_of((unwrapped + 1) as f64)) / 2.0;
 
             painter.text(
                 Pos2::new(center_x, sequence_top + SEQ_ROW / 2.0),
@@ -585,9 +594,9 @@ fn show_linear(
             }
 
             for &shift in shifts {
-                let top_x = x_of(site.top_cut as f32 + shift);
+                let top_x = x_of(site.top_cut as f64 + shift);
 
-                let bottom_x = x_of(site.bottom_cut as f32 + shift);
+                let bottom_x = x_of(site.bottom_cut as f64 + shift);
 
                 if top_x.max(bottom_x) < rect.left() || top_x.min(bottom_x) > rect.right() {
                     continue;
@@ -637,16 +646,16 @@ fn show_linear(
         for range in &feature.ranges {
             if range.is_empty() {
                 for &shift in shifts {
-                    let x = x_of(range.start as f32 + shift);
+                    let x = x_of(range.start as f64 + shift);
                     draw_insertion(&painter, Pos2::new(x, y0 - 3.0), Pos2::new(x, y1), color);
                 }
                 continue;
             }
 
             for &shift in shifts {
-                let x0 = x_of(range.start as f32 + shift);
+                let x0 = x_of(range.start as f64 + shift);
 
-                let x1 = x_of(range.end as f32 + shift).max(x0 + 2.0);
+                let x1 = x_of(range.end as f64 + shift).max(x0 + 2.0);
 
                 if x1 < rect.left() || x0 > rect.right() {
                     continue;
@@ -680,6 +689,13 @@ fn show_linear(
                     _ => vec![point(x0, y0), point(x1, y0), point(x1, y1), point(x0, y1)],
                 };
 
+                if view.focus_feature == Some(index) {
+                    painter.add(Shape::closed_line(
+                        points.clone(),
+                        Stroke::new(2.0, ui.visuals().strong_text_color()),
+                    ));
+                }
+
                 painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
 
                 let visible_x0 = x0.max(rect.left());
@@ -703,7 +719,7 @@ fn show_linear(
             }
         }
 
-        if 3.0 * width / span >= 14.0 {
+        if 3.0 * width / span as f32 >= 14.0 {
             for &shift in shifts {
                 let high = visible_start + span - shift;
 
@@ -715,7 +731,7 @@ fn show_linear(
 
                 let hi = (high.ceil() as usize + 1).min(n);
 
-                let center_of = |position: usize| x_of(position as f32 + shift + 0.5);
+                let center_of = |position: usize| x_of(position as f64 + shift + 0.5);
 
                 draw_codon_letters(
                     &painter,
@@ -727,7 +743,7 @@ fn show_linear(
                         ym: middle_y,
                         half_h: BAND_W / 2.0,
                         font: &small,
-                        cw: width / span,
+                        cw: width / span as f32,
                     },
                 );
             }
@@ -748,8 +764,8 @@ fn show_linear(
                 }
 
                 for &shift in shifts {
-                    let x0 = x_of(range.start as f32 + shift);
-                    let x1 = x_of(range.end as f32 + shift).max(x0 + 2.0);
+                    let x0 = x_of(range.start as f64 + shift);
+                    let x1 = x_of(range.end as f64 + shift).max(x0 + 2.0);
 
                     if x1 < rect.left() || x0 > rect.right() {
                         continue;
@@ -784,8 +800,8 @@ fn show_linear(
                 }
 
                 for &shift in shifts {
-                    let x0 = x_of(range.start as f32 + shift);
-                    let x1 = x_of(range.end as f32 + shift).max(x0 + 2.0);
+                    let x0 = x_of(range.start as f64 + shift);
+                    let x1 = x_of(range.end as f64 + shift).max(x0 + 2.0);
 
                     if x1 < rect.left() || x0 > rect.right() {
                         continue;
@@ -833,7 +849,7 @@ fn show_linear(
         let text = cut_label(enzyme.name, site.top_cut, n);
 
         for &shift in shifts {
-            let x = x_of(site.top_cut as f32 + shift);
+            let x = x_of(site.top_cut as f64 + shift);
 
             if x < rect.left() || x > rect.right() {
                 continue;
@@ -998,9 +1014,10 @@ fn show_linear(
 
         painter.rect_filled(track, 3.0, weak.gamma_multiply(0.25));
 
-        let thumb_width = (width * span / n_f).max(14.0);
+        let thumb_width = (width as f64 * span / n_f).max(14.0) as f32;
 
-        let thumb_x = (left + width * visible_start / n_f).min(left + width - thumb_width);
+        let thumb_x =
+            (left + (width as f64 * visible_start / n_f) as f32).min(left + width - thumb_width);
 
         painter.rect_filled(
             Rect::from_min_size(Pos2::new(thumb_x, track.top()), vec2(thumb_width, 6.0)),
@@ -1015,11 +1032,11 @@ fn show_linear(
         );
 
         if track_response.dragged() {
-            view.view_start += track_response.drag_delta().x / width * n_f;
+            view.view_start += (track_response.drag_delta().x / width) as f64 * n_f;
         } else if track_response.clicked()
             && let Some(position) = track_response.interact_pointer_pos()
         {
-            view.view_start = (position.x - left) / width * n_f - span / 2.0;
+            view.view_start = ((position.x - left) / width) as f64 * n_f - span / 2.0;
         }
     }
 
@@ -1038,7 +1055,7 @@ fn show_linear(
         |position, at| {
             shifts
                 .iter()
-                .any(|&shift| (position.x - x_of(at as f32 + shift)).abs() <= INSERTION_REACH)
+                .any(|&shift| (position.x - x_of(at as f64 + shift)).abs() <= INSERTION_REACH)
         },
         |position| {
             label_rects
@@ -1169,7 +1186,10 @@ fn show_circular(
     ui.data_mut(|data| data.insert_temp(map_rect_id(), rect));
 
     // Accessibility: clickable map for pan/zoom
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_label()));
+    feature_keys(ui.ctx(), &response, seq, derived, view);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Canvas, true, map_summary(seq, derived, view))
+    });
 
     let painter = ui.painter_at(rect);
 
@@ -1186,7 +1206,7 @@ fn show_circular(
 
             view.zoom = factor.max(1.15);
 
-            view.view_start = base as f32 - n as f32 / view.zoom / 2.0;
+            view.view_start = base as f64 - n as f64 / view.zoom as f64 / 2.0;
 
             ui.ctx().request_repaint();
         }
@@ -1309,6 +1329,13 @@ fn show_circular(
                 arc(center, middle_radius, body_start, body_end),
                 Stroke::new(BAND_W, color),
             ));
+
+            if view.focus_feature == Some(index) {
+                let ring = Stroke::new(2.0, ui.visuals().strong_text_color());
+                for radius in [middle_radius - BAND_W / 2.0, middle_radius + BAND_W / 2.0] {
+                    painter.add(Shape::line(arc(center, radius, start, end), ring));
+                }
+            }
 
             let head = |base: f32, tip_angle: f32| {
                 Shape::convex_polygon(
@@ -1594,6 +1621,94 @@ fn label_look(
     (color, methylation::reason(block))
 }
 
+/// Visible features (index into `seq.features`) ordered by start.
+fn focus_order(seq: &Sequence, derived: &DocumentDerived) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..seq.features.len())
+        .filter(|&index| feature_lane(derived, index) != HIDDEN)
+        .collect();
+    order.sort_by_key(|&index| seq.features[index].start());
+    order
+}
+
+/// Alt+arrows walk the features, Enter selects (as a click does), Esc clears.
+/// Gated on the canvas having focus, not on `keyboard_taken`: a focused canvas
+/// makes `egui_wants_keyboard_input` true, and a TextEdit cannot share its focus.
+fn feature_keys(
+    ctx: &egui::Context,
+    response: &egui::Response,
+    seq: &Sequence,
+    derived: &DocumentDerived,
+    view: &mut SeqViewState,
+) {
+    let order = focus_order(seq, derived);
+    if view
+        .focus_feature
+        .is_some_and(|index| !order.contains(&index))
+    {
+        view.focus_feature = None;
+    }
+    if !response.has_focus() || shortcuts::modal_open(ctx) || order.is_empty() {
+        return;
+    }
+    if view.focus_feature.is_some() {
+        // Without this egui drops the focus on Esc before we see the key.
+        ctx.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    escape: true,
+                    ..Default::default()
+                },
+            )
+        });
+    }
+    let current = view
+        .focus_feature
+        .and_then(|f| order.iter().position(|&i| i == f));
+    let (next, prev, enter, esc) = ctx.input_mut(|input| {
+        let alt = egui::Modifiers::ALT;
+        (
+            input.consume_key(alt, egui::Key::ArrowRight),
+            input.consume_key(alt, egui::Key::ArrowLeft),
+            current.is_some() && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            current.is_some() && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+        )
+    });
+    let count = order.len();
+    if next {
+        view.focus_feature = Some(order[current.map_or(0, |i| (i + 1) % count)]);
+    } else if prev {
+        view.focus_feature = Some(order[current.map_or(count - 1, |i| (i + count - 1) % count)]);
+    } else if esc {
+        view.focus_feature = None;
+    } else if enter && let Some(index) = view.focus_feature {
+        let feature = &seq.features[index];
+        view.select_feature(feature, seq.len());
+        view.feature_ui.open_properties_at(Some(index), feature);
+    }
+}
+
+/// Canvas summary plus, with a focused feature, "feature i of n: name, a–b" (1-based).
+fn map_summary(seq: &Sequence, derived: &DocumentDerived, view: &SeqViewState) -> String {
+    let mut text = view.canvas_summary(map_label(), seq);
+    let order = focus_order(seq, derived);
+    if let Some(focus) = view.focus_feature
+        && let Some(position) = order.iter().position(|&i| i == focus)
+    {
+        let feature = &seq.features[focus];
+        text.push_str(&trf!(
+            ", feature {} of {}: {}, {}–{}",
+            ", elemento {} de {}: {}, {}–{}",
+            position + 1,
+            order.len(),
+            feature.name,
+            feature.start() + 1,
+            feature.end()
+        ));
+    }
+    text
+}
+
 fn map_label() -> &'static str {
     tr!(
         "Sequence map (drag to pan, scroll to zoom)",
@@ -1603,6 +1718,14 @@ fn map_label() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn map_x_separates_adjacent_bases_at_250_mb() {
+        let start = 250_000_000.0;
+        let a = map_x(0.0, 1000.0, start, 100.0, start + 40.0);
+        let b = map_x(0.0, 1000.0, start, 100.0, start + 41.0);
+        assert_eq!((a, b), (400.0, 410.0));
+    }
+
     use super::*;
 
     #[test]
@@ -1660,5 +1783,182 @@ mod save_tests {
             Err("El mapa tiene que verse entero para guardarlo. Amplía la ventana y vuelve a intentarlo.".to_owned())
         );
         crate::i18n::set_lang(crate::i18n::Lang::En);
+    }
+
+    #[test]
+    fn the_map_canvas_exposes_a_label() {
+        use egui_kittest::kittest::Queryable;
+        let mut seq = Sequence::new_empty(crate::model::SeqKind::Dna);
+        seq.residues = "ACGTACGTAC".repeat(5);
+        let document = crate::ui::seqview::Document::new(seq);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, document: &mut crate::ui::seqview::Document| {
+                    let crate::ui::seqview::Document {
+                        data,
+                        view,
+                        derived,
+                        ..
+                    } = document;
+                    show(
+                        ui,
+                        &data.sequence,
+                        view,
+                        derived,
+                        &Marks::empty(),
+                        &[],
+                        &data.reaction,
+                        &[],
+                    );
+                },
+                document,
+            );
+        harness.run();
+        assert!(harness.query_by_label_contains("Sequence map").is_some());
+    }
+}
+
+#[cfg(test)]
+mod feature_nav_tests {
+    use super::*;
+    use crate::ui::seqview::Document;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn feature(name: &str, range: std::ops::Range<usize>) -> crate::model::Feature {
+        crate::model::Feature {
+            name: name.to_owned(),
+            kind: "gene".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![range],
+            qualifiers: Vec::new(),
+        }
+    }
+
+    fn harness(circular: bool) -> egui_kittest::Harness<'static, Document> {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGTACGTAC".repeat(10);
+        if circular {
+            seq.topology = Topology::Circular;
+        }
+        // Out of order on purpose: navigation follows the start, not the list.
+        seq.features = vec![
+            feature("beta", 40..50),
+            feature("alpha", 5..15),
+            feature("gamma", 70..90),
+        ];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, document: &mut Document| {
+                    let Document {
+                        data,
+                        view,
+                        derived,
+                        ..
+                    } = document;
+                    show(
+                        ui,
+                        &data.sequence,
+                        view,
+                        derived,
+                        &Marks::empty(),
+                        &[],
+                        &data.reaction,
+                        &[],
+                    );
+                },
+                Document::new(seq),
+            );
+        harness.run();
+        harness.get_by_label_contains("Sequence map").focus();
+        harness.run();
+        harness
+    }
+
+    fn alt(harness: &mut egui_kittest::Harness<'static, Document>, key: egui::Key) {
+        harness.key_press_modifiers(egui::Modifiers::ALT, key);
+        harness.run();
+    }
+
+    fn focused(harness: &egui_kittest::Harness<'static, Document>) -> Option<usize> {
+        harness.state().view.focus_feature
+    }
+
+    #[test]
+    fn alt_arrow_walks_the_features_of_the_map() {
+        for circular in [false, true] {
+            let mut h = harness(circular);
+            assert_eq!(focused(&h), None);
+            alt(&mut h, egui::Key::ArrowRight);
+            assert_eq!(focused(&h), Some(1), "alpha starts first");
+            alt(&mut h, egui::Key::ArrowRight);
+            assert_eq!(focused(&h), Some(0));
+            alt(&mut h, egui::Key::ArrowLeft);
+            assert_eq!(focused(&h), Some(1));
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert_eq!(focused(&h), None);
+        }
+    }
+
+    #[test]
+    fn alt_arrow_wraps_around() {
+        let mut h = harness(false);
+        alt(&mut h, egui::Key::ArrowLeft);
+        assert_eq!(
+            focused(&h),
+            Some(2),
+            "from nothing, Alt+Left lands on the last"
+        );
+        alt(&mut h, egui::Key::ArrowRight);
+        assert_eq!(focused(&h), Some(1), "past the last comes the first");
+        alt(&mut h, egui::Key::ArrowLeft);
+        assert_eq!(focused(&h), Some(2));
+    }
+
+    #[test]
+    fn the_focused_feature_is_announced() {
+        let mut h = harness(false);
+        alt(&mut h, egui::Key::ArrowRight);
+        assert!(
+            h.query_by_label_contains("feature 1 of 3: alpha, 6–15")
+                .is_some(),
+            "{:?}",
+            h.state().view.focus_feature
+        );
+    }
+
+    #[test]
+    fn enter_selects_the_focused_feature() {
+        let mut h = harness(false);
+        alt(&mut h, egui::Key::ArrowRight);
+        alt(&mut h, egui::Key::ArrowRight);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let n = h.state().data.sequence.len();
+        assert_eq!(
+            h.state().view.selection(n),
+            Some(Span { start: 40, len: 10 })
+        );
+    }
+
+    #[test]
+    fn without_feature_focus_the_map_label_is_unchanged() {
+        let h = harness(false);
+        let node = h.get_by_label_contains("Sequence map");
+        let label = node.accesskit_node().label().unwrap_or_default();
+        assert!(!label.contains("feature "), "{label}");
+        let document = &h.state();
+        assert_eq!(
+            label,
+            document
+                .view
+                .canvas_summary(map_label(), &document.data.sequence)
+        );
     }
 }

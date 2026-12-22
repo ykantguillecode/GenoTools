@@ -44,7 +44,7 @@ pub(crate) const TM_MAX_LEN: usize = 100;
 
 // ---------- Filtro de enzimas ----------
 
-/// Marcos de lectura que se dibujan bajo la secuencia; no se guarda.
+/// Marcos de lectura que se dibujan bajo la secuencia; se guarda su índice en el espacio de trabajo.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum FrameMode {
     #[default]
@@ -56,6 +56,15 @@ pub enum FrameMode {
 
 impl FrameMode {
     pub const ALL: [FrameMode; 4] = [Self::Off, Self::One, Self::Three, Self::Six];
+
+    pub fn to_index(self) -> u8 {
+        Self::ALL.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    /// Índice desconocido: `Off`.
+    pub fn from_index(index: u8) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
 
     pub fn frames(self) -> &'static [i8] {
         match self {
@@ -76,7 +85,7 @@ impl FrameMode {
     }
 }
 
-/// Colores de las letras de la secuencia; no se guarda.
+/// Colores de las letras de la secuencia; se guarda su índice en el espacio de trabajo.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum BaseColors {
     #[default]
@@ -96,6 +105,22 @@ impl BaseColors {
         }
     }
 
+    const ALL: [BaseColors; 4] = [
+        Self::Off,
+        Self::Nucleotide,
+        Self::Hydrophobicity,
+        Self::Charge,
+    ];
+
+    pub fn to_index(self) -> u8 {
+        Self::ALL.iter().position(|&c| c == self).unwrap_or(0) as u8
+    }
+
+    /// Índice desconocido: `Off`.
+    pub fn from_index(index: u8) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
     pub fn for_kind(kind: SeqKind) -> &'static [BaseColors] {
         match kind {
             SeqKind::Dna | SeqKind::Rna => &[Self::Off, Self::Nucleotide],
@@ -112,6 +137,8 @@ pub(crate) struct Layers {
     pub orfs: bool,
     pub restriction: bool,
     pub hide_unlikely: bool,
+    /// Colorea por ancestro (solo documentos con procedencia que cuadra).
+    pub ancestry: bool,
 }
 
 impl Default for Layers {
@@ -121,6 +148,7 @@ impl Default for Layers {
             orfs: false,
             restriction: true,
             hide_unlikely: false,
+            ancestry: false,
         }
     }
 }
@@ -155,9 +183,28 @@ pub struct DocumentStorage {
 
     /// Referencia para comprobar cambios pendientes.
     pub(crate) saved_content: Option<DocumentData>,
+
+    /// Colecciones guardadas: pertenecer a una colección también es un cambio pendiente.
+    pub(crate) saved_collections: Vec<String>,
 }
 
 // ---------- Datos derivados ----------
+
+pub(crate) const MAX_COLLECTIONS: usize = 8;
+pub(crate) const MAX_COLLECTION_NAME: usize = 40;
+
+/// Recorta, descarta vacíos y repetidos y acota número y longitud.
+pub(crate) fn clean_collections(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let name: String = name.trim().chars().take(MAX_COLLECTION_NAME).collect();
+        let name = name.trim().to_owned();
+        if !name.is_empty() && !out.contains(&name) && out.len() < MAX_COLLECTIONS {
+            out.push(name);
+        }
+    }
+    out
+}
 
 /// Todo lo contenido aquí es reconstruible.
 ///
@@ -168,6 +215,12 @@ pub(crate) struct DocumentDerived {
     pub digest: Digest,
 
     pub predicted_orfs: Vec<Feature>,
+
+    /// Tramos de procedencia solo de visualización (capa `ancestry`).
+    pub ancestry: Vec<Feature>,
+
+    /// El documento tiene tramos de procedencia que mostrar.
+    pub ancestry_available: bool,
 
     orf_lang: crate::i18n::Lang,
 
@@ -201,6 +254,8 @@ impl DocumentDerived {
             orf_lang: crate::i18n::lang(),
             digest: empty_digest(),
             predicted_orfs: Vec::new(),
+            ancestry: Vec::new(),
+            ancestry_available: false,
 
             lanes: Vec::new(),
             n_lanes: 0,
@@ -230,6 +285,7 @@ impl DocumentDerived {
         self.annotation_count = sequence.features.len();
 
         display.features.extend(self.predicted_orfs.iter().cloned());
+        display.features.extend(self.ancestry.iter().cloned());
 
         self.content_revision = self.content_revision.wrapping_add(1);
         self.display_sequence = Arc::new(display);
@@ -305,7 +361,6 @@ impl Document {
         };
 
         document.rebuild();
-
         document
     }
 
@@ -344,7 +399,10 @@ impl Document {
     /// No depende únicamente del historial de bases.
     pub fn is_dirty(&self) -> bool {
         match &self.storage.saved_content {
-            Some(saved) => !self.data.same_content(saved),
+            Some(saved) => {
+                !self.data.same_content(saved)
+                    || self.view.collections != self.storage.saved_collections
+            }
             None => true,
         }
     }
@@ -355,6 +413,7 @@ impl Document {
     /// No debe llamarse tras exportar solo Sequence.
     pub fn mark_saved(&mut self) {
         self.storage.saved_content = Some(self.snapshot());
+        self.storage.saved_collections = self.view.collections.clone();
     }
 
     /// Registra una exportación sin declarar guardados
@@ -616,6 +675,15 @@ impl Document {
     fn rebuild(&mut self) {
         self.derived.digest = analyse_digest(&self.data.sequence);
 
+        let segments = crate::analysis::ancestry::segments(&self.data);
+        self.derived.ancestry_available = !segments.is_empty();
+        self.view.layers.ancestry &= self.derived.ancestry_available;
+        self.derived.ancestry = if self.view.layers.ancestry {
+            segments.into_iter().map(ancestry_feature).collect()
+        } else {
+            Vec::new()
+        };
+
         refresh_orfs(&self.data.sequence, &self.view, &mut self.derived);
 
         self.search.dirty = true;
@@ -629,6 +697,10 @@ impl Document {
         self.derived.digest = empty_digest();
 
         self.derived.predicted_orfs.clear();
+        // Tras editar, los tramos de procedencia ya no coincidirían con las bases.
+        self.derived.ancestry.clear();
+        self.derived.ancestry_available = false;
+        self.view.layers.ancestry = false;
         self.derived.common_feature_matches.clear();
         self.view.feature_ui.common.message = None;
 
@@ -730,6 +802,8 @@ impl Document {
 
             gel_documents: self.view.gel_documents.clone(),
 
+            collections: self.view.collections.clone(),
+
             annotations: self.view.layers.annotations,
 
             orfs: self.view.layers.orfs,
@@ -737,6 +811,8 @@ impl Document {
             restriction: self.view.layers.restriction,
 
             hide_unlikely: self.view.layers.hide_unlikely,
+
+            ancestry: self.view.layers.ancestry,
 
             orf_min_aa: self.view.orf_min_aa,
 
@@ -757,6 +833,10 @@ impl Document {
             common_features_on_map: self.view.feature_ui.common.show_on_map,
 
             enzyme_set: self.view.enzyme_set.clone(),
+
+            frames: self.view.frames.to_index(),
+
+            base_colors: self.view.base_colors.to_index(),
         }
     }
 
@@ -785,6 +865,8 @@ impl Document {
 
         self.view.gel_documents = workspace.gel_documents.clone();
 
+        self.view.collections = clean_collections(&workspace.collections);
+
         self.view.layers.annotations = workspace.annotations;
 
         self.view.layers.orfs = workspace.orfs;
@@ -792,6 +874,8 @@ impl Document {
         self.view.layers.restriction = workspace.restriction;
 
         self.view.layers.hide_unlikely = workspace.hide_unlikely;
+
+        self.view.layers.ancestry = workspace.ancestry;
 
         self.view.orf_min_aa = workspace.orf_min_aa.max(1);
 
@@ -807,6 +891,13 @@ impl Document {
         self.view.feature_ui.common.panel_open = workspace.common_features_panel_open;
         self.view.feature_ui.common.show_on_map = workspace.common_features_on_map;
         self.view.enzyme_set = workspace.enzyme_set.clone();
+        self.view.frames = FrameMode::from_index(workspace.frames);
+        let colors = BaseColors::from_index(workspace.base_colors);
+        self.view.base_colors = if BaseColors::for_kind(self.data.sequence.kind).contains(&colors) {
+            colors
+        } else {
+            BaseColors::Off
+        };
 
         self.rebuild();
     }
@@ -946,6 +1037,57 @@ impl Document {
         ctx.copy_text(selected);
     }
 
+    /// Copia la selección al portapapeles y la borra (deshacible).
+    pub fn cut_selection(&mut self, ctx: &egui::Context) {
+        let n = self.data.sequence.len();
+        let Some(span) = self.view.selection(n) else {
+            return;
+        };
+        let Some(text) = self.data.sequence.span_residues(span) else {
+            return;
+        };
+        ctx.copy_text(text);
+        self.apply_edit(if span.wraps(n) {
+            EditCmd::ReplaceSpan {
+                span,
+                text: String::new(),
+            }
+        } else {
+            EditCmd::Replace {
+                start: span.start,
+                end: span.start + span.len,
+                text: String::new(),
+            }
+        });
+    }
+
+    /// Pega sobre la selección o en el cursor (como `edit_input`, sin cursor no hace nada).
+    pub fn paste_text(&mut self, text: &str) {
+        let n = self.data.sequence.len();
+        let command = match self.view.selection(n) {
+            Some(span) if span.wraps(n) => EditCmd::ReplaceSpan {
+                span,
+                text: text.to_owned(),
+            },
+            Some(span) => EditCmd::Replace {
+                start: span.start,
+                end: span.start + span.len,
+                text: text.to_owned(),
+            },
+            None => {
+                let Some(at) = self.view.caret.map(|c| c.min(n)).or((n == 0).then_some(0)) else {
+                    return;
+                };
+                EditCmd::Replace {
+                    start: at,
+                    end: at,
+                    text: text.to_owned(),
+                }
+            }
+        };
+        self.apply_edit(command);
+    }
+
     pub fn select_all(&mut self) {
         if !self.data.sequence.is_empty() {
             self.view.select(0, self.data.sequence.len() - 1);
@@ -991,7 +1133,7 @@ impl Document {
 
         if self.view.zoom > 1.0 {
             self.view.view_start =
-                start as f32 + len as f32 / 2.0 - n as f32 / self.view.zoom / 2.0;
+                start as f64 + len as f64 / 2.0 - n as f64 / self.view.zoom as f64 / 2.0;
         }
     }
 }
@@ -1023,6 +1165,9 @@ pub struct SeqViewState {
     /// Uids de los otros documentos abiertos cuyo carril se ve en el gel.
     pub(crate) gel_documents: Vec<String>,
 
+    /// Colecciones del documento: la lista global se deriva de los abiertos.
+    pub(crate) collections: Vec<String>,
+
     pub(crate) layers: Layers,
 
     pub(crate) orf_min_aa: usize,
@@ -1041,17 +1186,21 @@ pub struct SeqViewState {
     pub(crate) pcr_panel_open: bool,
     pub(crate) pcr_page_open: bool,
     pub(crate) gel_panel_open: bool,
+    /// Feature (índice en `seq.features`) enfocada con el teclado en el mapa; transitorio, no se guarda.
+    pub(crate) focus_feature: Option<usize>,
     pub(crate) info_panel_open: bool,
     /// No se guarda en el `.grsx`.
     pub(crate) gc_panel_open: bool,
 
     pub zoom: f32,
-    pub view_start: f32,
+    pub view_start: f64,
 
     pub(crate) caret: Option<usize>,
     pub(crate) scroll_to: Option<usize>,
     /// El próximo `scroll_to` centra el destino sin animación (minimapa).
     pub(crate) scroll_center: bool,
+    /// Posición vertical real de la vista Secuencia en píxeles (f64, no se guarda en el `.grsx`).
+    pub(crate) scroll_top: f64,
     /// Bases `[inicio, fin)` a la vista en Sequence; no se guarda.
     pub(crate) visible_bases: (usize, usize),
 
@@ -1116,6 +1265,7 @@ impl SeqViewState {
             agarose: Agarose::default(),
             show_uncut: false,
             gel_documents: Vec::new(),
+            collections: Vec::new(),
 
             layers: Layers {
                 annotations: settings.show_features,
@@ -1138,6 +1288,7 @@ impl SeqViewState {
             pcr_panel_open: false,
             pcr_page_open: false,
             gel_panel_open: false,
+            focus_feature: None,
             info_panel_open: false,
             gc_panel_open: false,
 
@@ -1147,6 +1298,7 @@ impl SeqViewState {
             caret: None,
             scroll_to: None,
             scroll_center: false,
+            scroll_top: 0.0,
             visible_bases: (0, 0),
 
             feature_ui: FeatureUi::default(),
@@ -1177,9 +1329,9 @@ impl SeqViewState {
 
     /// Multiplies the map zoom, keeping the centre of the view in place.
     pub(crate) fn zoom_by(&mut self, factor: f32, len: usize) {
-        let centre = self.view_start + len as f32 / self.zoom / 2.0;
+        let centre = self.view_start + len as f64 / self.zoom as f64 / 2.0;
         self.zoom = (self.zoom * factor).clamp(1.0, mapview::max_zoom(len));
-        self.view_start = (centre - len as f32 / self.zoom / 2.0).max(0.0);
+        self.view_start = (centre - len as f64 / self.zoom as f64 / 2.0).max(0.0);
     }
 
     pub(crate) fn select(&mut self, anchor: usize, head: usize) {
@@ -1209,6 +1361,24 @@ impl SeqViewState {
         self.anchor = Some(span.start);
         self.head = (span.start + span.len.saturating_sub(1)) % n.max(1);
         self.wraps = span.wraps(n);
+    }
+
+    /// Accessible summary of a canvas: its name, the length and the selection.
+    // shortcut: solo resumen y cursor, añadir navegación por features si hay usuarios de lector de pantalla
+    pub(crate) fn canvas_summary(&self, name: &str, seq: &Sequence) -> String {
+        let n = seq.len();
+        let mut text = trf!("{}: {} {}", "{}: {} {}", name, n, seq.kind.unit());
+        match self.selection(n) {
+            Some(span) if span.len > 0 => text.push_str(&trf!(
+                ", selection {}–{} ({})",
+                ", selección {}–{} ({})",
+                span.start + 1,
+                (span.start + span.len - 1) % n.max(1) + 1,
+                span.len
+            )),
+            _ => {}
+        }
+        text
     }
 
     /// Selected bases of a sequence of `n` bases (inclusive interval of the drag).
@@ -1372,6 +1542,17 @@ pub(crate) fn relayout(view: &SeqViewState, derived: &mut DocumentDerived) {
     derived.n_lanes = count;
 }
 
+/// Feature de visualización de un tramo de procedencia; nunca entra en el documento.
+fn ancestry_feature(segment: crate::analysis::ancestry::Segment) -> Feature {
+    Feature {
+        name: segment.source.clone(),
+        kind: "ancestry".to_owned(),
+        strand: Strand::Forward,
+        ranges: vec![segment.range],
+        qualifiers: vec![("ancestor".to_owned(), segment.source)],
+    }
+}
+
 /// Reconstruye exclusivamente las predicciones.
 ///
 /// No elimina ni añade features en la secuencia original.
@@ -1450,6 +1631,10 @@ pub fn show(
     let primers_before = document.data.primers.clone();
     let topology_before = document.data.sequence.topology;
     let meta_before = document.data.sequence.meta.clone();
+    let title_before = (
+        document.data.sequence.name.clone(),
+        document.data.sequence.description.clone(),
+    );
 
     document.flush_analysis(ui.ctx());
 
@@ -1490,6 +1675,7 @@ pub fn show(
         &document.data.sequence,
         &document.view,
         &document.data.reaction,
+        &document.derived.digest.counts,
     );
 
     let with_history = !document.data.parents.is_empty();
@@ -1786,6 +1972,9 @@ pub fn show(
         topology_before,
         meta_before,
     );
+    document
+        .history
+        .record_title_change(&document.data, title_before);
 
     if let Some(command) = command {
         document.apply_edit(command);
@@ -1843,6 +2032,18 @@ fn map_placeholder(ui: &mut egui::Ui, sequence: &Sequence) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn zoom_by_keeps_the_centre_above_f32_limit() {
+        let len = 250_000_000;
+        let mut view = SeqViewState::new(&sequence());
+        view.zoom = 100.0;
+        view.view_start = 200_000_001.0;
+        let centre = view.view_start + len as f64 / 100.0 / 2.0;
+        view.zoom_by(2.0, len);
+        let after = view.view_start + len as f64 / view.zoom as f64 / 2.0;
+        assert!((after - centre).abs() < 1.0);
+    }
+
     use super::*;
 
     use crate::model::Strand;
@@ -1854,6 +2055,11 @@ mod tests {
         sequence.residues = "ATGAAACCCTAA".to_owned();
 
         sequence
+    }
+
+    #[test]
+    fn a_small_sequence_opens_without_a_warning() {
+        assert!(Document::new(sequence()).derived.pending_message.is_none());
     }
 
     #[test]
@@ -2201,6 +2407,34 @@ mod tests {
 
         document.redo();
 
+        assert_eq!(document.data.sequence.features[0], updated);
+    }
+
+    #[test]
+    fn annotating_slippage_rewrites_the_ranges_and_is_undoable() {
+        let mut sequence = sequence();
+        let cds = Feature {
+            name: "frame".to_owned(),
+            kind: "CDS".to_owned(),
+            strand: Strand::Forward,
+            ranges: crate::model::single_range(0..12),
+            qualifiers: Vec::new(),
+        };
+        sequence.features.push(cds.clone());
+        let mut document = Document::new(sequence);
+        document.mark_saved();
+        let n = document.data.sequence.len();
+        let updated = crate::analysis::codons::annotate_slippage(&cds, 6, -1, n).unwrap();
+        document.apply_feature_edit(crate::ui::feature_editor::FeatureEdit {
+            index: None,
+            original: cds.clone(),
+            updated: updated.clone(),
+            create: false,
+        });
+        assert_eq!(document.data.sequence.features[0].ranges, vec![0..6, 5..12]);
+        document.undo();
+        assert_eq!(document.data.sequence.features[0], cds);
+        document.redo();
         assert_eq!(document.data.sequence.features[0], updated);
     }
 
@@ -2619,6 +2853,89 @@ mod tests {
         let document = Document::new(sequence);
 
         assert_eq!(document.data.sequence.features, original,);
+    }
+
+    fn document_with_ancestry() -> Document {
+        use crate::analysis::overlap::Orientation;
+        use crate::model::provenance::{
+            CloningPartRef, CloningProvenance, JunctionRef, Provenance,
+        };
+        let part = |name: &str, len: usize| CloningPartRef {
+            name: name.to_owned(),
+            topology: Topology::Linear,
+            length: len,
+            source: None,
+            fingerprint: String::new(),
+            enzymes: Vec::new(),
+            fragment_start: 0,
+            fragment_len: len,
+            orientation: Orientation::Forward,
+        };
+        let junction = |position| JunctionRef {
+            position,
+            end: String::new(),
+            enzymes: String::new(),
+        };
+        let mut data = DocumentData::new(sequence());
+        data.provenance = Some(Provenance::Cloning(CloningProvenance {
+            created_at: String::new(),
+            application: String::new(),
+            vector: part("vec", 8),
+            inserts: vec![part("ins", 4)],
+            junctions: vec![junction(8), junction(0)],
+            product_len: 12,
+            topology: Topology::Circular,
+            dropped_features: Vec::new(),
+            protocol: None,
+        }));
+        Document::from_data(data)
+    }
+
+    #[test]
+    fn the_ancestry_layer_adds_display_only_features() {
+        let mut document = document_with_ancestry();
+        assert!(document.derived.ancestry_available);
+        assert!(document.derived.display_sequence.features.is_empty());
+
+        document.view.layers.ancestry = true;
+        document.rebuild();
+
+        let shown = &document.derived.display_sequence.features;
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|f| f.kind == "ancestry"));
+        assert_eq!(shown[1].qualifier("ancestor"), Some("ins"));
+        assert!(
+            document
+                .derived
+                .lanes
+                .iter()
+                .all(|&lane| lane != crate::analysis::layout::HIDDEN)
+        );
+
+        // Tras una edición la capa se apaga: los tramos mentirían.
+        document.apply_edit(EditCmd::Replace {
+            start: 0,
+            end: 0,
+            text: "A".to_owned(),
+        });
+        assert!(!document.view.layers.ancestry);
+        assert!(document.derived.ancestry.is_empty());
+    }
+
+    #[test]
+    fn the_ancestry_layer_does_not_touch_the_document() {
+        let mut document = document_with_ancestry();
+        let before = document.data.clone();
+        document.view.layers.ancestry = true;
+        document.rebuild();
+        assert!(document.data.same_content(&before));
+        assert!(document.data.sequence.features.is_empty());
+        assert!(!document.is_dirty() || document.storage.saved_content.is_none());
+        // Sin procedencia que cuadre no hay capa que mostrar.
+        let mut plain = Document::new(sequence());
+        plain.view.layers.ancestry = true;
+        plain.rebuild();
+        assert!(!plain.derived.ancestry_available && !plain.view.layers.ancestry);
     }
 
     #[test]

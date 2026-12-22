@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[macro_use]
 mod i18n;
 
@@ -34,6 +36,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([900.0, 600.0])
             .with_decorations(false)
+            .with_transparent(true)
             .with_icon(app_icon()),
         ..Default::default()
     };
@@ -52,6 +55,7 @@ fn main() -> eframe::Result {
                 egui::Theme::Light,
                 ui::theme::visuals_for_theme(ui::theme::Theme::Light),
             );
+            ui::theme::apply_rounding(&cc.egui_ctx);
             let (user_settings, warning) = ui::settings::load();
             let choice = user_settings.theme;
             ui::settings::set_current(user_settings);
@@ -60,6 +64,7 @@ fn main() -> eframe::Result {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut app = ui::app::GenoTools::default();
             app.notice = warning;
+            app.rounded_window = true;
             Ok(Box::new(app))
         }),
     )

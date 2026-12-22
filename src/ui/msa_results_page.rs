@@ -473,10 +473,22 @@ fn draw_viewer_ruler(
     page_len: usize,
     p: &Palette,
 ) {
-    let (rect, _) = ui.allocate_exact_size(
+    let (rect, response) = ui.allocate_exact_size(
         Vec2::new(metrics.row_width, VIEWER_RULER_HEIGHT),
         Sense::hover(),
     );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Alignment ruler, columns {} to {}",
+                "Regla del alineamiento, columnas {} a {}",
+                start + 1,
+                start + page_len
+            ),
+        )
+    });
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, p.bg);
     painter.line_segment(
@@ -548,10 +560,25 @@ fn draw_conservation_strip(
     page_len: usize,
     p: &Palette,
 ) {
-    let (rect, _) = ui.allocate_exact_size(
+    let (rect, response) = ui.allocate_exact_size(
         Vec2::new(metrics.row_width, VIEWER_CONSERVATION_HEIGHT),
         Sense::hover(),
     );
+    response.widget_info(|| {
+        let n = result.conservation.len().max(1) as f32;
+        let mean = result.conservation.iter().sum::<f32>() / n * 100.0;
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Conservation, columns {} to {}, mean {:.0}%",
+                "Conservación, columnas {} a {}, media {:.0} %",
+                start + 1,
+                start + page_len,
+                mean
+            ),
+        )
+    });
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, p.surface);
 
@@ -631,6 +658,19 @@ fn draw_consensus_row(
         Vec2::new(metrics.row_width, VIEWER_ROW_HEIGHT),
         Sense::hover(),
     );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Consensus, columns {} to {}, {} sequences",
+                "Consenso, columnas {} a {}, {} secuencias",
+                start + 1,
+                end,
+                result.rows.len()
+            ),
+        )
+    });
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, p.bg);
 
@@ -704,6 +744,25 @@ fn draw_sequence_row(
         Vec2::new(metrics.row_width, VIEWER_ROW_HEIGHT),
         Sense::hover(),
     );
+    response.widget_info(|| {
+        let gaps = row.sequence.bytes().filter(|&b| b == b'-').count();
+        let name = if row.name.trim().is_empty() {
+            tr!("Unnamed sequence", "Secuencia sin nombre")
+        } else {
+            row.name.as_str()
+        };
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Aligned sequence {}, {} columns, {} gaps",
+                "Secuencia alineada {}, {} columnas, {} huecos",
+                name,
+                row.sequence.len(),
+                gaps
+            ),
+        )
+    });
     let painter = ui.painter();
 
     if index % 2 == 1 {
@@ -1315,5 +1374,26 @@ mod tests {
         assert_eq!(residue_position(sequence, 0), 0);
         assert_eq!(residue_position(sequence, 4), 3);
         assert_eq!(residue_position(sequence, 8), 4);
+    }
+
+    #[test]
+    fn the_msa_rows_announce_themselves() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let result = sample();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                let metrics = ViewerMetrics::for_ui(ui);
+                let p = palette(ui);
+                draw_alignment_block(ui, &metrics, &result, 0, 4, &p);
+            });
+        harness.run();
+        harness.get_by_label_contains("Consensus, columns 1 to 4, 3 sequences");
+        harness.get_by_label_contains("Aligned sequence alpha, 4 columns, 0 gaps");
+        harness.get_by_label_contains("Conservation, columns 1 to 4, mean 100%");
+        harness.get_by_label_contains("Alignment ruler, columns 1 to 4");
     }
 }

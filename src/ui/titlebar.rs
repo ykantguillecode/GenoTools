@@ -136,9 +136,24 @@ pub(crate) fn restore_label() -> &'static str {
 }
 
 /// El botón rojo y File → Quit piden cerrar con `Command::Quit`.
-pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut HomeAction) {
+pub fn show(
+    ui: &mut egui::Ui,
+    title: &str,
+    st: &MenuState<'_>,
+    action: &mut HomeAction,
+    window_radius: u8,
+) {
     let p = palette(ui);
-    let frame = egui::Frame::side_top_panel(ui.style()).fill(p.bg);
+    let mut frame = egui::Frame::side_top_panel(ui.style()).fill(p.bg);
+    // Con ventana redondeada (>4) la barra sigue la curva de las esquinas superiores.
+    if window_radius > 4 {
+        frame = frame.corner_radius(egui::CornerRadius {
+            nw: window_radius,
+            ne: window_radius,
+            sw: 0,
+            se: 0,
+        });
+    }
     let margin = frame.inner_margin;
     egui::Panel::top("title_bar").frame(frame).show(ui, |ui| {
         let (rect, bar) =
@@ -513,7 +528,7 @@ mod tests {
             .with_os(os)
             .with_accessibility_check(false)
             .with_context_setup(crate::ui::fonts::setup)
-            .build_ui(move |ui| show(ui, "doc", &st, &mut action));
+            .build_ui(move |ui| show(ui, "doc", &st, &mut action, 4));
         if maximized {
             harness
                 .input_mut()

@@ -15,9 +15,12 @@ use crate::analysis::fold::{self, FoldError, Folded};
 use crate::analysis::msa::{self, MsaInput, MsaResult};
 use crate::analysis::sequencing::reference::{self, ReadAlignment};
 use crate::analysis::sequencing::report::SequencingReadView;
-use crate::analysis::sequencing::{SequencingOptions, SequencingReport, analyze_paired_paths};
+use crate::analysis::sequencing::{
+    LibraryKind, SequencingOptions, SequencingReport, ShotgunReference, analyze_paired_paths,
+    analyze_shotgun,
+};
 use crate::features::{FeatureLibrary, FeatureMatch, MatchOptions};
-use crate::model::{Feature, SeqKind, Sequence};
+use crate::model::{Feature, SeqKind, Sequence, Topology};
 use crate::session::{StoredDocument, save_session};
 use crate::ui::feature_menu::{FeatureAlignments, compute_feature_alignments_cancellable};
 use crate::ui::seqview::DocId;
@@ -49,6 +52,8 @@ pub(crate) struct ReadComparisonJob {
 pub(crate) struct MsaJob {
     pub inputs: Vec<MsaInput>,
     pub config: AlignmentConfig,
+    /// None = alineador integrado.
+    pub engine: Option<&'static crate::analysis::external_align::Aligner>,
 }
 
 pub(crate) struct CommonScanJob {
@@ -81,6 +86,8 @@ pub(crate) struct FeatureAlignmentsJob {
 pub(crate) struct SequencingJob {
     pub pairs: Vec<crate::ui::sequencing_dialog::SequencingFilePair>,
     pub options: SequencingOptions,
+    /// Copy taken at launch: later edits do not shift the mapping.
+    pub reference: Option<(DocId, Sequence)>,
 }
 
 pub(crate) struct AutosaveJobData {
@@ -210,7 +217,10 @@ pub(crate) enum JobResult {
         feature: Feature,
         alignments: FeatureAlignments,
     },
-    Sequencing(Box<Result<SequencingReport, String>>),
+    Sequencing {
+        report: Box<Result<SequencingReport, String>>,
+        reference: Option<(DocId, Sequence)>,
+    },
     Autosave {
         success: bool,
         error: Option<String>,
@@ -420,6 +430,20 @@ fn run_msa(job: MsaJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobRe
     }
 
     progress.store(5, Ordering::Relaxed);
+    if let Some(aligner) = job.engine {
+        let kind = job.inputs.first().map_or(SeqKind::Dna, |input| input.kind);
+        let rows = match crate::analysis::external_align::run(aligner, &job.inputs, cancel) {
+            Ok(rows) => rows,
+            Err(_) if cancel.load(Ordering::Relaxed) => return JobResult::Cancelled,
+            Err(error) => return JobResult::Msa(Err(error)),
+        };
+        progress.store(90, Ordering::Relaxed);
+        let rows = rows
+            .into_iter()
+            .map(|(name, sequence)| msa::MsaRow { name, sequence })
+            .collect();
+        return JobResult::Msa(msa::from_aligned(rows, kind).map_err(|e| e.to_string()));
+    }
     match msa::progressive_cancellable(&job.inputs, job.config, cancel) {
         Some(Ok(result)) => {
             progress.store(90, Ordering::Relaxed);
@@ -605,14 +629,35 @@ fn run_find_similar(
     }
 }
 
-fn run_sequencing(
-    job: SequencingJob,
-    cancel: &AtomicBool,
-    _progress: &Arc<AtomicU32>,
-) -> JobResult {
-    let mut progress = |_p: crate::analysis::sequencing::SequencingProgress| {};
-    let report = analyze_paired_paths(&job.pairs, &job.options, cancel, &mut progress);
-    JobResult::Sequencing(Box::new(report))
+fn run_sequencing(job: SequencingJob, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> JobResult {
+    let report = match job.options.library {
+        LibraryKind::Amplicon => {
+            let mut ignore = |_p: crate::analysis::sequencing::SequencingProgress| {};
+            analyze_paired_paths(&job.pairs, &job.options, cancel, &mut ignore)
+        }
+        LibraryKind::Shotgun => {
+            let mut store = |percent: u32| progress.store(percent, Ordering::Relaxed);
+            let reference = job
+                .reference
+                .as_ref()
+                .map(|(_, sequence)| ShotgunReference {
+                    name: sequence.name.clone(),
+                    residues: sequence.residues.clone(),
+                    circular: sequence.topology == Topology::Circular,
+                });
+            analyze_shotgun(
+                &job.pairs,
+                &job.options,
+                reference.as_ref(),
+                cancel,
+                &mut store,
+            )
+        }
+    };
+    JobResult::Sequencing {
+        report: Box::new(report),
+        reference: job.reference,
+    }
 }
 
 fn run_autosave(
@@ -696,6 +741,7 @@ mod tests {
         let job = BackgroundJob::start(JobRequest::Msa(MsaJob {
             inputs,
             config: AlignmentConfig::dna_global(),
+            engine: None,
         }));
 
         match wait_for_result(&job) {
@@ -717,6 +763,7 @@ mod tests {
         let job = BackgroundJob::start(JobRequest::Msa(MsaJob {
             inputs,
             config: AlignmentConfig::dna_global(),
+            engine: None,
         }));
 
         match wait_for_result(&job) {

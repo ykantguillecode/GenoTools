@@ -1,4 +1,4 @@
-use crate::ui::app::GenoTools;
+use crate::ui::app::{GenoTools, Tab};
 use crate::ui::commands::{Command, HomeAction};
 use crate::ui::components::help_text;
 use crate::ui::icons;
@@ -23,7 +23,106 @@ pub fn file_name(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
+/// Menú de la pestaña activa: pertenencia a cada colección y colección nueva.
+pub fn collection_menu(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+    let Some(Tab::Sequence(document)) = app.tabs.get(app.active) else {
+        return;
+    };
+    ui.label(tr!("Collections", "Colecciones"));
+    for name in app.collection_names() {
+        let mut member = document.view.collections.contains(&name);
+        if ui.checkbox(&mut member, &name).changed() {
+            *action = if member {
+                HomeAction::AddToCollection(name)
+            } else {
+                HomeAction::RemoveFromCollection(name)
+            };
+            ui.close();
+        }
+    }
+    let id = ui.make_persistent_id("tab_collection_new");
+    let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let edit = ui.add(
+        egui::TextEdit::singleline(&mut text).hint_text(tr!("New collection", "Nueva colección")),
+    );
+    let name = text.trim().to_owned();
+    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.is_empty() {
+        *action = HomeAction::AddToCollection(name);
+        text.clear();
+        ui.close();
+    }
+    ui.data_mut(|d| d.insert_temp(id, text));
+}
+
+/// Colecciones: etiquetas de los documentos abiertos. No se pinta mientras
+/// no haya ninguna (la primera se crea en el menú contextual de la pestaña).
+pub fn collections_section(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+    let names = app.collection_names();
+    let active = match app.tabs.get(app.active) {
+        Some(Tab::Sequence(document)) => Some(document),
+        _ => None,
+    };
+    if names.is_empty() {
+        return;
+    }
+
+    let filter_id = ui.make_persistent_id("collection_filter");
+    let mut filter: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
+
+    ui.add_space(spacing::SP_SM);
+    section_header(ui, tr!("Collections", "Colecciones"));
+    ui.add(
+        egui::TextEdit::singleline(&mut filter)
+            .hint_text(tr!(
+                "Filter by document or feature",
+                "Filtrar por documento o feature"
+            ))
+            .desired_width(f32::INFINITY),
+    );
+
+    for name in &names {
+        let members = app.collection_members(name);
+        let shown: Vec<&(usize, String)> = members
+            .iter()
+            .filter(|(index, _)| app.collection_member_matches(*index, &filter))
+            .collect();
+        if !filter.trim().is_empty() && shown.is_empty() {
+            continue;
+        }
+        egui::CollapsingHeader::new(format!("{name} ({})", members.len()))
+            .id_salt(("collection", name))
+            .show(ui, |ui| {
+                for (index, doc_name) in &shown {
+                    if list_row(ui, None, doc_name, None, *index == app.active).clicked() {
+                        *action = HomeAction::SelectTab(*index);
+                    }
+                }
+                if let Some(document) = active {
+                    let member = document.view.collections.contains(name);
+                    let label = if member {
+                        tr!("Remove active document", "Quitar el documento activo")
+                    } else {
+                        tr!("Add active document", "Añadir el documento activo")
+                    };
+                    if crate::ui::layout::text_action(ui, label) {
+                        *action = if member {
+                            HomeAction::RemoveFromCollection(name.clone())
+                        } else {
+                            HomeAction::AddToCollection(name.clone())
+                        };
+                    }
+                }
+            });
+    }
+
+    ui.data_mut(|d| {
+        d.insert_temp(filter_id, filter);
+    });
+    ui.add_space(spacing::SP_SM);
+}
+
 pub fn project_panel(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
+    collections_section(ui, app, action);
     let Some(folder) = &app.project_folder else {
         ui.add_space(spacing::SP_SM);
         section_header(ui, no_folder_label());

@@ -381,6 +381,18 @@ fn display_contents(
             }
         });
 
+    if derived.ancestry_available
+        && ui
+            .checkbox(&mut view.layers.ancestry, tr!("Provenance", "Procedencia"))
+            .on_hover_text(tr!(
+                "Colour each base by the document it came from.",
+                "Colorea cada base según el documento del que procede."
+            ))
+            .changed()
+    {
+        changes.analysis = true;
+    }
+
     ui.separator();
 
     let label = if view.layers.orfs {

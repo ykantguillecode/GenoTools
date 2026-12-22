@@ -1,0 +1,8 @@
+# Source: https://rna.urmc.rochester.edu/NNDB/parameter_tables/turner_2004_rnastructure/turner_2004_triloop_dg.txt (downloaded 2026-12-22, kcal/mol at 37 C, unmodified below)
+# Citation: Mittal, Turner & Mathews 2024 J. Mol. Biol. 168549; Turner & Mathews 2009 Nucleic Acids Res. 38:D280.
+# Original values: Mathews et al. 2004 PNAS 101:7287; Xia et al. 1998 Biochemistry 37:14719.
+# License: the NNDB website does not declare a license.
+# Seq    Energy
+# -------------
+CAACG	6.8
+GUUAC	6.9

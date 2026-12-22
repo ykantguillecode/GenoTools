@@ -93,6 +93,11 @@ fn strip(ui: &mut egui::Ui, app: &GenoTools, action: &mut HomeAction) {
                         if resp.clicked() {
                             *action = HomeAction::SelectTab(i);
                         }
+                        if selected && matches!(tab, Tab::Sequence(_)) {
+                            resp.context_menu(|ui| {
+                                crate::ui::home::collection_menu(ui, app, action)
+                            });
+                        }
                         if selected {
                             ui.painter().hline(
                                 resp.rect.x_range(),

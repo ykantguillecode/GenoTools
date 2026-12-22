@@ -61,7 +61,10 @@ fn compute_lanes_internal(
         let feature = &sequence.features[index];
 
         feature.kind != "source"
-            && if predicted(index) {
+            && if feature.kind == "ancestry" {
+                // Solo existe en la vista mientras la capa está activa.
+                true
+            } else if predicted(index) {
                 filter.orfs
                     && !(filter.hide_unlikely
                         && feature.qualifier(qualifier::VERDICT) == Some(Verdict::Unlikely.label()))

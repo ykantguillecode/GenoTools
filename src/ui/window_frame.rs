@@ -5,6 +5,7 @@ use eframe::egui;
 use crate::ui::titlebar;
 
 const DIALOG_BODY_PADDING: f32 = 12.0;
+const ROUNDED_WINDOW_RADIUS: u8 = 10;
 
 /// Respuesta de un diálogo modal con el marco personalizado.
 pub struct DialogResponse<T> {
@@ -105,15 +106,30 @@ fn track_keyboard(ui: &egui::Ui) -> bool {
     focus.is_none() && previous_focus.is_none()
 }
 
-impl WindowFrame {
-    /// Dibuja el fondo antes que los paneles y el contenido.
-    pub fn begin(ui: &mut egui::Ui) -> Self {
-        let maximized = ui.input(|i| {
-            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
-        });
+/// Radio de las esquinas de la ventana principal: 0 maximizada o a pantalla completa.
+pub fn window_corner_radius(rounded: bool, maximized: bool, fullscreen: bool) -> u8 {
+    match (maximized || fullscreen, rounded) {
+        (true, _) => 0,
+        (false, true) => ROUNDED_WINDOW_RADIUS,
+        (false, false) => 4,
+    }
+}
 
-        // Theme uses 4px radius (0 when maximized)
-        let radius = if maximized { 0 } else { 4 };
+impl WindowFrame {
+    pub fn radius(&self) -> u8 {
+        self.radius
+    }
+
+    /// Dibuja el fondo antes que los paneles y el contenido.
+    pub fn begin(ui: &mut egui::Ui, rounded: bool) -> Self {
+        let (maximized, fullscreen) = ui.input(|i| {
+            (
+                i.viewport().maximized.unwrap_or(false),
+                i.viewport().fullscreen.unwrap_or(false),
+            )
+        });
+        let radius = window_corner_radius(rounded, maximized, fullscreen);
+        let maximized = maximized || fullscreen;
         let rect = ui.max_rect();
 
         ui.painter().rect_filled(
@@ -142,7 +158,7 @@ impl WindowFrame {
                 1.0,
                 visuals.widgets.noninteractive.bg_stroke.color,
             ))
-            .corner_radius(4.0)
+            .corner_radius(visuals.window_corner_radius)
     }
 
     fn dialog_body<T>(
@@ -274,6 +290,25 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn corner_radius_is_zero_when_maximized_or_fullscreen() {
+        assert_eq!(window_corner_radius(true, false, false), 10);
+        assert_eq!(window_corner_radius(true, true, false), 0);
+        assert_eq!(window_corner_radius(true, false, true), 0);
+        assert_eq!(window_corner_radius(false, false, false), 4);
+    }
+
+    #[test]
+    fn rounded_begin_paints_with_radius() {
+        let context = egui::Context::default();
+        let mut radius = 0;
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            radius = WindowFrame::begin(ui, true).radius();
+        });
+        output.textures_delta.clear();
+        assert_eq!(radius, 10);
+    }
 
     #[test]
     fn modal_keeps_a_stable_area_across_frames() {

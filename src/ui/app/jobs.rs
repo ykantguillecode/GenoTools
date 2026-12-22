@@ -575,16 +575,24 @@ impl GenoTools {
             return;
         }
 
-        let output = sequencing_dialog::show(ctx, &mut self.sequencing_dialog);
+        let docs = Arc::clone(&self.sequence_doc_infos);
+        let output = sequencing_dialog::show(ctx, &mut self.sequencing_dialog, &docs);
 
         if let Some(request) = output {
             if self.job_running_error() {
                 return;
             }
 
+            let reference = request.reference.and_then(|id| {
+                self.tabs.iter().find_map(|tab| match tab {
+                    Tab::Sequence(d) if d.id == id => Some((id, d.data.sequence.clone())),
+                    _ => None,
+                })
+            });
             let job = crate::ui::job::SequencingJob {
                 pairs: request.pairs,
                 options: request.options,
+                reference,
             };
 
             self.start_job(JobRequest::Sequencing(job));
@@ -646,6 +654,7 @@ impl GenoTools {
         let job = MsaJob {
             inputs: request.sequences,
             config: request.config,
+            engine: request.engine,
         };
 
         self.start_job(JobRequest::Msa(job));
@@ -1100,10 +1109,11 @@ impl GenoTools {
                 self.stop_folds();
                 self.notice = Some(tr!("Job cancelled.", "Trabajo cancelado.").to_owned());
             }
-            JobResult::Sequencing(result) => match *result {
+            JobResult::Sequencing { report, reference } => match *report {
                 Ok(report) => {
+                    let state = SequencingResultsState::new(report).with_reference(reference);
                     self.open_tab(
-                        Tab::SequencingResults(Box::new(SequencingResultsState::new(report))),
+                        Tab::SequencingResults(Box::new(state)),
                         Some(
                             tr!(
                                 "Sequencing analysis complete. Results opened in a new tab.",

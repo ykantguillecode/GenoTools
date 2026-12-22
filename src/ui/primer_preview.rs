@@ -487,8 +487,28 @@ impl<'a> PrimerPreview<'a> {
             .show(ui, |ui| {
                 let width = content_width.max(ui.available_width());
 
-                let (rect, _) =
+                let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(width, content_height), egui::Sense::hover());
+                response.widget_info(|| {
+                    let strand = if matches!(site.direction, Strand::Forward) {
+                        tr!("forward", "directa")
+                    } else {
+                        tr!("reverse", "inversa")
+                    };
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Canvas,
+                        true,
+                        trf!(
+                            "Primer binding preview, {} nt, {} strand, positions {}–{}, {} mismatches",
+                            "Vista de unión del primer, {} nt, hebra {}, posiciones {}–{}, {} desajustes",
+                            self.binding.chars().count(),
+                            strand,
+                            site.start + 1,
+                            site_end,
+                            hit.mismatches.len()
+                        ),
+                    )
+                });
 
                 let painter = ui.painter();
                 let top = rect.top() + 4.0;
@@ -839,5 +859,21 @@ mod tests {
         assert_eq!(site_label(&site, 10), "1–4 bp →");
         crate::i18n::set_lang(crate::i18n::Lang::Es);
         assert_eq!(site_label(&site, 10), "1–4 pb →");
+    }
+
+    #[test]
+    fn the_binding_preview_announces_the_site() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let seq = template("TTTTAACGTCAGGATCCTTTT", false);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 500.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                PrimerPreview::new("", "AACGTCAGG").show(ui, &seq, &TmParams::default());
+            });
+        harness.run();
+        harness.get_by_label_contains("Primer binding preview, 9 nt, forward strand, positions 5");
     }
 }

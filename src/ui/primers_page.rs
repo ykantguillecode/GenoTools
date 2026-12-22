@@ -594,7 +594,7 @@ fn reaction_conditions(ui: &mut egui::Ui, reaction: &mut TmParams) {
 
             ui.separator();
 
-            ui.label("Oligo");
+            ui.label(tr!("Oligo", "Oligonucleótido"));
 
             ui.add(
                 egui::DragValue::new(&mut reaction.oligo_nm)
@@ -603,7 +603,7 @@ fn reaction_conditions(ui: &mut egui::Ui, reaction: &mut TmParams) {
                     .suffix(" nM"),
             );
 
-            ui.label("Na⁺/K⁺");
+            ui.label(tr!("Na⁺/K⁺", "Na⁺/K⁺"));
 
             ui.add(
                 egui::DragValue::new(&mut reaction.mono_mm)
@@ -731,6 +731,17 @@ fn primer_list(
                                     egui::Color32::from_rgb(red, green, blue),
                                 );
 
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Image,
+                                        true,
+                                        trf!(
+                                            "Custom color of primer {}",
+                                            "Color personalizado del primer {}",
+                                            primer.name
+                                        ),
+                                    )
+                                });
                                 response.on_hover_text(
                                     tr!("Custom primer color", "Color personalizado \
                                  del primer"),
@@ -974,6 +985,23 @@ mod tests {
         };
 
         sequence
+    }
+
+    #[test]
+    fn primers_table_headers_follow_the_language() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 120.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, reaction: &mut TmParams| reaction_conditions(ui, reaction),
+                TmParams::default(),
+            );
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        harness.run();
+        let found = harness.query_by_label("Oligonucleótido").is_some();
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert!(found);
     }
 
     #[test]

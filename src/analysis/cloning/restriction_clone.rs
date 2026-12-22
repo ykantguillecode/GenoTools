@@ -11,6 +11,20 @@ use super::fragments::ds_fragments;
 use super::ligate::compatible;
 
 pub const MAX_CANDIDATES: usize = 50;
+// shortcut: hasta 4 insertos, subirlo si alguien lo pide (el orden se busca por fuerza bruta).
+pub const MAX_INSERTS: usize = 4;
+
+/// Un documento de inserto y los enzimas con que se corta.
+pub type InsertInput<'a> = (&'a Sequence, &'a [usize]);
+
+/// Fragmento de un inserto colocado en el producto.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    /// Posición en la lista de insertos de entrada.
+    pub insert: usize,
+    pub fragment: usize,
+    pub orientation: Orientation,
+}
 
 #[derive(Clone, Debug)]
 pub struct Candidate {
@@ -18,8 +32,8 @@ pub struct Candidate {
     pub features: Vec<Feature>,
     pub topology: Topology,
     pub vector_index: usize,
-    pub insert_index: usize,
-    pub insert_orientation: Orientation,
+    /// Insertos en el orden en que quedan en el producto.
+    pub placed: Vec<Placed>,
     pub junctions: Vec<Junction>,
     pub warnings: Vec<String>,
     pub fingerprint: String,
@@ -34,89 +48,170 @@ pub struct CloneResult {
 pub fn restriction_clone(
     vector: &Sequence,
     vector_enzymes: &[usize],
-    insert: &Sequence,
-    insert_enzymes: &[usize],
+    inserts: &[InsertInput<'_>],
 ) -> CloneResult {
-    clone_capped(
-        vector,
-        vector_enzymes,
-        insert,
-        insert_enzymes,
-        MAX_CANDIDATES,
-    )
+    clone_capped(vector, vector_enzymes, inserts, MAX_CANDIDATES)
+}
+
+/// Búsqueda del orden y la orientación de los insertos sobre el esqueleto del vector.
+struct Search<'a> {
+    v: &'a DsFragment,
+    vi: usize,
+    inf: &'a [Vec<DsFragment>],
+    max: usize,
+    candidates: Vec<Candidate>,
+    capped: bool,
+}
+
+impl Search<'_> {
+    fn walk(&mut self, path: &mut Vec<(Placed, DsFragment)>) {
+        let tail = path
+            .last()
+            .map_or_else(|| self.v.three_end(), |(_, f)| f.three_end());
+        if path.len() == self.inf.len() {
+            if compatible(&tail, &self.v.five_end()).is_ok() {
+                self.finish(path);
+            }
+            return;
+        }
+        for k in 0..self.inf.len() {
+            if path.iter().any(|(p, _)| p.insert == k) {
+                continue;
+            }
+            for (ii, i0) in self.inf[k].iter().enumerate() {
+                // shortcut: con varios insertos solo cuentan los fragmentos cortados en ambos
+                // extremos (un cabo lineal romo daría uniones espurias); permitirlo si se pide.
+                if self.inf.len() > 1 && (i0.left_enzyme.is_none() || i0.right_enzyme.is_none()) {
+                    continue;
+                }
+                for o in [Orientation::Forward, Orientation::Reverse] {
+                    let i = oriented(i0, o);
+                    if compatible(&tail, &i.five_end()).is_err() {
+                        continue;
+                    }
+                    let placed = Placed {
+                        insert: k,
+                        fragment: ii,
+                        orientation: o,
+                    };
+                    path.push((placed, i));
+                    self.walk(path);
+                    path.pop();
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, path: &[(Placed, DsFragment)]) {
+        let v = self.v;
+        let frags: Vec<&DsFragment> = std::iter::once(v)
+            .chain(path.iter().map(|(_, f)| f))
+            .collect();
+        let top: String = frags.iter().map(|f| f.top_residues()).collect();
+        let fp = canonical_fingerprint(&top);
+        if self.candidates.iter().any(|c| c.fingerprint == fp) {
+            return;
+        }
+        if self.candidates.len() >= self.max {
+            self.capped = true;
+            return;
+        }
+        let mut features = Vec::new();
+        let mut junctions = Vec::new();
+        let mut offset = 0;
+        for (j, f) in frags.iter().enumerate() {
+            features.extend(shifted(f, offset));
+            offset += f.top_residues().len();
+            let next = frags.get(j + 1).copied().unwrap_or(v);
+            junctions.push(Junction {
+                position: if j + 1 < frags.len() { offset } else { 0 },
+                end: f.three_end().label(),
+                left_enzyme: f.right_enzyme,
+                right_enzyme: next.left_enzyme,
+            });
+        }
+        let mut warnings = Vec::new();
+        for (_, f) in path {
+            if f.left_enzyme.is_some() && f.left_enzyme == f.right_enzyme {
+                warnings.push(
+                    tr!(
+                        "insert cut with a single enzyme: both orientations are possible",
+                        "inserto cortado con una sola enzima: son posibles ambas orientaciones"
+                    )
+                    .to_owned(),
+                );
+            }
+        }
+        self.candidates.push(Candidate {
+            junctions,
+            residues: top,
+            features,
+            topology: Topology::Circular,
+            vector_index: self.vi,
+            placed: path.iter().map(|(p, _)| p.clone()).collect(),
+            warnings,
+            fingerprint: fp,
+        });
+    }
 }
 
 fn clone_capped(
     vector: &Sequence,
     vector_enzymes: &[usize],
-    insert: &Sequence,
-    insert_enzymes: &[usize],
+    inserts: &[InsertInput<'_>],
     max: usize,
 ) -> CloneResult {
+    if inserts.len() > MAX_INSERTS {
+        return CloneResult {
+            candidates: Vec::new(),
+            warnings: vec![trf!(
+                "At most {n} inserts are supported",
+                "Se admiten como máximo {n} insertos",
+                n = MAX_INSERTS
+            )],
+        };
+    }
     let (vf, mut warnings) = ds_fragments(vector, vector_enzymes);
-    let (inf, w) = ds_fragments(insert, insert_enzymes);
-    warnings.extend(w);
+    let inf: Vec<Vec<DsFragment>> = inserts
+        .iter()
+        .map(|(s, e)| {
+            let (f, w) = ds_fragments(s, e);
+            warnings.extend(w);
+            f
+        })
+        .collect();
 
-    let mut candidates: Vec<Candidate> = Vec::new();
-    let mut capped = false;
     // Solo el esqueleto (fragmento más largo): los fragmentos relleno no son vector.
     let backbone = (0..vf.len()).max_by_key(|&k| vf[k].top.len());
-    for (vi, v) in vf.iter().enumerate().filter(|(k, _)| Some(*k) == backbone) {
-        for (ii, i0) in inf.iter().enumerate() {
-            for o in [Orientation::Forward, Orientation::Reverse] {
-                let i = oriented(i0, o);
-                if compatible(&v.three_end(), &i.five_end()).is_err()
-                    || compatible(&i.three_end(), &v.five_end()).is_err()
-                {
-                    continue;
-                }
-                let vtop = v.top_residues();
-                let top = format!("{vtop}{}", i.top_residues());
-                let fp = canonical_fingerprint(&top);
-                if candidates.iter().any(|c| c.fingerprint == fp) {
-                    continue;
-                }
-                if candidates.len() >= max {
-                    capped = true;
-                    continue;
-                }
-                let mut features: Vec<Feature> = shifted(v, 0).collect();
-                features.extend(shifted(&i, vtop.len()));
-                let mut cwarn = Vec::new();
-                if i0.left_enzyme.is_some() && i0.left_enzyme == i0.right_enzyme {
-                    cwarn.push(
-                        tr!(
-                            "insert cut with a single enzyme: both orientations are possible",
-                            "inserto cortado con una sola enzima: son posibles ambas orientaciones"
-                        )
-                        .to_owned(),
-                    );
-                }
-                candidates.push(Candidate {
-                    junctions: vec![
-                        Junction {
-                            position: vtop.len(),
-                            end: v.three_end().label(),
-                            left_enzyme: v.right_enzyme,
-                            right_enzyme: i.left_enzyme,
-                        },
-                        Junction {
-                            position: 0,
-                            end: i.three_end().label(),
-                            left_enzyme: i.right_enzyme,
-                            right_enzyme: v.left_enzyme,
-                        },
-                    ],
-                    residues: top,
-                    features,
-                    topology: Topology::Circular,
-                    vector_index: vi,
-                    insert_index: ii,
-                    insert_orientation: o,
-                    warnings: cwarn,
-                    fingerprint: fp,
-                });
-            }
+    let mut search = Search {
+        v: &vf[0],
+        vi: 0,
+        inf: &inf,
+        max,
+        candidates: Vec::new(),
+        capped: false,
+    };
+    if let Some(vi) = backbone {
+        search.v = &vf[vi];
+        search.vi = vi;
+        search.walk(&mut Vec::new());
+    }
+    let Search {
+        mut candidates,
+        capped,
+        ..
+    } = search;
+    if inserts.len() > 1 {
+        let order = |c: &Candidate| c.placed.iter().map(|p| p.insert).collect::<Vec<_>>();
+        if candidates.iter().any(|c| order(c) != order(&candidates[0])) {
+            candidates.clear();
+            warnings.push(
+                tr!(
+                    "The inserts can be ligated in more than one order; use enzymes with distinct ends",
+                    "Los insertos se pueden ligar en más de un orden; usa enzimas con extremos distintos"
+                )
+                .to_owned(),
+            );
         }
     }
     if capped {
@@ -135,14 +230,11 @@ fn clone_capped(
 pub fn cloning_provenance(
     vector: &Sequence,
     vector_enzymes: &[usize],
-    insert: &Sequence,
-    insert_enzymes: &[usize],
+    inserts: &[InsertInput<'_>],
     c: &Candidate,
-    sources: [Option<PathBuf>; 2],
+    sources: &[Option<PathBuf>],
 ) -> CloningProvenance {
     let v = &ds_fragments(vector, vector_enzymes).0[c.vector_index];
-    let i = &ds_fragments(insert, insert_enzymes).0[c.insert_index];
-    let [vector_source, insert_source] = sources;
     let part = |s: &Sequence, src, f: &DsFragment, enz: &[usize], o| {
         part_ref(s, src, enzyme_names(enz), (f.parent_start, f.top.len()), o)
     };
@@ -153,7 +245,21 @@ pub fn cloning_provenance(
             .collect::<Vec<_>>()
     };
     let mut dropped = Vec::new();
-    for (s, f) in [(vector, v), (insert, i)] {
+    let mut parts = Vec::new();
+    let mut sides = vec![(vector, v.clone())];
+    for p in &c.placed {
+        let (s, e) = inserts[p.insert];
+        let f = ds_fragments(s, e).0[p.fragment].clone();
+        parts.push(part(
+            s,
+            sources.get(p.insert + 1).cloned().flatten(),
+            &f,
+            e,
+            p.orientation,
+        ));
+        sides.push((s, f));
+    }
+    for (s, f) in &sides {
         let kept = carried(f);
         dropped.extend(
             s.features
@@ -167,18 +273,12 @@ pub fn cloning_provenance(
         application: env!("CARGO_PKG_VERSION").to_owned(),
         vector: part(
             vector,
-            vector_source,
+            sources.first().cloned().flatten(),
             v,
             vector_enzymes,
             Orientation::Forward,
         ),
-        inserts: vec![part(
-            insert,
-            insert_source,
-            i,
-            insert_enzymes,
-            c.insert_orientation,
-        )],
+        inserts: parts,
         junctions: c
             .junctions
             .iter()
@@ -245,6 +345,10 @@ mod tests {
         vec![idx("EcoRI"), idx("BamHI")]
     }
 
+    fn one(v: &Sequence, ve: &[usize], i: &Sequence, ie: &[usize]) -> CloneResult {
+        restriction_clone(v, ve, &[(i, ie)])
+    }
+
     fn sites(s: &str, site: &str) -> usize {
         let wrapped = format!("{s}{}", &s[..site.len() - 1]);
         wrapped.matches(site).count()
@@ -253,14 +357,13 @@ mod tests {
     #[test]
     fn provenance_json_is_pinned() {
         let (v, i) = (vector(), insert("GAATTC", "GGATCC"));
-        let r = restriction_clone(&v, &both(), &i, &both());
+        let r = one(&v, &both(), &i, &both());
         let p = cloning_provenance(
             &v,
             &both(),
-            &i,
-            &both(),
+            &[(&i, &both())],
             &r.candidates[0],
-            [Some("/v.gb".into()), Some("/i.gb".into())],
+            &[Some("/v.gb".into()), Some("/i.gb".into())],
         );
         assert_eq!(
             crate::analysis::fixtures::provenance_json(&p),
@@ -270,7 +373,7 @@ mod tests {
 
     #[test]
     fn ecori_bamhi_gives_exactly_one_circular_product() {
-        let r = restriction_clone(&vector(), &both(), &insert("GAATTC", "GGATCC"), &both());
+        let r = one(&vector(), &both(), &insert("GAATTC", "GGATCC"), &both());
         assert_eq!(r.candidates.len(), 1, "{:?}", r.warnings);
         assert_eq!(r.candidates[0].topology, Topology::Circular);
     }
@@ -282,7 +385,7 @@ mod tests {
         let ins = insert("GAATTC", "GGATCC");
         let (inf, _) = ds_fragments(&ins, &both());
         let mid = inf.iter().find(|f| f.left_enzyme == Some("EcoRI")).unwrap();
-        let r = restriction_clone(&vector(), &both(), &ins, &both());
+        let r = one(&vector(), &both(), &ins, &both());
         assert_eq!(
             r.candidates[0].residues.len(),
             big.top.len() + mid.top.len()
@@ -291,7 +394,7 @@ mod tests {
 
     #[test]
     fn single_enzyme_insert_gives_both_orientations_with_a_warning() {
-        let r = restriction_clone(
+        let r = one(
             &vector(),
             &[idx("BamHI")],
             &insert("GGATCC", "GGATCC"),
@@ -305,7 +408,7 @@ mod tests {
 
     #[test]
     fn regenerated_sites_appear_once_in_the_product() {
-        let r = restriction_clone(&vector(), &both(), &insert("GAATTC", "GGATCC"), &both());
+        let r = one(&vector(), &both(), &insert("GAATTC", "GGATCC"), &both());
         let p = &r.candidates[0].residues;
         assert_eq!(sites(p, "GAATTC"), 1);
         assert_eq!(sites(p, "GGATCC"), 1);
@@ -315,7 +418,7 @@ mod tests {
     fn palindromic_insert_dedups_to_one_product() {
         // Inserto palíndromo con extremos BamHI: ambas orientaciones dan el mismo plásmido.
         let ins = dna("pal", "GGATCCAAAGGGCCCTTTGGATCC", false);
-        let r = restriction_clone(&vector(), &[idx("BamHI")], &ins, &[idx("BamHI")]);
+        let r = one(&vector(), &[idx("BamHI")], &ins, &[idx("BamHI")]);
         assert_eq!(r.candidates.len(), 1, "{:?}", r.warnings);
     }
 
@@ -328,7 +431,7 @@ mod tests {
         let v = dna("v", &body, true);
         let i = dna("i", &body, true);
         let e = [idx("SmaI")];
-        let r = clone_capped(&v, &e, &i, &e, 2);
+        let r = clone_capped(&v, &e, &[(&i, &e)], 2);
         assert_eq!(r.candidates.len(), 2);
         assert!(
             r.warnings.iter().any(|w| w.contains("2 products")),
@@ -340,9 +443,9 @@ mod tests {
     #[test]
     fn product_document_carries_features_and_provenance() {
         let (v, i) = (vector(), insert("GAATTC", "GGATCC"));
-        let r = restriction_clone(&v, &both(), &i, &both());
+        let r = one(&v, &both(), &i, &both());
         let c = &r.candidates[0];
-        let p = cloning_provenance(&v, &both(), &i, &both(), c, [None, None]);
+        let p = cloning_provenance(&v, &both(), &[(&i, &both())], c, &[None, None]);
         assert_eq!(p.vector.enzymes, ["EcoRI", "BamHI"]);
         assert_eq!(p.dropped_features, ["across-cut"]);
         let d = product_document(c, p.clone(), "prod".into());
@@ -382,7 +485,7 @@ mod tests {
         ins.methylation = host;
         let mut vec = vector();
         vec.residues.replace_range(10..16, "ATCGAT");
-        restriction_clone(&vec, &[idx("ClaI")], &ins, &[idx("ClaI")])
+        one(&vec, &[idx("ClaI")], &ins, &[idx("ClaI")])
     }
 
     #[test]
@@ -402,5 +505,88 @@ mod tests {
     fn same_insert_is_cloned_with_no_host_methylation() {
         let r = clai_clone(crate::analysis::methylation::Host::None);
         assert!(!r.candidates.is_empty(), "{:?}", r.warnings);
+    }
+
+    fn flanked(name: &str, l: &str, r: &str) -> Sequence {
+        dna(name, &format!("AA{l}CCCTTTCCCTTTCCCTTTCCC{r}AA"), false)
+    }
+
+    fn two() -> (Sequence, Sequence, Vec<usize>, Vec<usize>) {
+        (
+            flanked("a", "GAATTC", "TCTAGA"),
+            flanked("b", "TCTAGA", "GGATCC"),
+            vec![idx("EcoRI"), idx("XbaI")],
+            vec![idx("XbaI"), idx("BamHI")],
+        )
+    }
+
+    #[test]
+    fn two_inserts_ligate_in_the_only_possible_order() {
+        let (a, b, ea, eb) = two();
+        // El orden de entrada no importa: el producto es A luego B.
+        for list in [
+            [(&a, &ea[..]), (&b, &eb[..])],
+            [(&b, &eb[..]), (&a, &ea[..])],
+        ] {
+            let r = restriction_clone(&vector(), &both(), &list);
+            assert_eq!(
+                r.candidates.len(),
+                1,
+                "{:?} {:?}",
+                r.warnings,
+                r.candidates
+                    .iter()
+                    .map(|c| (&c.placed, &c.residues))
+                    .collect::<Vec<_>>()
+            );
+            let c = &r.candidates[0];
+            let names: Vec<_> = c
+                .placed
+                .iter()
+                .map(|p| list[p.insert].0.name.as_str())
+                .collect();
+            assert_eq!(names, ["a", "b"]);
+            assert_eq!(c.junctions.len(), 3);
+            assert_eq!(sites(&c.residues, "TCTAGA"), 1);
+            let p = cloning_provenance(&vector(), &both(), &list, c, &[]);
+            assert_eq!(p.inserts.len(), 2);
+        }
+    }
+
+    #[test]
+    fn ambiguous_insert_order_is_an_error() {
+        let bam = [idx("BamHI")];
+        let a = insert("GGATCC", "GGATCC");
+        let mut b = insert("GGATCC", "GGATCC");
+        b.residues = b.residues.replace("CCCTTT", "CCCTAT");
+        let r = restriction_clone(&vector(), &bam, &[(&a, &bam), (&b, &bam)]);
+        assert!(r.candidates.is_empty());
+        assert!(
+            r.warnings.iter().any(|w| w.contains("more than one order")),
+            "{:?}",
+            r.warnings
+        );
+    }
+
+    #[test]
+    fn a_single_insert_still_works() {
+        let r = one(&vector(), &both(), &insert("GAATTC", "GGATCC"), &both());
+        assert_eq!(r.candidates.len(), 1);
+        assert_eq!(r.candidates[0].placed.len(), 1);
+        assert_eq!(r.candidates[0].junctions.len(), 2);
+    }
+
+    #[test]
+    fn more_than_four_inserts_is_refused() {
+        let i = insert("GAATTC", "GGATCC");
+        let e = both();
+        let list = vec![(&i, &e[..]); 5];
+        let r = restriction_clone(&vector(), &both(), &list);
+        assert!(r.candidates.is_empty());
+        assert!(
+            r.warnings.iter().any(|w| w.contains("At most 4")),
+            "{:?}",
+            r.warnings
+        );
     }
 }

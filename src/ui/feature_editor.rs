@@ -69,6 +69,8 @@ const CDS_QUALIFIERS: &[&str] = &[
     "EC_number",
     "exception",
     "frameshift",
+    "number_from",
+    "ribosomal_slippage",
     "function",
 ];
 

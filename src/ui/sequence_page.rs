@@ -20,8 +20,9 @@ use crate::ui::feature_menu;
 use crate::ui::layout::MINIMAP_H;
 use crate::ui::primers_page::{matched_primer_tooltip, search_controls};
 use crate::ui::sequence_viewer::{
-    GROUP_SIZE, Metrics, PrimerLayout, SequenceBlock, draw_features, draw_frames,
-    draw_primers_with_mismatches, draw_ruler, draw_strands, primer_lane_counts,
+    GROUP_SIZE, Metrics, PrimerLayout, SCROLL_CAP, SequenceBlock, bar_offset, bar_to_top,
+    draw_features, draw_frames, draw_primers_with_mismatches, draw_ruler, draw_strands,
+    primer_lane_counts, reveal,
 };
 use crate::ui::seqview::{BaseColors, DocumentDerived, SeqViewState};
 use crate::ui::shortcuts;
@@ -30,11 +31,12 @@ use crate::ui::shortcuts;
 fn feature_under<'a>(
     metrics: &Metrics,
     origin: Pos2,
+    top: f64,
     position: Pos2,
     seq: &'a Sequence,
     derived: &DocumentDerived,
 ) -> Option<&'a Feature> {
-    let (base, lane) = metrics.hit(origin, position);
+    let (base, lane) = metrics.hit(origin, top, position);
     let lane = lane?;
     let start = base / metrics.bpl * metrics.bpl;
     let row = SequenceBlock {
@@ -372,7 +374,41 @@ pub(crate) fn show(
     }
     .finish();
 
-    let total_height = metrics.block_top(metrics.n_blocks());
+    let total = metrics.block_top(metrics.n_blocks());
+    let area = ui.available_rect_before_wrap();
+    let h = (area.height() as f64).max(64.0);
+    // Por encima de SCROLL_CAP la ScrollArea es solo una barra (offset f32); la posición real es `view.scroll_top` (f64).
+    // shortcut: en modo virtual los saltos no se animan, no hay rebote elástico y un píxel de barra son muchas bases; mejorar si alguien lo pide.
+    let is_virtual = total > SCROLL_CAP;
+
+    if is_virtual {
+        if let Some(position) = view.scroll_to.take() {
+            let block = position.min(metrics.len - 1) / metrics.bpl;
+            view.scroll_top = reveal(
+                view.scroll_top,
+                h,
+                metrics.block_top(block),
+                metrics.block_height(block) as f64,
+                std::mem::take(&mut view.scroll_center),
+            );
+            ui.ctx().request_repaint();
+        }
+
+        if ui.is_enabled() && ui.rect_contains_pointer(area) {
+            view.scroll_top -=
+                ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y)) as f64;
+        }
+
+        view.scroll_top = view.scroll_top.clamp(0.0, total - h);
+    }
+
+    let bar = bar_offset(view.scroll_top, total, h);
+    let top = if is_virtual {
+        view.scroll_top.round()
+    } else {
+        0.0
+    };
+    let origin_y = area.min.y;
 
     let p = palette(ui);
     let tick_color = p.warning; // Restriction sites use warning (semantic: annotation/attention)
@@ -391,197 +427,249 @@ pub(crate) fn show(
         }
     });
 
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(width, total_height), Sense::click_and_drag());
+    let mut scroll_area = egui::ScrollArea::vertical().auto_shrink([false, false]);
 
-            if let Some(position) = view.scroll_to.take() {
-                let block = position.min(metrics.len - 1) / metrics.bpl;
+    if is_virtual {
+        scroll_area = scroll_area
+            .vertical_scroll_offset(bar)
+            .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR);
+    }
 
-                let target = Rect::from_min_size(
-                    Pos2::new(rect.min.x, rect.min.y + metrics.block_top(block)),
-                    vec2(width, metrics.block_height(block)),
+    let out = scroll_area.show_viewport(ui, |ui, viewport| {
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(width, total.min(SCROLL_CAP) as f32),
+            Sense::click_and_drag(),
+        );
+        // Modo normal: el origen real del contenido y `top == 0.0` (misma fórmula, mismos bits).
+        let origin = if is_virtual {
+            Pos2::new(rect.min.x, origin_y)
+        } else {
+            rect.min
+        };
+        if !is_virtual {
+            view.scroll_top = viewport.min.y as f64;
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Canvas,
+                true,
+                view.canvas_summary(tr!("Sequence view", "Vista de secuencia"), seq),
+            )
+        });
+
+        if let Some(position) = view.scroll_to.take() {
+            let block = position.min(metrics.len - 1) / metrics.bpl;
+
+            let target = Rect::from_min_size(
+                Pos2::new(rect.min.x, rect.min.y + metrics.block_top(block) as f32),
+                vec2(width, metrics.block_height(block)),
+            );
+
+            if std::mem::take(&mut view.scroll_center) {
+                ui.scroll_to_rect_animation(
+                    target,
+                    Some(egui::Align::Center),
+                    egui::style::ScrollAnimation::none(),
+                );
+            } else {
+                ui.scroll_to_rect(target, None);
+            }
+
+            ui.ctx().request_repaint();
+        }
+
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+
+        let under = |position: Pos2| feature_under(&metrics, origin, top, position, seq, derived);
+
+        if let Some(position) = response.interact_pointer_pos() {
+            let (base, _) = metrics.hit(origin, top, position);
+
+            if response.drag_started() {
+                view.select(base, base);
+                view.caret = None;
+            } else if response.dragged() {
+                view.head = base;
+            } else if response.clicked() {
+                match under(position) {
+                    Some(feature) => view.select_feature(feature, sequence.len()),
+
+                    None => {
+                        view.clear_selection();
+
+                        view.caret = Some(metrics.boundary(origin, top, position));
+                    }
+                }
+            }
+        }
+
+        let text_left = rect.min.x + metrics.gutter;
+
+        if let Some(position) = response.hover_pos() {
+            if let Some(feature) = under(position) {
+                let _ = response.clone().on_hover_text(feature_tip(feature, seq));
+            }
+
+            if metrics.chromatogram_h > 0.0 {
+                let chrom_rect = Rect::from_min_size(
+                    Pos2::new(
+                        rect.min.x,
+                        origin.y + (0.0 - top) as f32 + metrics.chromatogram_top(0),
+                    ),
+                    vec2(width, metrics.chromatogram_h),
                 );
 
-                if std::mem::take(&mut view.scroll_center) {
-                    ui.scroll_to_rect_animation(
-                        target,
-                        Some(egui::Align::Center),
-                        egui::style::ScrollAnimation::none(),
-                    );
-                } else {
-                    ui.scroll_to_rect(target, None);
-                }
-
-                ui.ctx().request_repaint();
-            }
-
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-            }
-
-            let under = |position: Pos2| feature_under(&metrics, rect.min, position, seq, derived);
-
-            if let Some(position) = response.interact_pointer_pos() {
-                let (base, _) = metrics.hit(rect.min, position);
-
-                if response.drag_started() {
-                    view.select(base, base);
-                    view.caret = None;
-                } else if response.dragged() {
-                    view.head = base;
-                } else if response.clicked() {
-                    match under(position) {
-                        Some(feature) => view.select_feature(feature, sequence.len()),
-
-                        None => {
-                            view.clear_selection();
-
-                            view.caret = Some(metrics.boundary(rect.min, position));
-                        }
-                    }
-                }
-            }
-
-            let text_left = rect.min.x + metrics.gutter;
-
-            if let Some(position) = response.hover_pos() {
-                if let Some(feature) = under(position) {
-                    let _ = response.clone().on_hover_text(feature_tip(feature, seq));
-                }
-
-                if metrics.chromatogram_h > 0.0 {
-                    let chrom_rect = Rect::from_min_size(
-                        Pos2::new(rect.min.x, rect.min.y + metrics.chromatogram_top(0)),
-                        vec2(width, metrics.chromatogram_h),
-                    );
-
-                    if chrom_rect.contains(position)
-                        && let Some(viewer) = chromatogram.as_deref_mut()
-                        && let Some(hit) = viewer.hit_test(
-                            chrom_rect,
-                            &SequenceBlock {
-                                start: 0,
-                                end: seq.len(),
-                                left: text_left,
-                                top: rect.min.y + metrics.sequence_top(0),
-                                cell_width: metrics.cw,
-                                row_height: metrics.row_h,
-                            },
-                            &metrics,
-                            position,
-                        )
-                    {
-                        let info = trf!(
-                            "Position: {} | Base: {} | Quality: {} | Traces: A={} C={} G={} T={}",
-                            "Posición: {} | Base: {} | Calidad: {} | Traces: A={} C={} G={} T={}",
-                            hit.base_index + 1,
-                            hit.called_base
-                                .map(|c| c.to_string())
-                                .unwrap_or("-".to_string()),
-                            hit.quality
-                                .map(|q| q.to_string())
-                                .unwrap_or("-".to_string()),
-                            hit.trace_values.0,
-                            hit.trace_values.1,
-                            hit.trace_values.2,
-                            hit.trace_values.3
-                        );
-
-                        let _ = response.clone().on_hover_text(info);
-                    }
-                }
-            }
-
-            if response.secondary_clicked()
-                && let Some(position) = response.interact_pointer_pos().or(response.hover_pos())
-            {
-                let (base, _) = metrics.hit(rect.min, position);
-
-                if let Some(feature) = under(position) {
-                    view.feature_ui.open_menu(feature, position);
-                } else if let Some(ranges) =
-                    view.selection(seq.len()).map(|span| span.ranges(seq.len()))
-                    && ranges.iter().any(|range| range.contains(&base))
+                if chrom_rect.contains(position)
+                    && let Some(viewer) = chromatogram.as_deref_mut()
+                    && let Some(hit) = viewer.hit_test(
+                        chrom_rect,
+                        &SequenceBlock {
+                            start: 0,
+                            end: seq.len(),
+                            left: text_left,
+                            top: origin.y + (0.0 - top) as f32 + metrics.sequence_top(0),
+                            cell_width: metrics.cw,
+                            row_height: metrics.row_h,
+                        },
+                        &metrics,
+                        position,
+                    )
                 {
-                    view.feature_ui
-                        .open_menu(&feature_menu::selection_feature_ranges(ranges), position);
-                }
-            }
-
-            let selection = view
-                .selection(seq.len())
-                .map(|span| span.ranges(seq.len()))
-                .unwrap_or_default();
-
-            let weak = ui.visuals().weak_text_color();
-
-            let text_color = ui.visuals().text_color();
-
-            let selection_bg = ui.visuals().selection.bg_fill;
-
-            let hit_bg = p.warning.gamma_multiply(0.25); // Semantic warning color with transparency
-
-            let first = metrics.block_at(viewport.min.y);
-
-            let last = metrics.block_at(viewport.max.y) + 1;
-
-            let visible = (first * metrics.bpl, (last * metrics.bpl).min(metrics.len));
-            if view.visible_bases != visible {
-                view.visible_bases = visible;
-                // El minimapa se dibuja antes que esta vista.
-                ui.ctx().request_repaint();
-            }
-
-            for block_index in first..last {
-                let block_start = block_index * metrics.bpl;
-
-                let block_end = (block_start + metrics.bpl).min(metrics.len);
-
-                let top = rect.min.y + metrics.block_top(block_index);
-
-                let sequence_y = top + metrics.sequence_top(block_index);
-
-                let block = SequenceBlock {
-                    start: block_start,
-
-                    end: block_end,
-
-                    left: text_left,
-
-                    top: sequence_y,
-
-                    cell_width: metrics.cw,
-
-                    row_height: metrics.row_h,
-                };
-
-                if metrics.chromatogram_h > 0.0 {
-                    let chrom_rect = Rect::from_min_size(
-                        Pos2::new(rect.min.x, top + metrics.chromatogram_top(block_index)),
-                        vec2(width, metrics.chromatogram_h),
+                    let info = trf!(
+                        "Position: {} | Base: {} | Quality: {} | Traces: A={} C={} G={} T={}",
+                        "Posición: {} | Base: {} | Calidad: {} | Traces: A={} C={} G={} T={}",
+                        hit.base_index + 1,
+                        hit.called_base
+                            .map(|c| c.to_string())
+                            .unwrap_or("-".to_string()),
+                        hit.quality
+                            .map(|q| q.to_string())
+                            .unwrap_or("-".to_string()),
+                        hit.trace_values.0,
+                        hit.trace_values.1,
+                        hit.trace_values.2,
+                        hit.trace_values.3
                     );
 
-                    if let Some(viewer) = chromatogram.as_deref_mut() {
-                        viewer.draw(ui, chrom_rect, &block, &metrics);
-                    }
+                    let _ = response.clone().on_hover_text(info);
+                }
+            }
+        }
+
+        if response.secondary_clicked()
+            && let Some(position) = response.interact_pointer_pos().or(response.hover_pos())
+        {
+            let (base, _) = metrics.hit(origin, top, position);
+
+            if let Some(feature) = under(position) {
+                view.feature_ui.open_menu(feature, position);
+            } else if let Some(ranges) =
+                view.selection(seq.len()).map(|span| span.ranges(seq.len()))
+                && ranges.iter().any(|range| range.contains(&base))
+            {
+                view.feature_ui
+                    .open_menu(&feature_menu::selection_feature_ranges(ranges), position);
+            }
+        }
+
+        let selection = view
+            .selection(seq.len())
+            .map(|span| span.ranges(seq.len()))
+            .unwrap_or_default();
+
+        let weak = ui.visuals().weak_text_color();
+
+        let text_color = ui.visuals().text_color();
+
+        let selection_bg = ui.visuals().selection.bg_fill;
+
+        let hit_bg = p.warning.gamma_multiply(0.25); // Semantic warning color with transparency
+
+        let (view_top, view_bottom) = if is_virtual {
+            (top, top + viewport.height() as f64)
+        } else {
+            (viewport.min.y as f64, viewport.max.y as f64)
+        };
+
+        let first = metrics.block_at(view_top);
+
+        let last = metrics.block_at(view_bottom) + 1;
+
+        let visible = (first * metrics.bpl, (last * metrics.bpl).min(metrics.len));
+        if view.visible_bases != visible {
+            view.visible_bases = visible;
+            // El minimapa se dibuja antes que esta vista.
+            ui.ctx().request_repaint();
+        }
+
+        for block_index in first..last {
+            let block_start = block_index * metrics.bpl;
+
+            let block_end = (block_start + metrics.bpl).min(metrics.len);
+
+            let block_y = origin.y + (metrics.block_top(block_index) - top) as f32;
+
+            let sequence_y = block_y + metrics.sequence_top(block_index);
+
+            let block = SequenceBlock {
+                start: block_start,
+
+                end: block_end,
+
+                left: text_left,
+
+                top: sequence_y,
+
+                cell_width: metrics.cw,
+
+                row_height: metrics.row_h,
+            };
+
+            if metrics.chromatogram_h > 0.0 {
+                let chrom_rect = Rect::from_min_size(
+                    Pos2::new(rect.min.x, block_y + metrics.chromatogram_top(block_index)),
+                    vec2(width, metrics.chromatogram_h),
+                );
+
+                if let Some(viewer) = chromatogram.as_deref_mut() {
+                    viewer.draw(ui, chrom_rect, &block, &metrics);
+                }
+            }
+
+            let painter = ui.painter();
+
+            draw_ruler(painter, &block, block_y, metrics.ruler_h, &small, weak);
+
+            for (start, end) in marks.overlapping(block_start, block_end) {
+                let start = start.max(block_start);
+
+                let end = end.min(block_end);
+
+                if start >= end {
+                    continue;
                 }
 
-                let painter = ui.painter();
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(metrics.x_of(text_left, start - block_start), sequence_y),
+                        Pos2::new(
+                            metrics.x_end(text_left, end - block_start),
+                            sequence_y + metrics.n_rows as f32 * metrics.row_h,
+                        ),
+                    ),
+                    egui::CornerRadius::ZERO,
+                    hit_bg,
+                );
+            }
 
-                draw_ruler(painter, &block, top, metrics.ruler_h, &small, weak);
+            for range in &selection {
+                let start = range.start.max(block_start);
 
-                for (start, end) in marks.overlapping(block_start, block_end) {
-                    let start = start.max(block_start);
+                let end = range.end.min(block_end);
 
-                    let end = end.min(block_end);
-
-                    if start >= end {
-                        continue;
-                    }
-
+                if start < end {
                     painter.rect_filled(
                         Rect::from_min_max(
                             Pos2::new(metrics.x_of(text_left, start - block_start), sequence_y),
@@ -591,242 +679,233 @@ pub(crate) fn show(
                             ),
                         ),
                         egui::CornerRadius::ZERO,
-                        hit_bg,
+                        selection_bg,
                     );
                 }
+            }
 
-                for range in &selection {
-                    let start = range.start.max(block_start);
+            if let Some(caret) = view.caret
+                && ((caret >= block_start && caret < block_end)
+                    || (block_end == metrics.len && caret == block_end))
+            {
+                let x = if caret < block_end {
+                    metrics.x_of(text_left, caret - block_start)
+                } else {
+                    metrics.x_end(text_left, caret - block_start)
+                };
 
-                    let end = range.end.min(block_end);
+                painter.line_segment(
+                    [
+                        Pos2::new(x, sequence_y),
+                        Pos2::new(x, sequence_y + metrics.n_rows as f32 * metrics.row_h),
+                    ],
+                    Stroke::new(1.5, text_color),
+                );
+            }
 
-                    if start < end {
-                        painter.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(metrics.x_of(text_left, start - block_start), sequence_y),
-                                Pos2::new(
-                                    metrics.x_end(text_left, end - block_start),
-                                    sequence_y + metrics.n_rows as f32 * metrics.row_h,
-                                ),
-                            ),
-                            egui::CornerRadius::ZERO,
-                            selection_bg,
-                        );
-                    }
-                }
+            painter.text(
+                Pos2::new(rect.min.x + metrics.gutter - metrics.cw, sequence_y),
+                Align2::RIGHT_TOP,
+                (block_start + 1).to_string(),
+                small.clone(),
+                weak,
+            );
 
-                if let Some(caret) = view.caret
-                    && ((caret >= block_start && caret < block_end)
-                        || (block_end == metrics.len && caret == block_end))
-                {
-                    let x = if caret < block_end {
-                        metrics.x_of(text_left, caret - block_start)
+            draw_strands(
+                painter,
+                seq,
+                &block,
+                &font,
+                text_color,
+                weak,
+                letter_colors
+                    .as_ref()
+                    .map(|f| f as &dyn Fn(u8) -> egui::Color32),
+            );
+
+            if !metrics.frames.is_empty() {
+                draw_frames(
+                    painter,
+                    seq,
+                    &block,
+                    &CODES[view.code_idx.min(CODES.len() - 1)],
+                    &metrics.frames,
+                    block_y + metrics.frames_top(block_index),
+                    &font,
+                    weak,
+                    p.danger,
+                );
+            }
+
+            if enz_on {
+                let x_at = |cut: usize| {
+                    if cut == block_start {
+                        text_left
                     } else {
-                        metrics.x_end(text_left, caret - block_start)
+                        metrics.x_end(text_left, cut - block_start)
+                    }
+                };
+
+                let high_bound = if block_end == metrics.len {
+                    metrics.len + 1
+                } else {
+                    block_end
+                };
+
+                let lo = top_cuts.partition_point(|cut| cut.0 < block_start);
+
+                let hi = top_cuts.partition_point(|cut| cut.0 < high_bound);
+
+                let mut row_end = [f32::MIN; 2];
+
+                for &(cut, enzyme) in &top_cuts[lo..hi] {
+                    let label = cut_label(enzymes[enzyme].name, cut, seq.len());
+
+                    let x = x_at(cut);
+
+                    let label_width = label.chars().count() as f32 * small_cw + 6.0;
+
+                    let mut y_start = sequence_y;
+
+                    if let Some(row) = (0..2).find(|&row| x >= row_end[row]) {
+                        row_end[row] = x + label_width;
+
+                        let y = block_y + metrics.ruler_h + row as f32 * enz_row_h;
+
+                        painter.text(
+                            Pos2::new(x + 2.0, y),
+                            Align2::LEFT_TOP,
+                            label,
+                            small.clone(),
+                            tick_color,
+                        );
+
+                        y_start = y + 2.0;
+                    }
+
+                    let tick_top = if metrics.forward_h > 0.0 {
+                        sequence_y
+                    } else {
+                        y_start
                     };
 
                     painter.line_segment(
                         [
-                            Pos2::new(x, sequence_y),
-                            Pos2::new(x, sequence_y + metrics.n_rows as f32 * metrics.row_h),
+                            Pos2::new(x, tick_top),
+                            Pos2::new(x, sequence_y + metrics.row_h),
                         ],
-                        Stroke::new(1.5, text_color),
+                        Stroke::new(1.5, tick_color),
                     );
                 }
 
-                painter.text(
-                    Pos2::new(rect.min.x + metrics.gutter - metrics.cw, sequence_y),
-                    Align2::RIGHT_TOP,
-                    (block_start + 1).to_string(),
-                    small.clone(),
-                    weak,
-                );
+                if double {
+                    let lo = bottom_cuts.partition_point(|&cut| cut < block_start);
 
-                draw_strands(
-                    painter,
-                    seq,
-                    &block,
-                    &font,
-                    text_color,
-                    weak,
-                    letter_colors
-                        .as_ref()
-                        .map(|f| f as &dyn Fn(u8) -> egui::Color32),
-                );
+                    let hi = bottom_cuts.partition_point(|&cut| cut < high_bound);
 
-                if !metrics.frames.is_empty() {
-                    draw_frames(
-                        painter,
-                        seq,
-                        &block,
-                        &CODES[view.code_idx.min(CODES.len() - 1)],
-                        &metrics.frames,
-                        top + metrics.frames_top(block_index),
-                        &font,
-                        weak,
-                        p.danger,
-                    );
-                }
-
-                if enz_on {
-                    let x_at = |cut: usize| {
-                        if cut == block_start {
-                            text_left
-                        } else {
-                            metrics.x_end(text_left, cut - block_start)
-                        }
-                    };
-
-                    let high_bound = if block_end == metrics.len {
-                        metrics.len + 1
-                    } else {
-                        block_end
-                    };
-
-                    let lo = top_cuts.partition_point(|cut| cut.0 < block_start);
-
-                    let hi = top_cuts.partition_point(|cut| cut.0 < high_bound);
-
-                    let mut row_end = [f32::MIN; 2];
-
-                    for &(cut, enzyme) in &top_cuts[lo..hi] {
-                        let label = cut_label(enzymes[enzyme].name, cut, seq.len());
-
+                    for &cut in &bottom_cuts[lo..hi] {
                         let x = x_at(cut);
-
-                        let label_width = label.chars().count() as f32 * small_cw + 6.0;
-
-                        let mut y_start = sequence_y;
-
-                        if let Some(row) = (0..2).find(|&row| x >= row_end[row]) {
-                            row_end[row] = x + label_width;
-
-                            let y = top + metrics.ruler_h + row as f32 * enz_row_h;
-
-                            painter.text(
-                                Pos2::new(x + 2.0, y),
-                                Align2::LEFT_TOP,
-                                label,
-                                small.clone(),
-                                tick_color,
-                            );
-
-                            y_start = y + 2.0;
-                        }
-
-                        let tick_top = if metrics.forward_h > 0.0 {
-                            sequence_y
-                        } else {
-                            y_start
-                        };
 
                         painter.line_segment(
                             [
-                                Pos2::new(x, tick_top),
                                 Pos2::new(x, sequence_y + metrics.row_h),
+                                Pos2::new(x, sequence_y + 2.0 * metrics.row_h),
                             ],
                             Stroke::new(1.5, tick_color),
                         );
                     }
-
-                    if double {
-                        let lo = bottom_cuts.partition_point(|&cut| cut < block_start);
-
-                        let hi = bottom_cuts.partition_point(|&cut| cut < high_bound);
-
-                        for &cut in &bottom_cuts[lo..hi] {
-                            let x = x_at(cut);
-
-                            painter.line_segment(
-                                [
-                                    Pos2::new(x, sequence_y + metrics.row_h),
-                                    Pos2::new(x, sequence_y + 2.0 * metrics.row_h),
-                                ],
-                                Stroke::new(1.5, tick_color),
-                            );
-                        }
-                    }
-                }
-
-                draw_features(
-                    painter,
-                    seq,
-                    &block,
-                    &derived.lanes,
-                    top + metrics.lanes_top(block_index),
-                    metrics.lane_h,
-                    &small,
-                );
-
-                let fragments = draw_primers_with_mismatches(
-                    painter,
-                    primer_marks,
-                    &primer_results.mismatch_sets,
-                    PrimerLayout {
-                        block: &block,
-                        template_len: metrics.len,
-                        forward_top: top + metrics.forward_top(block_index),
-                        reverse_top: top + metrics.reverse_top(block_index),
-                        lane_height: primer_lane_h,
-                        base_font: &font,
-                        label_font: &small,
-                    },
-                );
-
-                for fragment in fragments {
-                    let mark = &primer_marks[fragment.mark_index];
-
-                    let wraps = mark.site.wraps_origin(metrics.len);
-
-                    let response = ui.interact(
-                        fragment.rect,
-                        ui.make_persistent_id((
-                            "sequence_primer",
-                            block_index,
-                            fragment.mark_index,
-                            fragment.part_index,
-                        )),
-                        Sense::click(),
-                    );
-
-                    if response.clicked() {
-                        view.caret = None;
-
-                        if wraps {
-                            let site = &mark.site;
-                            view.select_span(
-                                crate::model::Span {
-                                    start: site.start,
-                                    len: site.len,
-                                },
-                                metrics.len,
-                            );
-
-                            view.scroll_to = Some(mark.site.start);
-                        } else {
-                            view.select(mark.site.start, mark.site.last_base(metrics.len));
-                        }
-
-                        ui.ctx().request_repaint();
-                    }
-
-                    let action = tr!(
-                        "\nClick to select the site.",
-                        "\nClic para seleccionar el sitio."
-                    );
-
-                    let _ = response.on_hover_text(format!(
-                        "{}{}",
-                        matched_primer_tooltip(
-                            mark,
-                            &primer_results.mismatch_sets[fragment.mark_index],
-                            metrics.len,
-                        ),
-                        action,
-                    ));
                 }
             }
-        });
+
+            draw_features(
+                painter,
+                seq,
+                &block,
+                &derived.lanes,
+                block_y + metrics.lanes_top(block_index),
+                metrics.lane_h,
+                &small,
+            );
+
+            let fragments = draw_primers_with_mismatches(
+                painter,
+                primer_marks,
+                &primer_results.mismatch_sets,
+                PrimerLayout {
+                    block: &block,
+                    template_len: metrics.len,
+                    forward_top: block_y + metrics.forward_top(block_index),
+                    reverse_top: block_y + metrics.reverse_top(block_index),
+                    lane_height: primer_lane_h,
+                    base_font: &font,
+                    label_font: &small,
+                },
+            );
+
+            for fragment in fragments {
+                let mark = &primer_marks[fragment.mark_index];
+
+                let wraps = mark.site.wraps_origin(metrics.len);
+
+                let response = ui.interact(
+                    fragment.rect,
+                    ui.make_persistent_id((
+                        "sequence_primer",
+                        block_index,
+                        fragment.mark_index,
+                        fragment.part_index,
+                    )),
+                    Sense::click(),
+                );
+
+                if response.clicked() {
+                    view.caret = None;
+
+                    if wraps {
+                        let site = &mark.site;
+                        view.select_span(
+                            crate::model::Span {
+                                start: site.start,
+                                len: site.len,
+                            },
+                            metrics.len,
+                        );
+
+                        view.scroll_to = Some(mark.site.start);
+                    } else {
+                        view.select(mark.site.start, mark.site.last_base(metrics.len));
+                    }
+
+                    ui.ctx().request_repaint();
+                }
+
+                let action = tr!(
+                    "\nClick to select the site.",
+                    "\nClic para seleccionar el sitio."
+                );
+
+                let _ = response.on_hover_text(format!(
+                    "{}{}",
+                    matched_primer_tooltip(
+                        mark,
+                        &primer_results.mismatch_sets[fragment.mark_index],
+                        metrics.len,
+                    ),
+                    action,
+                ));
+            }
+        }
+    });
+
+    if is_virtual {
+        // Solo el arrastre de la barra mueve el offset por su cuenta (la rueda ya se aplicó arriba).
+        let moved = out.state.clamped_offset().y;
+
+        if (moved - bar).abs() > 0.5 {
+            view.scroll_top = bar_to_top(moved, total, h);
+            ui.ctx().request_repaint();
+        }
+    }
 
     command
 }
@@ -834,6 +913,62 @@ pub(crate) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn canvas_harness(
+        caret: Option<usize>,
+    ) -> egui_kittest::Harness<'static, crate::ui::seqview::Document> {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGTACGTAC".to_owned();
+        let mut document = crate::ui::seqview::Document::new(seq);
+        document.view.caret = caret;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, document: &mut crate::ui::seqview::Document| {
+                    let crate::ui::seqview::Document {
+                        data,
+                        view,
+                        derived,
+                        ..
+                    } = document;
+                    show(ui, data, view, derived, &Marks::empty(), None);
+                },
+                document,
+            );
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn the_sequence_canvas_takes_focus_and_moves_the_caret() {
+        let mut harness = canvas_harness(Some(3));
+        assert!(
+            harness
+                .query_by_label_contains("Sequence view: 10")
+                .is_some()
+        );
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        assert_eq!(harness.state().view.caret, Some(4));
+    }
+
+    #[test]
+    fn shift_arrow_extends_the_selection_on_a_focused_canvas() {
+        let mut harness = canvas_harness(Some(3));
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+        harness.run();
+        let view = &harness.state().view;
+        assert_eq!(
+            view.selection(10),
+            Some(crate::model::Span { start: 3, len: 2 })
+        );
+        assert!(harness.query_by_label_contains("selection 4–5").is_some());
+    }
 
     #[test]
     fn insertion_sites_are_hit_on_their_row() {
@@ -869,8 +1004,8 @@ mod tests {
         };
         let under = |x: f32, row: f32| {
             let row = row as usize;
-            let y = metrics.block_top(row) + metrics.lanes_top(row) + 8.0;
-            feature_under(&metrics, Pos2::ZERO, Pos2::new(x, y), &seq, &derived)
+            let y = metrics.block_top(row) as f32 + metrics.lanes_top(row) + 8.0;
+            feature_under(&metrics, Pos2::ZERO, 0.0, Pos2::new(x, y), &seq, &derived)
                 .map(|feature| feature.ranges[0].start)
         };
 
@@ -881,5 +1016,125 @@ mod tests {
         // Rows hold two groups of ten plus one gap: 21 cells.
         assert_eq!(under(209.0, 1.0), Some(40));
         assert_eq!(under(209.0, 0.0), None);
+    }
+
+    use crate::ui::sequence_viewer::SCROLL_CAP;
+
+    const VIRTUAL_LEN: usize = 1_500_000;
+
+    fn size_harness(len: usize) -> egui_kittest::Harness<'static, crate::ui::seqview::Document> {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGT".repeat(len / 4);
+        let document = crate::ui::seqview::Document::new(seq);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(200.0, 300.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, document: &mut crate::ui::seqview::Document| {
+                    let crate::ui::seqview::Document {
+                        data,
+                        view,
+                        derived,
+                        ..
+                    } = document;
+                    show(ui, data, view, derived, &Marks::empty(), None);
+                },
+                document,
+            );
+        harness.run_steps(3);
+        harness
+    }
+
+    /// Ventana pequeña: ~1,5 Mb ya supera `SCROLL_CAP`. Afirma que se está en modo virtual.
+    fn virtual_harness() -> egui_kittest::Harness<'static, crate::ui::seqview::Document> {
+        let mut harness = size_harness(VIRTUAL_LEN);
+        harness.state_mut().view.scroll_to = Some(VIRTUAL_LEN - 1);
+        harness.run_steps(3);
+        assert!(
+            harness.state().view.scroll_top > SCROLL_CAP,
+            "no está en modo virtual: {}",
+            harness.state().view.scroll_top
+        );
+        harness
+    }
+
+    fn move_pointer(harness: &egui_kittest::Harness<'_, crate::ui::seqview::Document>, pos: Pos2) {
+        harness.hover_at(pos);
+    }
+
+    #[test]
+    fn virtual_scroll_reaches_the_last_base() {
+        let harness = virtual_harness();
+        assert_eq!(harness.state().view.visible_bases.1, VIRTUAL_LEN);
+    }
+
+    #[test]
+    fn virtual_wheel_moves_one_to_one() {
+        let mut harness = virtual_harness();
+        harness.state_mut().view.scroll_top = 1_000_000.0;
+        harness.run_steps(2);
+        let before = harness.state().view.scroll_top;
+        move_pointer(&harness, Pos2::new(100.0, 150.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(40);
+        let moved = harness.state().view.scroll_top - before;
+        assert!((moved - 120.0).abs() <= 1.0, "movió {moved}");
+    }
+
+    #[test]
+    fn virtual_bar_drag_jumps_proportionally() {
+        let mut harness = virtual_harness();
+        let max = harness.state().view.scroll_top;
+        harness.state_mut().view.scroll_top = 0.0;
+        harness.run_steps(3);
+        // Barra a la derecha del área (x 192..200, y 69..292): agarra el tirador arriba y arrastra a la mitad.
+        let x = 195.0;
+        harness.hover_at(Pos2::new(x, 74.0));
+        harness.run_steps(2);
+        harness.drag_at(Pos2::new(x, 74.0));
+        harness.run_steps(2);
+        harness.hover_at(Pos2::new(x, 180.0));
+        harness.run_steps(3);
+        harness.drop_at(Pos2::new(x, 180.0));
+        harness.run_steps(3);
+        let fraction = harness.state().view.scroll_top / max;
+        assert!((0.35..0.65).contains(&fraction), "fracción {fraction}");
+    }
+
+    #[test]
+    fn virtual_click_places_the_caret_in_view() {
+        let mut harness = virtual_harness();
+        harness.state_mut().view.scroll_top = 2_000_000.0;
+        harness.run_steps(3);
+        harness.hover_at(Pos2::new(100.0, 150.0));
+        harness.run_steps(1);
+        harness.drag_at(Pos2::new(100.0, 150.0));
+        harness.run_steps(1);
+        harness.drop_at(Pos2::new(100.0, 150.0));
+        harness.run_steps(3);
+        let view = &harness.state().view;
+        let caret = view.caret.expect("el clic debe colocar el cursor");
+        assert!(
+            (view.visible_bases.0..=view.visible_bases.1).contains(&caret),
+            "{caret} fuera de {:?}",
+            view.visible_bases
+        );
+    }
+
+    #[test]
+    fn small_sequences_keep_the_plain_scroll() {
+        let mut harness = size_harness(20_000);
+        harness.state_mut().view.scroll_to = Some(19_999);
+        harness.run_steps(5);
+        let top = harness.state().view.scroll_top;
+        assert!(top > 0.0 && top < SCROLL_CAP, "{top}");
+        assert_eq!(harness.state().view.visible_bases.1, 20_000);
     }
 }

@@ -1522,3 +1522,16 @@ fn chosen_gel_documents_survive_a_session_round_trip() {
     let old: crate::session::WorkspaceState = serde_json::from_str(r#"{"zoom":2.0}"#).unwrap();
     assert!(old.gel_documents.is_empty());
 }
+
+#[test]
+fn the_ancestry_layer_is_only_written_when_on() {
+    let off = serde_json::to_string(&crate::session::WorkspaceState::default()).unwrap();
+    assert!(!off.contains("ancestry"));
+    let on = crate::session::WorkspaceState {
+        ancestry: true,
+        ..Default::default()
+    };
+    let back: crate::session::WorkspaceState =
+        serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+    assert!(back.ancestry);
+}

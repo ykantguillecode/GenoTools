@@ -73,6 +73,38 @@ impl GenoTools {
         self.active = self.tabs.len() - 1;
     }
 
+    /// Opens a shotgun consensus as a new document; the reference is not touched.
+    pub(super) fn open_consensus_document(&mut self, sequence: Sequence) {
+        let n = sequence.residues.bytes().filter(|&b| b == b'N').count();
+        let mut notice = tr!(
+            "Consensus opened in a new tab.",
+            "Consenso abierto en una pestaña nueva."
+        )
+        .to_owned();
+        if n > 0 {
+            notice.push(' ');
+            notice.push_str(&trn!(
+                n,
+                "{n} base is N (low coverage).",
+                "{n} bases are N (low coverage).",
+                "{n} base es N (poca cobertura).",
+                "{n} bases son N (poca cobertura).",
+                n = n
+            ));
+        }
+        self.adopt_product(Document::new(sequence), Some(notice));
+    }
+
+    /// Opens an assembled contig as a new document.
+    pub(super) fn open_contig_document(&mut self, sequence: Sequence) {
+        let notice = trf!(
+            "{} opened in a new tab.",
+            "{} abierto en una pestaña nueva.",
+            sequence.name
+        );
+        self.adopt_product(Document::new(sequence), Some(notice));
+    }
+
     pub(super) fn remember_session(&mut self, path: &Path) {
         if !path.exists() {
             return;
@@ -325,6 +357,28 @@ impl GenoTools {
         }
     }
 
+    /// Quita de cada gel los carriles cuyo documento ya no está abierto y
+    /// devuelve cuántos descartó, para avisar y no perderlos en silencio.
+    pub(super) fn prune_gel_lanes(&mut self) -> usize {
+        let open: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Sequence(doc) => doc.data.uid.clone(),
+                _ => None,
+            })
+            .collect();
+        let mut dropped = 0;
+        for tab in &mut self.tabs {
+            if let Tab::Sequence(doc) = tab {
+                let before = doc.view.gel_documents.len();
+                doc.view.gel_documents.retain(|uid| open.contains(uid));
+                dropped += before - doc.view.gel_documents.len();
+            }
+        }
+        dropped
+    }
+
     pub(super) fn open_session_now(&mut self, path: PathBuf) {
         match session::load_session(&path) {
             Ok(LoadedSession {
@@ -357,6 +411,7 @@ impl GenoTools {
                     active_document,
                 );
 
+                let dropped_lanes = self.prune_gel_lanes();
                 self.notice = Some(
                     trn!(
                         self.tabs.len() - 1,
@@ -365,7 +420,8 @@ impl GenoTools {
                         "Sesión abierta: {} documento.",
                         "Sesión abierta: {} documentos.",
                         self.tabs.len() - 1
-                    ) + &dropped_ancestors_note(dropped_ancestors),
+                    ) + &dropped_ancestors_note(dropped_ancestors)
+                        + &dropped_lanes_note(dropped_lanes),
                 );
                 self.remember_session(&path);
             }
@@ -761,5 +817,22 @@ fn dropped_ancestors_note(dropped: usize) -> String {
         " No se pudo leer {} ancestro y se omitió.",
         " No se pudo leer {} ancestros y se omitieron.",
         dropped
+    )
+}
+
+fn dropped_lanes_note(count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    format!(
+        " {}",
+        trn!(
+            count,
+            "{} gel lane was dropped because its document is missing.",
+            "{} gel lanes were dropped because their documents are missing.",
+            "Se descartó {} carril del gel porque falta su documento.",
+            "Se descartaron {} carriles del gel porque faltan sus documentos.",
+            count
+        )
     )
 }

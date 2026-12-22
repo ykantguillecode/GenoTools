@@ -333,6 +333,21 @@ fn draw_alignment_block(
 
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(row_width, VIEWER_BLOCK_HEIGHT), Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            trf!(
+                "Alignment block, columns {} to {} of {}, identity {:.1}%, {} gaps",
+                "Bloque del alineamiento, columnas {} a {} de {}, identidad {:.1} %, {} huecos",
+                start + 1,
+                end,
+                query_aligned.len(),
+                alignment.identity,
+                alignment.gaps()
+            ),
+        )
+    });
 
     if response.hovered() {
         ui.painter()
@@ -663,5 +678,25 @@ pub(crate) fn export_text(
                 path.display()
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn the_alignment_block_announces_identity_and_gaps() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let alignment = crate::analysis::alignment::align_global_dna("ACGTACGT", "ACGTCGT");
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui(move |ui| show_alignment_viewer(ui, &alignment, 0));
+        harness.run();
+        harness.get_by_label_contains("Alignment block, columns 1 to 8 of 8, identity");
+        harness.get_by_label_contains("1 gaps");
     }
 }

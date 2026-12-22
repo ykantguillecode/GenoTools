@@ -253,6 +253,22 @@ fn apply_system_mode(ctx: &egui::Context, mode: dark_light::Mode) {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    #[test]
+    fn apply_rounding_sets_radii_on_both_themes() {
+        let ctx = egui::Context::default();
+        super::apply_rounding(&ctx);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.set_theme(theme);
+            let style = ctx.global_style();
+            assert_eq!(style.visuals.window_corner_radius, CornerRadius::same(8));
+            assert_eq!(style.visuals.menu_corner_radius, CornerRadius::same(6));
+            assert_eq!(
+                style.visuals.widgets.inactive.corner_radius,
+                CornerRadius::same(5)
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -283,6 +299,28 @@ mod tests {
         assert_eq!(ctx.theme(), egui::Theme::Light);
         assert_eq!(mode_preference(dark_light::Mode::Unspecified), None);
     }
+}
+
+/// Estilo redondeado de la app real; los tests no lo llaman y conservan `visuals_for_theme`.
+pub fn apply_rounding(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        let v = &mut style.visuals;
+        v.window_corner_radius = CornerRadius::same(8);
+        v.menu_corner_radius = CornerRadius::same(6);
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = CornerRadius::same(5);
+        }
+        v.window_shadow.blur = 24;
+        v.window_shadow.offset = [0, 6];
+        v.popup_shadow.blur = 12;
+        v.popup_shadow.offset = [0, 4];
+    });
 }
 
 /// Complete Visuals for a theme.

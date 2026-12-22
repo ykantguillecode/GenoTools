@@ -81,13 +81,13 @@ pub(crate) fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &mut SeqViewSta
         // Fija y visible: la energía es una estimación, no un resultado experimental.
         if is_rna {
             ui.label(tr!(
-                "Estimate: RNA reduced model (Turner 2004, NNDB), 37 °C only, no terminal mismatches, dangling ends or special loops, no pseudoknots. Alternatives are not an exhaustive suboptimal set.",
-                "Estimación: ARN, modelo reducido (Turner 2004, NNDB), solo a 37 °C, sin mismatches terminales, extremos colgantes ni bucles especiales, sin pseudonudos. Las alternativas no son un conjunto exhaustivo de subóptimos."
+                "Estimate: RNA model with Turner 2004 (NNDB) tables for stacking, terminal mismatches, dangling ends, special hairpins and 1×1, 2×1, 2×2, 1×n and 2×3 internal loops, 37 °C only, no pseudoknots. Alternatives are not an exhaustive suboptimal set.",
+                "Estimación: modelo de ARN con las tablas de Turner 2004 (NNDB) para apilamiento, mismatches terminales, extremos colgantes, horquillas especiales y bucles internos 1×1, 2×1, 2×2, 1×n y 2×3, solo a 37 °C, sin pseudonudos. Las alternativas no son un conjunto exhaustivo de subóptimos."
             ));
             ui.label(
                 egui::RichText::new(tr!(
-                    "Multiloop parameters a and c come from the NNDB table, but the average-asymmetry term and the strain term are omitted. 1×1 and 1×2 internal loops use the generic loop value.",
-                    "Los parámetros a y c del multibucle vienen de la tabla de NNDB, pero se omiten el término de asimetría media y el strain. Los bucles internos 1×1 y 1×2 usan el valor genérico."
+                    "Left out: the multiloop average-asymmetry and strain terms are only added after the fold (the search does not look for them), the special GU motif, salt and other temperatures, pseudoknots.",
+                    "Fuera del modelo: la asimetría media y el strain del multibucle solo se suman después del plegado (la búsqueda no los persigue), el motivo GU especial, las sales, otras temperaturas y los pseudonudos."
                 ))
                 .color(p.warning),
             );
@@ -151,7 +151,7 @@ pub(crate) fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &mut SeqViewSta
             return;
         };
         ui.add_space(spacing::SP_SM);
-        arc_diagram(ui, result.len, result.offset, &folded.pairs);
+        arc_diagram(ui, result.len, result.offset, &folded.pairs, folded.dg);
         let bracket = fold::dot_bracket(result.len, &folded.pairs);
         ui.horizontal(|ui| {
             section_header(ui, "Dot-bracket");
@@ -164,22 +164,25 @@ pub(crate) fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &mut SeqViewSta
 }
 
 /// Un semicírculo por par; la altura crece con la distancia entre las bases.
-fn arc_diagram(ui: &mut egui::Ui, len: usize, offset: usize, pairs: &[(usize, usize)]) {
+fn arc_diagram(ui: &mut egui::Ui, len: usize, offset: usize, pairs: &[(usize, usize)], dg: f64) {
     let p = palette(ui);
     let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ARC_H), Sense::hover());
+        ui.allocate_exact_size(vec2(ui.available_width(), ARC_H), Sense::click());
     // Un lector de pantalla no ve el dibujo: lo describe con el número de pares.
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::Role::Label,
+            egui::Role::Canvas,
             true,
             trn!(
                 pairs.len(),
-                "Arc diagram, {} base pair",
-                "Arc diagram, {} base pairs",
-                "Diagrama de arcos, {} par de bases",
-                "Diagrama de arcos, {} pares de bases",
-                pairs.len()
+                "Arc diagram, {} base pair, {:.2} kcal/mol, bases {}–{}",
+                "Arc diagram, {} base pairs, {:.2} kcal/mol, bases {}–{}",
+                "Diagrama de arcos, {} par de bases, {:.2} kcal/mol, bases {}–{}",
+                "Diagrama de arcos, {} pares de bases, {:.2} kcal/mol, bases {}–{}",
+                pairs.len(),
+                dg,
+                offset + 1,
+                offset + len
             ),
         )
     });
@@ -223,7 +226,7 @@ fn arc_diagram(ui: &mut egui::Ui, len: usize, offset: usize, pairs: &[(usize, us
 mod tests {
     use super::*;
     use crate::i18n::Lang::{En, Es};
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     fn fold_of(seq: &str) -> Vec<Folded> {
         let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -316,18 +319,8 @@ mod tests {
     #[test]
     fn structure_page_labels_the_rna_model() {
         for (lang, rna_labels, dna_only, dna_model) in [
-            (
-                En,
-                ["reduced model", "NNDB table"],
-                "DNA only",
-                "reduced model",
-            ),
-            (
-                Es,
-                ["modelo reducido", "tabla de NNDB"],
-                "solo ADN",
-                "modelo reducido",
-            ),
+            (En, ["Turner 2004", "GU motif"], "DNA only", "Turner 2004"),
+            (Es, ["Turner 2004", "motivo GU"], "solo ADN", "Turner 2004"),
         ] {
             crate::i18n::set_lang(lang);
             let mut rna = Sequence::new_empty(SeqKind::Rna);
@@ -359,5 +352,55 @@ mod tests {
             assert!(h.query_by_label_contains(dna_model).is_none(), "{lang:?}");
         }
         crate::i18n::set_lang(En);
+    }
+
+    #[test]
+    fn the_model_note_lists_what_is_left_out() {
+        for (lang, old) in [
+            (En, "no terminal mismatches"),
+            (Es, "sin mismatches terminales"),
+        ] {
+            crate::i18n::set_lang(lang);
+            let mut rna = Sequence::new_empty(SeqKind::Rna);
+            rna.residues = "GGGGAAAACCCC".to_owned();
+            let h = harness(rna.clone(), SeqViewState::new(&rna));
+            assert!(
+                h.query_by_label_contains(if lang == Es { "motivo GU" } else { "GU motif" })
+                    .is_some(),
+                "{lang:?}"
+            );
+            assert!(h.query_by_label_contains(old).is_none(), "{lang:?}");
+        }
+        crate::i18n::set_lang(En);
+    }
+
+    #[test]
+    fn the_arc_diagram_is_focusable() {
+        crate::i18n::set_lang(En);
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "GGGGAAAACCCC".to_owned();
+        let mut view = SeqViewState::new(&sequence);
+        view.structure.result = Some(StructureResult {
+            revision: 0,
+            offset: 0,
+            len: 12,
+            structures: fold_of("GGGGAAAACCCC"),
+        });
+        let mut h = harness(sequence, view);
+        let arc = h.get_by_label_contains("Arc diagram");
+        let label = arc.accesskit_node().label().unwrap();
+        assert!(
+            label.contains("kcal/mol") && label.contains("bases 1\u{2013}12"),
+            "{label}"
+        );
+        // Los botones y radios anteriores también toman el foco: se tabula hasta el lienzo.
+        for _ in 0..12 {
+            h.key_press(egui::Key::Tab);
+            h.run();
+            if h.get_by_label_contains("Arc diagram").is_focused() {
+                return;
+            }
+        }
+        panic!("the arc diagram never took focus");
     }
 }

@@ -1,6 +1,7 @@
 //! Alignment configuration dialog (modal).
 
 use crate::analysis::alignment::{AlignmentConfig, AlignmentMode, SubstitutionMatrix};
+use crate::analysis::external_align::{ALIGNERS, Aligner, found_in_path};
 use crate::analysis::msa::MsaInput;
 use crate::model::SeqKind;
 use crate::ui::seqview::DocId;
@@ -42,6 +43,10 @@ pub struct AlignmentDialogState {
     pub use_manual_target: bool,
     /// Tipo de secuencia para auto-selección de matriz.
     pub seq_type: SeqType,
+    /// Motor del MSA: índice en `ALIGNERS`; None = integrado.
+    pub engine: Option<usize>,
+    /// Qué alineadores hay en el PATH (calculado al abrir el diálogo).
+    pub engines_found: [bool; ALIGNERS.len()],
 }
 
 /// Tipo de secuencia para auto-selección de matriz.
@@ -129,6 +134,7 @@ pub struct PairwiseRequest {
 pub struct MsaRequest {
     pub sequences: Vec<MsaInput>,
     pub config: AlignmentConfig,
+    pub engine: Option<&'static Aligner>,
 }
 
 /// Resultado del diálogo.
@@ -166,6 +172,8 @@ impl AlignmentDialogState {
         self.use_manual_query = false;
         self.use_manual_target = false;
         self.seq_type = SeqType::Nucleotides;
+        self.engine = None;
+        self.engines_found = ALIGNERS.map(|a| found_in_path(a.binary).is_some());
     }
 
     /// Abre el diálogo con una secuencia ya cargada como query.
@@ -320,7 +328,14 @@ fn collect_alignment_result(
         config.mode = AlignmentMode::Global;
         config.matrix = effective_matrix_choice(state).matrix(state.seq_type);
 
-        return Some(DialogResult::Multiple(MsaRequest { sequences, config }));
+        return Some(DialogResult::Multiple(MsaRequest {
+            sequences,
+            config,
+            engine: state
+                .engine
+                .filter(|&i| state.engines_found[i] && ALIGNERS[i].importable())
+                .map(|i| &ALIGNERS[i]),
+        }));
     }
 
     if validate_sequence_types(state, seq_doc_infos).is_some()
@@ -920,6 +935,7 @@ fn show_multiple(
     ui.add_space(spacing::SP_MD);
     ui.separator();
     ui.add_space(spacing::SP_SM);
+    show_engine_selector(ui, state);
     show_parameters(ui, state, false, seq_doc_infos);
     ui.add_space(spacing::SP_XS);
     ui.weak(trf!(
@@ -933,6 +949,47 @@ fn show_multiple(
         "The MSA uses global alignment. At least two sequences are needed.",
         "El MSA usa alineamiento global. Se necesitan al menos dos secuencias."
     ));
+}
+
+/// Selector de motor; no se pinta si no hay ningún alineador externo en el
+/// PATH, para no alterar el diálogo de quien no los tiene.
+fn show_engine_selector(ui: &mut Ui, state: &mut AlignmentDialogState) {
+    if !state.engines_found.iter().any(|found| *found) {
+        return;
+    }
+    let selected = state
+        .engine
+        .map_or(tr!("Built-in", "Integrado"), |index| ALIGNERS[index].label);
+    ui.horizontal(|ui| {
+        ui.label(tr!("Engine", "Motor"));
+        egui::ComboBox::from_id_salt("msa_engine")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut state.engine, None, tr!("Built-in", "Integrado"));
+                for (index, aligner) in ALIGNERS.iter().enumerate() {
+                    let usable = state.engines_found[index] && aligner.importable();
+                    let label = if !state.engines_found[index] {
+                        trf!(
+                            "{} not found in PATH",
+                            "{} no está en el PATH",
+                            aligner.label
+                        )
+                    } else if !aligner.importable() {
+                        trf!(
+                            "{} (detected, output cannot be imported)",
+                            "{} (detectado, su salida no se puede importar)",
+                            aligner.label
+                        )
+                    } else {
+                        aligner.label.to_owned()
+                    };
+                    ui.add_enabled_ui(usable, |ui| {
+                        ui.selectable_value(&mut state.engine, Some(index), label);
+                    });
+                }
+            });
+    });
+    ui.add_space(spacing::SP_SM);
 }
 
 fn seq_type_for_kind(kind: SeqKind) -> SeqType {
@@ -1193,6 +1250,50 @@ mod tests {
 
         assert_eq!(result.config.matrix, SubstitutionMatrix::BLOSUM62_SIMPLE);
         assert_eq!(result.query_offset, 0);
+    }
+
+    #[test]
+    fn the_dialog_disables_a_missing_aligner() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut state = AlignmentDialogState::new();
+        state.engines_found = [true, false, false, false, false];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut AlignmentDialogState| show_engine_selector(ui, state),
+                state,
+            );
+        harness.run();
+        harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+        harness.run();
+        assert!(
+            !harness
+                .get_by_label_contains("MAFFT")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            harness
+                .get_by_label_contains("MUSCLE")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn the_engine_selector_is_hidden_without_external_aligners() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, state: &mut AlignmentDialogState| show_engine_selector(ui, state),
+                AlignmentDialogState::new(),
+            );
+        harness.run();
+        assert!(harness.query_by_label_contains("Built-in").is_none());
     }
 
     #[test]

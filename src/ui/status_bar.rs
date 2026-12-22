@@ -16,14 +16,28 @@ pub fn show_contents(
     sequence: &Sequence,
     view: &SeqViewState,
     reaction: &TmParams,
+    counts: &[usize],
 ) {
     let mut total = format!("{} {}", sequence.len(), sequence.kind.unit());
     if sequence.kind != SeqKind::Protein {
         total = format!("{total} · {}", sequence.topology.label());
     }
-    // shortcut: sin el recuento 19/34, mostrarlo si el panel de enzimas expone esos totales
     if let Some(set) = view.enzyme_set.as_deref() {
-        total = format!("{total} · {}", crate::ui::digest_ui::set_label(set));
+        let (cut, all) = crate::ui::digest_ui::set_counts(
+            Some(set),
+            &crate::ui::settings::current().enzyme_sets,
+            counts,
+        );
+        total = format!(
+            "{total} · {}",
+            trf!(
+                "{} · {}/{}",
+                "{} · {}/{}",
+                crate::ui::digest_ui::set_label(set),
+                cut,
+                all
+            )
+        );
     }
 
     let selection = view.selection(sequence.len());
@@ -122,7 +136,13 @@ fn selection_text(sequence: &Sequence, span: Span, reaction: &TmParams) -> Strin
 }
 
 /// Panel inferior del documento; debe llamarse antes de la vista central.
-pub fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &SeqViewState, reaction: &TmParams) {
+pub fn show(
+    ui: &mut egui::Ui,
+    sequence: &Sequence,
+    view: &SeqViewState,
+    reaction: &TmParams,
+    counts: &[usize],
+) {
     let p = palette(ui);
     egui::Panel::bottom("seq_status")
         .exact_size(INFO_BAR_H)
@@ -133,7 +153,7 @@ pub fn show(ui: &mut egui::Ui, sequence: &Sequence, view: &SeqViewState, reactio
                 .inner_margin(egui::Margin::symmetric(spacing::SP_SM as i8, 0)),
         )
         .show(ui, |ui| {
-            show_contents(ui, sequence, view, reaction);
+            show_contents(ui, sequence, view, reaction, counts);
         });
 }
 
@@ -165,6 +185,7 @@ mod tests {
                         &Sequence::new_empty(SeqKind::Dna),
                         &SeqViewState::new(&Sequence::new_empty(SeqKind::Dna)),
                         &TmParams::default(),
+                        &[],
                     );
                 });
             harness.run();
@@ -231,7 +252,7 @@ mod tests {
             .build_ui(move |ui| {
                 let mut view = SeqViewState::new(&sequence);
                 view.enzyme_set = set.clone();
-                show_contents(ui, &sequence, &view, &TmParams::default());
+                show_contents(ui, &sequence, &view, &TmParams::default(), &[]);
             });
         harness.run();
         harness
@@ -241,8 +262,16 @@ mod tests {
     fn the_status_bar_names_the_chosen_enzyme_set() {
         crate::i18n::set_lang(crate::i18n::Lang::En);
         let label = crate::ui::digest_ui::set_label("builtin:single").to_owned();
-        status_text(Some("builtin:single")).get_by_label(&format!("4 bp · linear · {label}"));
-        status_text(Some("mine")).get_by_label("4 bp · linear · mine");
+        status_text(Some("builtin:single"))
+            .get_by_label_contains(&format!("4 bp · linear · {label}"));
+        status_text(Some("mine")).get_by_label_contains("4 bp · linear · mine");
+    }
+
+    #[test]
+    fn the_status_bar_shows_the_set_count() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let label = crate::ui::digest_ui::set_label("builtin:single").to_owned();
+        status_text(Some("builtin:single")).get_by_label(&format!("4 bp · linear · {label} · 0/0"));
     }
 
     #[test]

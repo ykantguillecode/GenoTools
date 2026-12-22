@@ -1,12 +1,15 @@
 pub mod abi;
 pub mod alignment;
+mod binreader;
 pub mod dna;
 pub mod embl;
 pub mod fasta;
 pub mod fastq;
+pub mod gck;
 pub mod genbank;
 pub mod gff3;
 pub mod swissprot;
+pub mod xdna;
 
 use crate::model::Sequence;
 use crate::model::primer::Primer;
@@ -75,6 +78,8 @@ pub(crate) const EMBL_EXTENSIONS: &[&str] = &["embl"];
 pub(crate) const GFF3_EXTENSIONS: &[&str] = &["gff3", "gff"];
 pub(crate) const SWISSPROT_EXTENSIONS: &[&str] = &["dat", "sp", "swiss"];
 pub(crate) const FASTQ_EXTENSIONS: &[&str] = &["fastq", "fq", "gz"];
+pub(crate) const GCK_EXTENSIONS: &[&str] = &["gck"];
+pub(crate) const XDNA_EXTENSIONS: &[&str] = &["xdna", "xprt"];
 pub(crate) const ABI_EXTENSIONS: &[&str] = &["ab1", "abi"];
 /// Lecturas de secuenciación: FASTQ y Sanger.
 pub(crate) const READ_EXTENSIONS: &[&str] = &["fastq", "fq", "gz", "ab1", "abi"];
@@ -88,6 +93,8 @@ pub(crate) fn openable_extensions() -> Vec<&'static str> {
         GFF3_EXTENSIONS,
         SWISSPROT_EXTENSIONS,
         &["dna"],
+        GCK_EXTENSIONS,
+        XDNA_EXTENSIONS,
         ABI_EXTENSIONS,
     ]
     .concat()
@@ -123,6 +130,60 @@ fn without_primers(
     })
 }
 
+/// Invierte `export::with_primer_features`: las `primer_bind` con `/note="sequence: ..."` pasan a
+/// `Primer` (la cola 5′ es lo que sobra de la secuencia sobre el sitio) y salen de las features;
+/// las ajenas se quedan. Un primer con varios sitios se importa una vez (nombre y secuencia).
+pub fn primers_from_features(sequence: &mut Sequence) -> Vec<Primer> {
+    let mut primers: Vec<Primer> = Vec::new();
+    sequence.features.retain(|feature| {
+        let Some(text) = (feature.kind == "primer_bind")
+            .then(|| feature.qualifier("note"))
+            .flatten()
+            .and_then(|note| note.strip_prefix("sequence: "))
+        else {
+            return true;
+        };
+        let text = text.trim();
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return true;
+        }
+        let site: usize = feature.ranges.iter().map(|r| r.len()).sum();
+        let tail_len = if site <= text.len() {
+            text.len() - site
+        } else {
+            0
+        };
+        if !primers
+            .iter()
+            .any(|p| p.name == feature.name && p.sequence == text)
+        {
+            primers.push(Primer {
+                name: feature.name.clone(),
+                sequence: text.to_owned(),
+                tail_len,
+                color: None,
+            });
+        }
+        false
+    });
+    primers
+}
+
+/// GenBank y EMBL: los primers exportados vuelven como `Primer`.
+fn with_imported_primers(
+    parsed: Result<Vec<Sequence>, ParseError>,
+) -> Result<Vec<ImportedSequence>, ParseError> {
+    parsed.map(|sequences| {
+        sequences
+            .into_iter()
+            .map(|mut sequence| {
+                let primers = primers_from_features(&mut sequence);
+                ImportedSequence { sequence, primers }
+            })
+            .collect()
+    })
+}
+
 pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseError> {
     let ext = lowercase_extension(path);
 
@@ -136,14 +197,13 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
             || GFF3_EXTENSIONS.contains(&e) =>
         {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
-            let parsed = if EMBL_EXTENSIONS.contains(&e) {
-                embl::parse(&text)
+            if EMBL_EXTENSIONS.contains(&e) {
+                with_imported_primers(embl::parse(&text))
             } else if GFF3_EXTENSIONS.contains(&e) {
-                gff3::parse(&text)
+                without_primers(gff3::parse(&text))
             } else {
-                genbank::parse(&text)
-            };
-            without_primers(parsed)
+                with_imported_primers(genbank::parse(&text))
+            }
         }
         e if SWISSPROT_EXTENSIONS.contains(&e) || e == "txt" => {
             let text = std::fs::read_to_string(path).map_err(ParseError::Io)?;
@@ -164,6 +224,27 @@ pub fn read_imported_path(path: &Path) -> Result<Vec<ImportedSequence>, ParseErr
                     .and_then(|s| s.to_str())
                     .unwrap_or("dna_sequence")
                     .to_string();
+                vec![imported]
+            })
+        }
+        e if GCK_EXTENSIONS.contains(&e) || XDNA_EXTENSIONS.contains(&e) => {
+            let bytes = std::fs::read(path).map_err(ParseError::Io)?;
+            let parsed = if GCK_EXTENSIONS.contains(&e) {
+                gck::parse(&bytes)
+            } else {
+                xdna::parse(&bytes)
+            };
+            parsed.map(|mut imported| {
+                // Un nombre vacío o el genérico de `new_empty` se sustituye por el del archivo.
+                if imported.sequence.name.trim().is_empty()
+                    || imported.sequence.name == Sequence::new_empty(imported.sequence.kind).name
+                {
+                    imported.sequence.name = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("sequence")
+                        .to_string();
+                }
                 vec![imported]
             })
         }
@@ -226,6 +307,25 @@ mod tests {
     }
 
     #[test]
+    fn gck_and_xdna_extensions_are_openable() {
+        let all = openable_extensions();
+        for ext in ["gck", "xdna", "xprt"] {
+            assert!(all.contains(&ext), "{ext}");
+        }
+        let dir = std::env::temp_dir().join(format!("genotools_xdna_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("my plasmid.xdna");
+        let mut bytes = vec![0u8; 112];
+        bytes[1] = 1;
+        bytes[31] = 4;
+        bytes.extend(b"ACGT");
+        std::fs::write(&path, bytes).unwrap();
+        let result = read_path(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(result.unwrap()[0].name, "my plasmid");
+    }
+
+    #[test]
     fn read_extensions_are_fastq_and_abi() {
         assert_eq!(
             READ_EXTENSIONS,
@@ -270,5 +370,85 @@ mod tests {
         let r = read_imported_path(&path);
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(r.unwrap()[0].sequence.name, "pApe");
+    }
+
+    fn round_trip(sequence: &Sequence, primers: &[Primer], ext: &str) -> ImportedSequence {
+        // Un contador por llamada: dos tests con la misma extensión y nº de primers
+        // corren en paralelo y compartirían carpeta.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "genotools_primers_{}_{ext}_{}_{}",
+            std::process::id(),
+            primers.len(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("x.{ext}"));
+        let exported = crate::export::with_primer_features(sequence, primers);
+        crate::export::write_path(&exported, &path).unwrap();
+        let mut imported = read_imported_path(&path);
+        std::fs::remove_dir_all(&dir).ok();
+        imported.as_mut().unwrap().remove(0)
+    }
+
+    fn template() -> Sequence {
+        let mut sequence = Sequence::new_empty(crate::model::SeqKind::Dna);
+        sequence.name = "t".into();
+        sequence.residues = "AAAACCCCGGTTACGATCGATCGGGATTTT".into();
+        sequence
+    }
+
+    fn primer(name: &str, sequence: &str, tail_len: usize) -> Primer {
+        Primer {
+            name: name.into(),
+            sequence: sequence.into(),
+            tail_len,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn exported_primers_come_back_as_primers() {
+        for ext in ["gb", "embl"] {
+            let got = round_trip(&template(), &[primer("P1", "CCCCGGTT", 0)], ext);
+            assert_eq!(got.primers, vec![primer("P1", "CCCCGGTT", 0)], "{ext}");
+            assert!(got.sequence.features.is_empty(), "{ext}");
+        }
+    }
+
+    #[test]
+    fn primer_tail_survives_the_round_trip() {
+        for ext in ["gb", "embl"] {
+            let got = round_trip(&template(), &[primer("P1", "GGAATTCCCCGGTT", 6)], ext);
+            assert_eq!(
+                got.primers,
+                vec![primer("P1", "GGAATTCCCCGGTT", 6)],
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_foreign_primer_bind_stays_a_feature() {
+        let mut sequence = template();
+        sequence.features.push(crate::model::Feature {
+            name: "ext".into(),
+            kind: "primer_bind".into(),
+            strand: crate::model::Strand::Forward,
+            ranges: crate::model::single_range(0..4),
+            qualifiers: vec![("note".into(), "from another tool".into())],
+        });
+        let got = round_trip(&sequence, &[], "gb");
+        assert!(got.primers.is_empty());
+        assert_eq!(got.sequence.features.len(), 1);
+    }
+
+    #[test]
+    fn one_primer_with_two_sites_is_imported_once() {
+        let mut sequence = template();
+        sequence.residues.push_str("CCCCGGTT");
+        let got = round_trip(&sequence, &[primer("P1", "CCCCGGTT", 0)], "gb");
+        assert_eq!(got.primers.len(), 1);
+        assert!(got.sequence.features.is_empty());
     }
 }

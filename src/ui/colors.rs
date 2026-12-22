@@ -91,9 +91,18 @@ fn orf_color(f: &Feature) -> Color32 {
     }
 }
 
+/// Color estable por nombre de ancestro (matiz a partir de un hash FNV-1a del nombre).
+pub fn ancestor_color(name: &str) -> Color32 {
+    let hash = u64::from_str_radix(&crate::model::provenance::fingerprint(name), 16).unwrap_or(0);
+    let hue = (hash % 360) as f32 / 360.0;
+    Color32::from(eframe::egui::ecolor::Hsva::new(hue, 0.5, 0.85, 1.0))
+}
+
 /// Color de un feature en cualquier vista: los ORFs usan hebra, marco y veredicto.
 pub fn display_color(f: &Feature) -> Color32 {
-    if is_orf_kind(&f.kind) {
+    if f.kind == "ancestry" {
+        ancestor_color(f.qualifier("ancestor").unwrap_or(&f.name))
+    } else if is_orf_kind(&f.kind) {
         orf_color(f)
     } else {
         feature_color(&f.kind)
@@ -107,6 +116,20 @@ mod tests {
 
     fn pal() -> Palette {
         Palette::DARK
+    }
+
+    #[test]
+    fn ancestry_colours_are_stable_per_ancestor_name() {
+        assert_eq!(ancestor_color("pUC19"), ancestor_color("pUC19"));
+        assert_ne!(ancestor_color("pUC19"), ancestor_color("insert"));
+        let feature = |name: &str| Feature {
+            name: "x".to_owned(),
+            kind: "ancestry".to_owned(),
+            strand: Strand::Forward,
+            ranges: vec![0..1],
+            qualifiers: vec![("ancestor".to_owned(), name.to_owned())],
+        };
+        assert_eq!(display_color(&feature("pUC19")), ancestor_color("pUC19"));
     }
 
     #[test]

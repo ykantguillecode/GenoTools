@@ -28,15 +28,19 @@ pub(crate) enum Section {
     NewSequences,
     Primers,
     Features,
+    Gel,
+    Enzymes,
 }
 
 impl Section {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::General,
         Self::Files,
         Self::NewSequences,
         Self::Primers,
         Self::Features,
+        Self::Gel,
+        Self::Enzymes,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -46,6 +50,8 @@ impl Section {
             Self::NewSequences => tr!("New sequences", "Secuencias nuevas"),
             Self::Primers => tr!("Primers & PCR", "Primers y PCR"),
             Self::Features => tr!("Feature types", "Tipos de feature"),
+            Self::Gel => tr!("Gel ladders", "Marcadores de gel"),
+            Self::Enzymes => tr!("Enzyme data", "Datos de enzimas"),
         }
     }
 
@@ -59,6 +65,14 @@ impl Section {
             Self::Features => tr!(
                 "Your own feature types and their colours. A type that already exists changes its colour everywhere.",
                 "Tus propios tipos de feature y sus colores. Un tipo que ya existe cambia su color en todas partes."
+            ),
+            Self::Gel => tr!(
+                "Your own gel ladders (2 to 40 band sizes in bp, separated by commas). GenoTools ships no ladder beyond the built-in ones: copy the sizes from your supplier's data sheet.",
+                "Tus propios marcadores de gel (de 2 a 40 tamaños de banda en pb, separados por comas). GenoTools no incluye más marcadores que los integrados: copia los tamaños de la hoja de datos de tu proveedor."
+            ),
+            Self::Enzymes => tr!(
+                "Suppliers, buffer, temperature, star activity and methylation sensitivity for the enzymes you use. Empty by default: GenoTools ships none of this data, so it is only what you type.",
+                "Proveedores, buffer, temperatura, actividad estrella y sensibilidad a metilación de las enzimas que uses. Vacío de fábrica: GenoTools no incluye estos datos, solo lo que tú escribas."
             ),
             Self::NewSequences | Self::Primers => tr!(
                 "Used for sequences you create or open from now on. Open sequences keep their own settings (Display menu).",
@@ -197,6 +211,8 @@ fn section_body(ui: &mut Ui, section: Section, settings: &mut Settings) {
         Section::NewSequences => new_sequences(ui, settings),
         Section::Primers => primers(ui, settings),
         Section::Features => features(ui, settings),
+        Section::Gel => gel_ladders(ui, settings),
+        Section::Enzymes => enzyme_data(ui, settings),
     });
 }
 
@@ -361,6 +377,182 @@ fn features(ui: &mut Ui, settings: &mut Settings) {
             d.remove::<(String, [u8; 3])>(id);
         } else {
             d.insert_temp(id, (name, color));
+        }
+    });
+}
+
+/// Campo de texto cuyo borrador sobrevive entre fotogramas; devuelve el texto si cambió.
+fn text_cell(
+    ui: &mut Ui,
+    id: egui::Id,
+    initial: impl FnOnce() -> String,
+    width: f32,
+) -> Option<String> {
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(initial);
+    let changed = ui
+        .add(egui::TextEdit::singleline(&mut text).desired_width(width))
+        .changed();
+    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    changed.then_some(text)
+}
+
+fn parse_bands(text: &str) -> Vec<usize> {
+    text.split(',')
+        .filter_map(|t| t.trim().parse().ok())
+        .collect()
+}
+
+fn join<T: ToString>(items: &[T]) -> String {
+    items
+        .iter()
+        .map(T::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn gel_ladders(ui: &mut Ui, settings: &mut Settings) {
+    use crate::ui::settings::{GelLadder, MAX_LADDERS};
+    let scope = ui.scope_id();
+    let mut remove = None;
+    for (i, ladder) in settings.ladders.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut ladder.name)
+                    .hint_text(tr!("Name", "Nombre"))
+                    .desired_width(120.0),
+            );
+            let id = scope.with(("ladder_bands", i));
+            if let Some(text) = text_cell(ui, id, || join(&ladder.bands), 240.0) {
+                ladder.bands = parse_bands(&text);
+            }
+        });
+        if ui.button(tr!("Remove", "Quitar")).clicked() {
+            remove = Some(i);
+        }
+        ui.end_row();
+    }
+    if let Some(i) = remove {
+        settings.ladders.remove(i);
+        ui.data_mut(|d| {
+            (0..MAX_LADDERS).for_each(|k| d.remove::<String>(scope.with(("ladder_bands", k))))
+        });
+    }
+
+    let id = scope.with("new_ladder");
+    let (mut name, mut sizes) = ui
+        .data_mut(|d| d.get_temp::<(String, String)>(id))
+        .unwrap_or_default();
+    let bands = parse_bands(&sizes);
+    let valid = !name.trim().is_empty()
+        && bands.len() >= 2
+        && settings.ladders.len() < MAX_LADDERS
+        && !settings.ladders.iter().any(|l| l.name == name.trim());
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut name)
+                .hint_text(tr!("New ladder", "Marcador nuevo"))
+                .desired_width(120.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut sizes)
+                .hint_text(tr!("e.g. 3000, 1500, 500", "p. ej. 3000, 1500, 500"))
+                .desired_width(240.0),
+        );
+    });
+    let added = ui
+        .add_enabled(valid, egui::Button::new(tr!("Add", "Añadir")))
+        .clicked();
+    if added {
+        settings.ladders.push(GelLadder {
+            name: name.trim().to_owned(),
+            bands,
+        });
+    }
+    ui.end_row();
+    ui.data_mut(|d| {
+        if added {
+            d.remove::<(String, String)>(id);
+        } else {
+            d.insert_temp(id, (name, sizes));
+        }
+    });
+}
+
+fn enzyme_data(ui: &mut Ui, settings: &mut Settings) {
+    use crate::ui::settings::{EnzymeMeta, MAX_ENZYME_META, METHYLASES};
+    let scope = ui.scope_id();
+    let mut remove = None;
+    for (i, meta) in settings.enzyme_meta.iter_mut().enumerate() {
+        ui.vertical(|ui| {
+            ui.strong(&meta.name);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("Suppliers:", "Proveedores:"));
+                let id = scope.with(("suppliers", meta.name.clone()));
+                if let Some(text) = text_cell(ui, id, || meta.suppliers.join(", "), 180.0) {
+                    meta.suppliers = text.split(',').map(|t| t.trim().to_owned()).collect();
+                }
+                ui.label(tr!("Buffer:", "Buffer:"));
+                ui.add(egui::TextEdit::singleline(&mut meta.buffer).desired_width(100.0));
+                ui.label(tr!("Temperature:", "Temperatura:"));
+                ui.add(egui::TextEdit::singleline(&mut meta.temperature).desired_width(60.0));
+                ui.checkbox(&mut meta.star, tr!("Star activity", "Actividad estrella"));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("Blocked by:", "Bloqueada por:"));
+                for m in METHYLASES {
+                    let mut on = meta.blocked.iter().any(|b| b == m);
+                    if ui.checkbox(&mut on, m).changed() {
+                        meta.blocked.retain(|b| b != m);
+                        if on {
+                            meta.blocked.push(m.to_owned());
+                        }
+                    }
+                }
+            });
+        });
+        if ui.button(tr!("Remove", "Quitar")).clicked() {
+            remove = Some(i);
+        }
+        ui.end_row();
+    }
+    if let Some(i) = remove {
+        let gone = settings.enzyme_meta.remove(i);
+        ui.data_mut(|d| d.remove::<String>(scope.with(("suppliers", gone.name))));
+    }
+
+    let id = scope.with("new_enzyme_meta");
+    let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let known = crate::analysis::restriction::ENZYMES
+        .iter()
+        .any(|e| e.name == name.trim());
+    let valid = known
+        && settings.enzyme_meta.len() < MAX_ENZYME_META
+        && !settings.enzyme_meta.iter().any(|m| m.name == name.trim());
+    ui.add(
+        egui::TextEdit::singleline(&mut name)
+            .hint_text(tr!(
+                "Enzyme name (e.g. EcoRI)",
+                "Nombre de enzima (p. ej. EcoRI)"
+            ))
+            .desired_width(180.0),
+    );
+    let added = ui
+        .add_enabled(valid, egui::Button::new(tr!("Add", "Añadir")))
+        .clicked();
+    if added {
+        settings.enzyme_meta.push(EnzymeMeta {
+            name: name.trim().to_owned(),
+            ..EnzymeMeta::default()
+        });
+    }
+    ui.end_row();
+    ui.data_mut(|d| {
+        if added {
+            d.remove::<String>(id);
+        } else {
+            d.insert_temp(id, name);
         }
     });
 }

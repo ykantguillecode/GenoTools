@@ -394,6 +394,11 @@ impl GenoTools {
 
 impl eframe::App for GenoTools {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // Ventana redondeada: las esquinas fuera del radio deben quedar transparentes.
+        // shortcut: sin compositor en Linux esas esquinas salen negras, añadir detección si molesta.
+        if self.rounded_window {
+            return [0.0; 4];
+        }
         let c = visuals.window_fill;
         [
             c.r() as f32 / 255.0,
@@ -409,7 +414,7 @@ impl eframe::App for GenoTools {
         let mut dismiss_error = false;
         let mut dismiss_notice = false;
 
-        let window_frame = WindowFrame::begin(ui);
+        let window_frame = WindowFrame::begin(ui, self.rounded_window);
 
         if self.tabs.is_empty() {
             self.tabs.push(Tab::Home);
@@ -447,7 +452,13 @@ impl eframe::App for GenoTools {
         // termina el préstamo antes de mutar el resto de la aplicación.
         let shortcut_action = {
             let menu_state = self.menu_state();
-            titlebar::show(ui, &window_title, &menu_state, &mut action);
+            titlebar::show(
+                ui,
+                &window_title,
+                &menu_state,
+                &mut action,
+                window_frame.radius(),
+            );
             toolbar::show(ui, &menu_state, &mut action);
             let typing = ui.ctx().egui_wants_keyboard_input();
             commands::shortcut_action(ui.ctx(), &menu_state, typing)
@@ -496,6 +507,8 @@ impl eframe::App for GenoTools {
         let mut new_document: Option<seqview::NewDocument> = None;
         let mut open_sequence: Option<sequencing_results_page::OpenSequenceRequest> = None;
         let mut goto_reference: Option<(DocId, usize)> = None;
+        let mut open_consensus: Option<crate::model::Sequence> = None;
+        let mut open_contig: Option<crate::model::Sequence> = None;
 
         // Central panel: Document content only
         // Las zonas del documento llegan hasta los bordes.
@@ -645,6 +658,9 @@ impl eframe::App for GenoTools {
                     if let Some(Tab::SequencingResults(state)) = self.tabs.get_mut(index) {
                         close_tab = sequencing_results_page::show(ui, state, can_compare);
                         open_sequence = state.take_open_request();
+                        goto_reference = state.take_goto();
+                        open_consensus = state.take_consensus_document();
+                        open_contig = state.take_contig_document();
                         if state.take_compare_request() {
                             self.read_compare_dialog.open_for(index);
                         }
@@ -659,6 +675,12 @@ impl eframe::App for GenoTools {
 
         if let Some(request) = open_sequence {
             self.open_sequence_in_viewer(request);
+        }
+        if let Some(sequence) = open_consensus {
+            self.open_consensus_document(sequence);
+        }
+        if let Some(sequence) = open_contig {
+            self.open_contig_document(sequence);
         }
         if let Some((doc, position)) = goto_reference {
             self.select_reference_base(doc, position);
@@ -798,6 +820,10 @@ impl eframe::App for GenoTools {
                 }
             }
 
+            HomeAction::AddToCollection(name) => self.set_active_collection(&name, true),
+
+            HomeAction::RemoveFromCollection(name) => self.set_active_collection(&name, false),
+
             HomeAction::CloseTab(index) => {
                 self.request_close(index);
             }
@@ -839,6 +865,22 @@ impl eframe::App for GenoTools {
             HomeAction::Command(Command::Copy) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
                     document.copy_selection(&ctx);
+                }
+            }
+
+            HomeAction::Command(Command::Cut) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.cut_selection(&ctx);
+                }
+            }
+
+            HomeAction::Command(Command::Paste) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+
+            HomeAction::Paste(text) => {
+                if let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active) {
+                    document.paste_text(&text);
                 }
             }
 
@@ -917,7 +959,13 @@ impl eframe::App for GenoTools {
 
             HomeAction::Command(Command::Print) => {
                 if let Some(Tab::Sequence(document)) = self.tabs.get(self.active) {
-                    let result = crate::ui::map_export::print_map_to_temp(
+                    let on_sequence = document.view.tab == crate::ui::doc_tabs::DocTab::Sequence;
+                    let print = if on_sequence {
+                        crate::ui::map_export::print_sequence_to_temp
+                    } else {
+                        crate::ui::map_export::print_map_to_temp
+                    };
+                    let result = print(
                         &document.data.sequence.name,
                         &document.view,
                         &document.derived,
@@ -933,11 +981,20 @@ impl eframe::App for GenoTools {
                     match result {
                         Ok(path) => {
                             self.error = None;
-                            self.notice = Some(trf!(
-                                "Map sent to the PDF viewer ({}).",
-                                "Mapa enviado al visor de PDF ({}).",
-                                path.display()
-                            ));
+                            // shortcut: la vista Secuencia sale en una sola página alta; paginar si hace falta.
+                            self.notice = Some(if on_sequence {
+                                trf!(
+                                    "Sequence sent to the PDF viewer as a single tall page ({}).",
+                                    "Secuencia enviada al visor de PDF en una sola página alta ({}).",
+                                    path.display()
+                                )
+                            } else {
+                                trf!(
+                                    "Map sent to the PDF viewer ({}).",
+                                    "Mapa enviado al visor de PDF ({}).",
+                                    path.display()
+                                )
+                            });
                         }
                         Err(error) => self.error = Some(error),
                     }
@@ -976,7 +1033,11 @@ impl eframe::App for GenoTools {
             }
 
             HomeAction::Command(Command::MakeProteinDocument) => {
-                self.create_protein_document();
+                self.create_protein_document(false);
+            }
+
+            HomeAction::Command(Command::MakeProteinDocumentReverse) => {
+                self.create_protein_document(true);
             }
 
             HomeAction::Command(Command::CheckReadingFrames) => {

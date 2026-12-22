@@ -57,6 +57,67 @@ pub fn parse(text: &str) -> Result<CodonWeights, String> {
     Ok(CodonWeights(w))
 }
 
+/// Mínimo de codones para que una tabla calculada del propio documento sirva.
+const MIN_CDS_CODONS: usize = 100;
+
+/// Cuenta los codones de sentido de los CDS de `sequence` (en su hebra, con `codon_start`; los
+/// `join` se concatenan y los cruces del origen ya vienen como rangos) y los normaliza a por mil.
+/// Devuelve los pesos y los codones contados. Los codones incompletos, con bases ambiguas y los
+/// de parada no cuentan.
+pub fn weights_from_cds(
+    sequence: &crate::model::Sequence,
+    code: &GeneticCode,
+) -> Result<(CodonWeights, usize), String> {
+    use crate::model::{SeqKind, Strand};
+    let rna = sequence.kind == SeqKind::Rna;
+    let mut counts = [0f32; TABLE_LEN];
+    let mut total = 0usize;
+    let mut found_cds = false;
+    for feature in sequence.features.iter().filter(|f| f.kind == "CDS") {
+        let mut bases = String::new();
+        for range in &feature.ranges {
+            if let Some(part) = sequence.residues.get(range.clone()) {
+                bases.push_str(part);
+            }
+        }
+        if bases.is_empty() {
+            continue;
+        }
+        found_cds = true;
+        if feature.strand == Strand::Reverse {
+            bases = crate::analysis::iupac::reverse_complement(&bases, rna);
+        }
+        let skip = crate::analysis::codons::codon_skip(feature).min(bases.len());
+        for codon in bases.as_bytes()[skip..].as_chunks::<3>().0 {
+            if let Some(i) = codon_index(codon[0], codon[1], codon[2])
+                && !code.is_stop(i)
+            {
+                counts[i] += 1.0;
+                total += 1;
+            }
+        }
+    }
+    if !found_cds {
+        return Err(tr!(
+            "This document has no CDS features.",
+            "Este documento no tiene CDS."
+        )
+        .to_owned());
+    }
+    if total < MIN_CDS_CODONS {
+        return Err(trf!(
+            "Only {} codons in the CDS; at least {} are needed.",
+            "Solo hay {} codones en los CDS; hacen falta al menos {}.",
+            total,
+            MIN_CDS_CODONS
+        ));
+    }
+    for c in &mut counts {
+        *c = *c * 1000.0 / total as f32;
+    }
+    Ok((CodonWeights(counts), total))
+}
+
 impl CodonWeights {
     /// Codones sinónimos de `aa` en `code`.
     fn group<'a>(code: &'a GeneticCode, aa: char) -> impl Iterator<Item = usize> + 'a {
@@ -192,5 +253,56 @@ mod tests {
         assert!(r.iter().all(|&i| i == gcc || i == gca));
         assert!(r.iter().filter(|&&i| i == gcc).count() > 100);
         assert_eq!(w.pick(&CODES[0], 'Z', &mut 1), None);
+    }
+
+    fn doc_with_cds(residues: &str, strand: crate::model::Strand) -> crate::model::Sequence {
+        use crate::model::{Feature, SeqKind, Sequence, single_range};
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = residues.to_owned();
+        sequence.features.push(Feature {
+            name: "cds".into(),
+            kind: "CDS".into(),
+            strand,
+            ranges: single_range(0..residues.len()),
+            qualifiers: Vec::new(),
+        });
+        sequence
+    }
+
+    #[test]
+    fn weights_from_cds_counts_only_complete_codons() {
+        // 120 GCT, un TAA de parada y 2 bases sueltas: solo cuentan los 120 GCT.
+        let residues = format!("{}TAAGC", "GCT".repeat(120));
+        let sequence = doc_with_cds(&residues, crate::model::Strand::Forward);
+        let (w, n) = weights_from_cds(&sequence, &CODES[0]).unwrap();
+        assert_eq!(n, 120);
+        assert_eq!(w.0[codon_index(b'G', b'C', b'T').unwrap()], 1000.0);
+        assert_eq!(w.0[codon_index(b'T', b'A', b'A').unwrap()], 0.0);
+    }
+
+    #[test]
+    fn weights_from_cds_uses_the_reverse_strand_of_a_complement_feature() {
+        // AGC es el complemento inverso de GCT.
+        let sequence = doc_with_cds(&"AGC".repeat(120), crate::model::Strand::Reverse);
+        let (w, n) = weights_from_cds(&sequence, &CODES[0]).unwrap();
+        assert_eq!(n, 120);
+        assert_eq!(w.0[codon_index(b'G', b'C', b'T').unwrap()], 1000.0);
+    }
+
+    #[test]
+    fn weights_from_cds_rejects_a_document_without_cds() {
+        let mut sequence = doc_with_cds(&"GCT".repeat(120), crate::model::Strand::Forward);
+        sequence.features.clear();
+        assert!(weights_from_cds(&sequence, &CODES[0]).is_err());
+    }
+
+    #[test]
+    fn weights_from_cds_warns_about_too_few_codons() {
+        let sequence = doc_with_cds(&"GCT".repeat(99), crate::model::Strand::Forward);
+        assert!(
+            weights_from_cds(&sequence, &CODES[0])
+                .unwrap_err()
+                .contains("99")
+        );
     }
 }

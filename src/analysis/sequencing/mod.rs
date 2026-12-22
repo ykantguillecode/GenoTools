@@ -11,6 +11,7 @@ mod kit;
 pub mod quality;
 pub mod reference;
 pub mod report;
+pub mod shotgun;
 
 use crate::analysis::alignment::{AlignmentConfig, AlignmentMode, SubstitutionMatrix};
 
@@ -27,8 +28,9 @@ const CONFIG: AlignmentConfig = AlignmentConfig {
 };
 
 pub use accumulator::analyze_paired_paths;
-pub use export::{cycles_to_csv, to_markdown};
+pub use export::{contigs_note, contigs_to_fasta, cycles_to_csv, to_markdown, variants_to_csv};
 pub use report::{
-    CycleMetrics, FileSummary, Histogram, MAX_TRACKED_CYCLES, SequencingFilePair,
+    CycleMetrics, FileSummary, Histogram, LibraryKind, MAX_TRACKED_CYCLES, SequencingFilePair,
     SequencingOptions, SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning,
 };
+pub use shotgun::{ShotgunReference, analyze_shotgun, consensus_sequence, contig_sequence};

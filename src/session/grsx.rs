@@ -53,7 +53,7 @@ pub struct WorkspaceState {
     pub zoom: f32,
 
     #[serde(default)]
-    pub view_start: f32,
+    pub view_start: f64,
 
     #[serde(default)]
     pub selected: Vec<usize>,
@@ -71,6 +71,10 @@ pub struct WorkspaceState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gel_documents: Vec<String>,
 
+    /// Colecciones a las que pertenece el documento (etiquetas con nombre).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<String>,
+
     #[serde(default)]
     pub annotations: bool,
 
@@ -82,6 +86,10 @@ pub struct WorkspaceState {
 
     #[serde(default)]
     pub hide_unlikely: bool,
+
+    /// Capa de procedencia por base; solo se escribe si está activa.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ancestry: bool,
 
     #[serde(default)]
     pub orf_min_aa: usize,
@@ -114,6 +122,14 @@ pub struct WorkspaceState {
     /// Conjunto de enzimas elegido en la página Enzymes (id integrado o nombre de usuario).
     #[serde(default)]
     pub enzyme_set: Option<String>,
+
+    /// Índice de `FrameMode`.
+    #[serde(default)]
+    pub frames: u8,
+
+    /// Índice de `BaseColors`.
+    #[serde(default)]
+    pub base_colors: u8,
 }
 
 impl StoredDocument {
@@ -257,7 +273,7 @@ mod tests {
 
     use crate::model::primer::Primer;
     use crate::model::{SeqKind, Strand};
-    use crate::ui::seqview::Document;
+    use crate::ui::seqview::{BaseColors, Document, FrameMode};
     fn sequence() -> Sequence {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
 
@@ -489,6 +505,39 @@ mod tests {
     }
 
     #[test]
+    fn workspace_round_trips_frames_and_base_colors() {
+        let mut original = document();
+        original.view.frames = FrameMode::Six;
+        original.view.base_colors = BaseColors::Nucleotide;
+        let json = StoredDocument::from_document(&original).to_json().unwrap();
+        let reopened = StoredDocument::from_json(&json)
+            .unwrap()
+            .to_document()
+            .unwrap();
+        assert_eq!(reopened.view.frames, FrameMode::Six);
+        assert_eq!(reopened.view.base_colors, BaseColors::Nucleotide);
+    }
+
+    #[test]
+    fn unknown_frame_index_falls_back_to_off() {
+        let mut stored = stored();
+        let ws = stored.workspace.as_mut().unwrap();
+        ws.frames = 200;
+        ws.base_colors = 200;
+        let reopened = stored.to_document().unwrap();
+        assert_eq!(reopened.view.frames, FrameMode::Off);
+        assert_eq!(reopened.view.base_colors, BaseColors::Off);
+    }
+
+    #[test]
+    fn protein_colours_are_dropped_on_a_dna_document() {
+        let mut stored = stored();
+        stored.workspace.as_mut().unwrap().base_colors = BaseColors::Charge.to_index();
+        let reopened = stored.to_document().unwrap();
+        assert_eq!(reopened.view.base_colors, BaseColors::Off);
+    }
+
+    #[test]
     fn default_workspace_format_is_pinned() {
         assert_eq!(
             serde_json::to_value(WorkspaceState::default()).unwrap(),
@@ -512,7 +561,16 @@ mod tests {
                 "common_features_panel_open": false,
                 "common_features_on_map": false,
                 "enzyme_set": null,
+                "frames": 0,
+                "base_colors": 0,
             }),
         );
+    }
+
+    #[test]
+    fn old_f32_view_start_still_loads() {
+        let state: WorkspaceState =
+            serde_json::from_str(r#"{"zoom": 2.0, "view_start": 12.5}"#).unwrap();
+        assert_eq!(state.view_start, 12.5);
     }
 }

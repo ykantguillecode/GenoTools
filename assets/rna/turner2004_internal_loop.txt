@@ -1,0 +1,29 @@
+# Source: https://rna.urmc.rochester.edu/NNDB/parameter_tables/turner_2004_rnastructure/turner_2004_internal_loop_dg.txt (downloaded 2026-12-22, kcal/mol at 37 C, unmodified below)
+# Citation: Mittal, Turner & Mathews 2024 J. Mol. Biol. 168549; Turner & Mathews 2009 Nucleic Acids Res. 38:D280.
+# Original values: Mathews et al. 2004 PNAS 101:7287; Xia et al. 1998 Biochemistry 37:14719.
+# License: the NNDB website does not declare a license.
+Internal loop free energies:
+
+initiation
+4	1.1
+5	2.0
+6	2.0
+
+Asymmetry
+0.6
+
+AU/GU closure:
+0.7
+
+2x3 terminal mismatch:
+YR/AG -0.5
+RY/GA -1.2
+YR/GA -1.1
+GG -0.8
+UU -0.4
+
+Other terminal mismatch:
+AG -0.8
+GA -1.0
+GG -1.2
+UU -0.7

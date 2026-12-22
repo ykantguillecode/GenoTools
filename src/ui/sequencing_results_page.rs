@@ -2,13 +2,20 @@
 
 use crate::analysis::sequencing::histogram::length_bin_label;
 use crate::analysis::sequencing::report::ConsensusSequence;
-use crate::analysis::sequencing::{CycleMetrics, SequencingReport, cycles_to_csv, to_markdown};
+use crate::analysis::sequencing::{
+    CycleMetrics, SequencingReport, consensus_sequence, contig_sequence, cycles_to_csv,
+    to_markdown, variants_to_csv,
+};
+use crate::model::Sequence;
 use crate::ui::charts::{
     ChartHighlight, bar_chart, grouped, line_chart, multi_line_chart, paint_count_scale,
     seq_colors, stacked_bar_chart,
 };
 use crate::ui::layout::{ActionKind, action_button, icon_button, primary_action, section_header};
 use crate::ui::sequence_editor::SequenceEditorState;
+use crate::ui::sequencing_assembly::AssemblyAction;
+use crate::ui::sequencing_mapping::MappingAction;
+use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui, Vec2};
 use rfd::FileDialog;
@@ -59,9 +66,36 @@ pub struct SequencingResultsState {
     pending_open: Option<OpenSequenceRequest>,
     /// El usuario pidió «Comparar con una referencia…»; lo consume la aplicación.
     compare_requested: bool,
+    /// Document the reads were mapped to (a copy of it, as it was at launch).
+    reference: Option<(DocId, Sequence)>,
+    /// Zero-based base of the reference clicked in a table; consumed by the application.
+    goto: Option<usize>,
+    /// Consensus of a mapping, asked to open as a new document; consumed by the application.
+    pending_consensus: Option<Sequence>,
+    /// Assembled contig asked to open as a new document; consumed by the application.
+    pending_contig: Option<Sequence>,
 }
 
 impl SequencingResultsState {
+    pub fn with_reference(mut self, reference: Option<(DocId, Sequence)>) -> Self {
+        self.reference = reference;
+        self
+    }
+
+    /// Reference document and base the user asked to see.
+    pub fn take_goto(&mut self) -> Option<(DocId, usize)> {
+        let position = self.goto.take()?;
+        Some((self.reference.as_ref()?.0, position))
+    }
+
+    pub fn take_consensus_document(&mut self) -> Option<Sequence> {
+        self.pending_consensus.take()
+    }
+
+    pub fn take_contig_document(&mut self) -> Option<Sequence> {
+        self.pending_contig.take()
+    }
+
     pub fn take_open_request(&mut self) -> Option<OpenSequenceRequest> {
         self.pending_open.take()
     }
@@ -102,6 +136,10 @@ impl SequencingResultsState {
             consensus_selection: SequenceSelection::default(),
             pending_open: None,
             compare_requested: false,
+            reference: None,
+            goto: None,
+            pending_consensus: None,
+            pending_contig: None,
         }
     }
 }
@@ -168,7 +206,7 @@ fn base_count(bases: u64) -> String {
 }
 
 /// A fraction as a percentage with the decimal mark of the UI language.
-fn percent(fraction: f64, decimals: usize) -> String {
+pub(crate) fn percent(fraction: f64, decimals: usize) -> String {
     format!("{:.*}%", decimals, fraction * 100.0).replace('.', tr!(".", ","))
 }
 
@@ -273,6 +311,12 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                                         .wrap(),
                                     );
                                 }
+                                crate::analysis::sequencing::SequencingWarning::Shotgun { message } => {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(format!("⚠ {message}")).color(p.warning))
+                                            .wrap(),
+                                    );
+                                }
                                 crate::analysis::sequencing::SequencingWarning::ConsensusPartial { used, sampled } => {
                                     ui.add(
                                         egui::Label::new(
@@ -342,6 +386,93 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                             });
                     }
                 });
+            }
+
+            if let Some(shotgun) = &state.report.shotgun {
+                let f = &shotgun.filter;
+                ui.add_space(spacing::SP_LG);
+                section_header(ui, "Shotgun");
+                ui.add_space(spacing::SP_XS);
+                ui.label(trf!("Detected technology: {}", "Tecnología detectada: {}", shotgun.tech.label()));
+                ui.label(trf!(
+                    "Reads kept: {} of {} ({})",
+                    "Lecturas conservadas: {} de {} ({})",
+                    grouped(f.reads_kept),
+                    grouped(f.reads_in),
+                    percent(f.reads_kept as f64 / f.reads_in.max(1) as f64, 1)
+                ));
+                ui.label(trf!(
+                    "Bases kept: {} of {} ({})",
+                    "Bases conservadas: {} de {} ({})",
+                    base_count(f.bases_kept),
+                    base_count(f.bases_in),
+                    percent(f.bases_kept as f64 / f.bases_in.max(1) as f64, 1)
+                ));
+                ui.weak(shotgun.tech.criterion());
+
+                if shotgun.mapping.is_some() {
+                    ui.add_space(spacing::SP_LG);
+                    let clickable = state.reference.is_some();
+                    if let Some(position) =
+                        crate::ui::sequencing_mapping::show(ui, shotgun, clickable)
+                    {
+                        state.goto = Some(position);
+                    }
+                    if let Some(mapping) = &shotgun.mapping {
+                        let reference = state.reference.as_ref().map(|(_, s)| s);
+                        match crate::ui::sequencing_mapping::actions(ui, mapping, reference.is_some()) {
+                            Some(MappingAction::OpenConsensus) => {
+                                state.pending_consensus =
+                                    reference.map(|r| consensus_sequence(r, mapping));
+                            }
+                            Some(MappingAction::ExportConsensus) => {
+                                if let Some(r) = reference
+                                    && let Some(path) = FileDialog::new()
+                                        .add_filter("FASTA", &["fasta", "fa", "fas"])
+                                        .set_file_name(format!("{}_consensus.fasta", mapping.reference_name))
+                                        .save_file()
+                                {
+                                    let c = consensus_sequence(r, mapping);
+                                    let fasta = format!(">{}\n{}\n", c.name, c.residues);
+                                    state.export_error = export_error(&path, &fasta);
+                                }
+                            }
+                            Some(MappingAction::ExportVariants) => {
+                                if let Some(path) = FileDialog::new()
+                                    .add_filter("CSV", &["csv"])
+                                    .set_file_name(format!("{}_variants.csv", state.report.dataset_name))
+                                    .save_file()
+                                {
+                                    state.export_error = export_error(&path, &variants_to_csv(mapping));
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                if shotgun.assembly.is_some() {
+                    ui.add_space(spacing::SP_LG);
+                    match crate::ui::sequencing_assembly::show(ui, shotgun) {
+                        Some(AssemblyAction::Open(i)) => {
+                            state.pending_contig = shotgun
+                                .assembly
+                                .as_ref()
+                                .and_then(|a| a.contigs.get(i))
+                                .map(|c| contig_sequence(c, i + 1));
+                        }
+                        Some(AssemblyAction::ExportFasta) => {
+                            if let Some(path) = FileDialog::new()
+                                .add_filter("FASTA", &["fasta", "fa", "fas"])
+                                .set_file_name(format!("{}_contigs.fasta", state.report.dataset_name))
+                                .save_file()
+                            {
+                                let fasta = crate::ui::sequencing_assembly::fasta(shotgun).unwrap_or_default();
+                                state.export_error = export_error(&path, &fasta);
+                            }
+                        }
+                        None => {}
+                    }
+                }
             }
 
             ui.add_space(spacing::SP_LG);
@@ -991,6 +1122,26 @@ fn selectable_sequence_text(
 
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click_and_drag());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Canvas,
+            true,
+            match selection.range() {
+                Some((lo, hi)) => trf!(
+                    "Consensus sequence: {} bases, selected {}–{}",
+                    "Secuencia consenso: {} bases, seleccionadas {}–{}",
+                    sequence.len(),
+                    lo + 1,
+                    hi + 1
+                ),
+                None => trf!(
+                    "Consensus sequence: {} bases",
+                    "Secuencia consenso: {} bases",
+                    sequence.len()
+                ),
+            },
+        )
+    });
     let painter = ui.painter_at(rect);
     let selection_color = ui.visuals().selection.bg_fill;
 
@@ -1351,6 +1502,7 @@ mod tests {
             consensus: None,
             reads: Vec::new(),
             paired_consensuses: Vec::new(),
+            shotgun: None,
         }
     }
 
@@ -1399,6 +1551,91 @@ mod tests {
                 },
                 (SequencingResultsState::new(report), None),
             )
+    }
+
+    fn mapped_report() -> SequencingReport {
+        let mut report = make_test_report();
+        report.shotgun = Some(crate::ui::sequencing_mapping::tests::shotgun_with_mapping());
+        report
+    }
+
+    #[test]
+    fn clicking_a_variant_requests_the_reference_position() {
+        use egui_kittest::kittest::Queryable;
+
+        let sequence = crate::model::Sequence::new_empty(crate::model::SeqKind::Dna);
+        let mut harness = results_harness(mapped_report());
+        harness.state_mut().0 =
+            SequencingResultsState::new(mapped_report()).with_reference(Some((DocId(7), sequence)));
+        harness.run_steps(3);
+        harness.get_by_label("150").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state_mut().0.take_goto(), Some((DocId(7), 149)));
+    }
+
+    #[test]
+    fn consensus_button_asks_for_a_document_unless_truncated() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut sequence = crate::model::Sequence::new_empty(crate::model::SeqKind::Dna);
+        sequence.residues = "ACGT".repeat(750);
+        let mut harness = results_harness(mapped_report());
+        harness.state_mut().0 = SequencingResultsState::new(mapped_report())
+            .with_reference(Some((DocId(7), sequence.clone())));
+        harness.run_steps(3);
+        harness.get_by_label("Open consensus as document").click();
+        harness.run_steps(2);
+        let consensus = harness.state_mut().0.take_consensus_document().unwrap();
+        assert_eq!(consensus.residues.len(), 3000);
+        assert!(consensus.residues.contains('N'));
+
+        let mut report = mapped_report();
+        report
+            .shotgun
+            .as_mut()
+            .unwrap()
+            .mapping
+            .as_mut()
+            .unwrap()
+            .variants_truncated = true;
+        harness.state_mut().0 =
+            SequencingResultsState::new(report).with_reference(Some((DocId(7), sequence)));
+        harness.run_steps(3);
+        harness.get_by_label("Open consensus as document").click();
+        harness.run_steps(2);
+        assert!(harness.state_mut().0.take_consensus_document().is_none());
+    }
+
+    #[test]
+    fn opening_a_circular_contig_makes_a_circular_document() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = make_test_report();
+        report.shotgun = Some(crate::ui::sequencing_assembly::tests::shotgun_with_assembly());
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        harness.get_all_by_label("Open").next().unwrap().click();
+        harness.run_steps(2);
+        let contig = harness.state_mut().0.take_contig_document().unwrap();
+        assert_eq!(contig.name, "contig_1");
+        assert_eq!(contig.topology, crate::model::Topology::Circular);
+        assert_eq!(contig.residues.len(), 2000);
+    }
+
+    #[test]
+    fn report_without_mapping_has_no_mapping_section() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = mapped_report();
+        report.shotgun.as_mut().unwrap().mapping = None;
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        harness.get_by_label("Shotgun");
+        assert!(harness.query_by_label_contains("Mapping to").is_none());
+
+        let mut harness = results_harness(mapped_report());
+        harness.run_steps(3);
+        harness.get_by_label("Mapping to pUC19");
     }
 
     #[test]
@@ -1858,5 +2095,30 @@ mod tests {
         assert_eq!(base_count(12_345), "12.345 pb");
         assert_eq!(base_count(1_234_567), "1,2 Mb");
         set_lang(Lang::En);
+    }
+
+    #[test]
+    fn the_consensus_canvas_is_announced() {
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let sequence = "ACGT".repeat(25);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 120.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, state: &mut SequenceSelection| {
+                    selectable_sequence_text(
+                        ui,
+                        &sequence,
+                        500.0,
+                        egui::Color32::WHITE,
+                        state,
+                        "consenso",
+                    );
+                },
+                SequenceSelection::default(),
+            );
+        harness.run();
+        harness.get_by_label_contains("Consensus sequence: 100 bases");
     }
 }

@@ -3,11 +3,13 @@
 use std::path::{Path, PathBuf};
 
 pub use crate::analysis::sequencing::SequencingFilePair;
-use crate::analysis::sequencing::SequencingOptions;
+use crate::analysis::sequencing::{LibraryKind, SequencingOptions};
 use crate::formats;
 use crate::formats::fastq::QualityEncoding;
+use crate::model::SeqKind;
 use crate::ui::components::help_text;
 use crate::ui::layout::{ActionKind, action_bar, action_button, icon_button, primary_action};
+use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use crate::ui::window_frame::{self, WindowFrame};
 use eframe::egui::{self, RichText};
@@ -18,7 +20,22 @@ pub struct SequencingDialogState {
     pub open: bool,
     pub pairs: Vec<SequencingFilePair>,
     pub quality_encoding: QualityEncoding,
+    pub library: LibraryKind,
+    /// Open DNA document used as shotgun mapping reference.
+    pub reference: Option<DocId>,
+    /// Shotgun: also assemble the reads de novo.
+    pub assemble: bool,
     pub error: Option<String>,
+}
+
+/// Open documents: id, name, residues and kind.
+pub type DialogDocs = [(DocId, String, String, SeqKind)];
+
+/// Open DNA documents the shotgun reads can be mapped to.
+fn reference_choices(docs: &DialogDocs) -> impl Iterator<Item = (DocId, &str)> {
+    docs.iter()
+        .filter(|d| d.3 == SeqKind::Dna)
+        .map(|d| (d.0, d.1.as_str()))
 }
 
 const MAX_PAIRS: usize = 16;
@@ -39,7 +56,19 @@ impl SequencingDialogState {
             open: false,
             pairs: Vec::new(),
             quality_encoding: QualityEncoding::Phred33,
+            library: LibraryKind::Amplicon,
+            reference: None,
+            assemble: false,
             error: None,
+        }
+    }
+
+    /// The chosen reference goes back to "None" when its document was closed.
+    pub fn forget_closed_reference(&mut self, docs: &DialogDocs) {
+        if let Some(chosen) = self.reference
+            && !reference_choices(docs).any(|(id, _)| id == chosen)
+        {
+            self.reference = None;
         }
     }
 
@@ -74,6 +103,35 @@ impl SequencingDialogState {
             };
             is_abi(&pair.forward) && pair.reverse.as_ref().is_none_or(is_abi)
         })
+    }
+
+    /// Whether any listed file is Sanger (.ab1/.abi).
+    pub fn has_abi(&self) -> bool {
+        let is_abi = |p: &PathBuf| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| formats::ABI_EXTENSIONS.contains(&e))
+        };
+        self.pairs
+            .iter()
+            .any(|pair| is_abi(&pair.forward) || pair.reverse.as_ref().is_some_and(is_abi))
+    }
+
+    /// Why the analysis cannot start, if it cannot.
+    pub fn blocked_reason(&self) -> Option<&'static str> {
+        if self.pairs.is_empty() {
+            Some(tr!(
+                "Select at least one sequencing file (FASTQ or Sanger).",
+                "Selecciona al menos un archivo de secuenciación (FASTQ o Sanger)."
+            ))
+        } else if self.library == LibraryKind::Shotgun && self.has_abi() {
+            Some(tr!(
+                "Shotgun mode only reads FASTQ files: remove the Sanger (.ab1/.abi) files.",
+                "El modo Shotgun solo lee archivos FASTQ: quita los archivos Sanger (.ab1/.abi)."
+            ))
+        } else {
+            None
+        }
     }
 
     /// Add files as single-ended entries.
@@ -248,13 +306,20 @@ fn encoding_label(encoding: QualityEncoding) -> &'static str {
 pub struct SequencingRequest {
     pub pairs: Vec<SequencingFilePair>,
     pub options: SequencingOptions,
+    /// Only with `LibraryKind::Shotgun`.
+    pub reference: Option<DocId>,
 }
 
 /// Show the sequencing dialog. Returns `Some(SequencingRequest)` when the user confirms.
-pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<SequencingRequest> {
+pub fn show(
+    ctx: &egui::Context,
+    state: &mut SequencingDialogState,
+    docs: &DialogDocs,
+) -> Option<SequencingRequest> {
     if !state.open {
         return None;
     }
+    state.forget_closed_reference(docs);
 
     let mut request = None;
 
@@ -415,6 +480,58 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
             ui.add_space(spacing::SP_MD);
 
+            ui.horizontal(|ui| {
+                ui.label(tr!("Library:", "Biblioteca:"));
+                ui.radio_value(
+                    &mut state.library,
+                    LibraryKind::Amplicon,
+                    tr!("Amplicon or Sanger", "Amplicón o Sanger"),
+                );
+                ui.radio_value(
+                    &mut state.library,
+                    LibraryKind::Shotgun,
+                    tr!("Shotgun (plasmid or genome)", "Shotgun (plásmido o genoma)"),
+                );
+            });
+            if state.library == LibraryKind::Shotgun {
+                help_text(
+                    ui,
+                    tr!(
+                        "FASTQ only. Reads are checked and filtered; no amplicon consensus is built.",
+                        "Solo FASTQ. Las lecturas se revisan y filtran; no se calcula un consenso de amplicón."
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(tr!("Reference:", "Referencia:"));
+                    let selected = reference_choices(docs)
+                        .find(|(id, _)| Some(*id) == state.reference)
+                        .map_or(tr!("None", "Ninguna"), |(_, name)| name);
+                    egui::ComboBox::from_id_salt("shotgun_reference")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut state.reference, None, tr!("None", "Ninguna"));
+                            for (id, name) in reference_choices(docs) {
+                                ui.selectable_value(&mut state.reference, Some(id), name);
+                            }
+                        });
+                });
+                help_text(
+                    ui,
+                    tr!(
+                        "Optional. Map the reads to an open DNA document to get depth, gaps and variants.",
+                        "Opcional. Mapea las lecturas a un documento de ADN abierto para obtener profundidad, huecos y variantes."
+                    ),
+                );
+                ui.checkbox(
+                    &mut state.assemble,
+                    tr!(
+                        "Assemble de novo (short, accurate reads)",
+                        "Ensamblar de novo (lecturas cortas y precisas)"
+                    ),
+                );
+            }
+            ui.add_space(spacing::SP_SM);
+
             // Determine if only ABI files are selected (no quality encoding needed)
             let only_abi = state.only_abi();
 
@@ -474,10 +591,7 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
 
             ui.add_space(spacing::SP_MD);
 
-            let reason = state.pairs.is_empty().then_some(tr!(
-                "Select at least one sequencing file (FASTQ or Sanger).",
-                "Selecciona al menos un archivo de secuenciación (FASTQ o Sanger)."
-            ));
+            let reason = state.blocked_reason();
             let (analyze, secondary) = action_bar(
                 ui,
                 tr!("Analyze", "Analizar"),
@@ -485,12 +599,17 @@ pub fn show(ctx: &egui::Context, state: &mut SequencingDialogState) -> Option<Se
                 &[tr!("Cancel", "Cancelar")],
             );
 
-            if analyze || (enter && !state.pairs.is_empty()) {
+            if analyze || (enter && reason.is_none()) {
                 request = Some(SequencingRequest {
                     pairs: state.pairs.clone(),
                     options: SequencingOptions {
                         quality_encoding: state.quality_encoding,
+                        library: state.library,
+                        assemble: state.library == LibraryKind::Shotgun && state.assemble,
                     },
+                    reference: (state.library == LibraryKind::Shotgun)
+                        .then_some(state.reference)
+                        .flatten(),
                 });
                 state.close();
             }
@@ -622,7 +741,7 @@ mod tests {
                 .with_context_setup(crate::ui::fonts::setup)
                 .build_ui_state(
                     |ui, state: &mut SequencingDialogState| {
-                        show(ui.ctx(), state);
+                        show(ui.ctx(), state, &[]);
                     },
                     state,
                 );
@@ -666,7 +785,7 @@ mod tests {
                 .with_context_setup(crate::ui::fonts::setup)
                 .build_ui_state(
                     |ui, state: &mut SequencingDialogState| {
-                        show(ui.ctx(), state);
+                        show(ui.ctx(), state, &[]);
                     },
                     state,
                 );
@@ -690,6 +809,110 @@ mod tests {
             }
         }
         set_lang(Lang::En);
+    }
+
+    #[test]
+    fn dialog_disables_shotgun_with_abi_files() {
+        let mut state = SequencingDialogState::new();
+        state.add_single_files(vec!["a.fastq".into(), "b.ab1".into()]);
+        assert!(state.blocked_reason().is_none());
+
+        state.library = LibraryKind::Shotgun;
+        assert!(state.has_abi());
+        assert!(state.blocked_reason().unwrap().contains("Shotgun"));
+
+        state.remove_pair(1);
+        assert!(state.blocked_reason().is_none());
+    }
+
+    fn docs() -> Vec<(DocId, String, String, SeqKind)> {
+        vec![
+            (DocId(1), "plasmid".into(), "ACGT".into(), SeqKind::Dna),
+            (DocId(2), "protein".into(), "MKV".into(), SeqKind::Protein),
+            (DocId(3), "genome".into(), "ACGT".into(), SeqKind::Dna),
+        ]
+    }
+
+    #[test]
+    fn dialog_offers_open_dna_documents_as_reference() {
+        let docs = docs();
+        let shown = docs.clone();
+        let names: Vec<_> = reference_choices(&docs).map(|(_, n)| n).collect();
+        assert_eq!(names, ["plasmid", "genome"]);
+
+        let mut state = SequencingDialogState::new();
+        state.open();
+        state.library = LibraryKind::Shotgun;
+        state.reference = Some(DocId(3));
+        state.add_single_files(vec!["a.fastq".into()]);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .with_accessibility_check(false)
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, (state, request): &mut (SequencingDialogState, Option<SequencingRequest>)| {
+                    if let Some(new) = show(ui.ctx(), state, &shown) {
+                        *request = Some(new);
+                    }
+                },
+                (state, None),
+            );
+        harness.run_steps(5);
+        use egui_kittest::kittest::Queryable as _;
+        assert!(harness.query_by_label_contains("genome").is_some());
+        harness.get_by_label(tr!("Analyze", "Analizar")).click();
+        harness.run_steps(3);
+        let request = harness.state().1.as_ref().expect("request");
+        assert_eq!(request.reference, Some(DocId(3)));
+    }
+
+    #[test]
+    fn dialog_passes_the_assemble_option() {
+        let mut state = SequencingDialogState::new();
+        state.open();
+        state.library = LibraryKind::Shotgun;
+        state.assemble = true;
+        state.add_single_files(vec!["a.fastq".into()]);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .with_accessibility_check(false)
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                |ui, (state, request): &mut (SequencingDialogState, Option<SequencingRequest>)| {
+                    if let Some(new) = show(ui.ctx(), state, &[]) {
+                        *request = Some(new);
+                    }
+                },
+                (state, None),
+            );
+        harness.run_steps(5);
+        use egui_kittest::kittest::Queryable as _;
+        harness.get_by_label(tr!("Analyze", "Analizar")).click();
+        harness.run_steps(3);
+        assert!(
+            harness
+                .state()
+                .1
+                .as_ref()
+                .expect("request")
+                .options
+                .assemble
+        );
+    }
+
+    #[test]
+    fn closed_reference_falls_back_to_none() {
+        let mut state = SequencingDialogState::new();
+        state.reference = Some(DocId(3));
+        state.forget_closed_reference(&docs());
+        assert_eq!(state.reference, Some(DocId(3)));
+        // A protein is not a valid reference either.
+        state.reference = Some(DocId(2));
+        state.forget_closed_reference(&docs());
+        assert_eq!(state.reference, None);
+        state.reference = Some(DocId(3));
+        state.forget_closed_reference(&docs()[..1]);
+        assert_eq!(state.reference, None);
     }
 
     #[test]

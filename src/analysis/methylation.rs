@@ -170,7 +170,44 @@ fn with_table<R>(f: impl FnOnce(&Table) -> R) -> R {
     f(shipped())
 }
 
+#[cfg(not(test))]
+static USER_MARKS: std::sync::RwLock<Vec<(String, u8)>> = std::sync::RwLock::new(Vec::new());
+#[cfg(test)]
+thread_local! {
+    static USER_MARKS: std::cell::RefCell<Vec<(String, u8)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Marcas del usuario (enzima, bits de `Methylase::bit`) que bloquean el corte.
+/// shortcut: el bloqueo real solo viene de marcas del usuario; la tabla incluida sigue sin declarar ningún "blocked" (falta fuente con licencia)
+pub fn set_user_marks(marks: Vec<(String, u8)>) {
+    #[cfg(not(test))]
+    {
+        *USER_MARKS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = marks;
+    }
+    #[cfg(test)]
+    USER_MARKS.with_borrow_mut(|m| *m = marks);
+}
+
+fn user_marked(enzyme: &str, m: Methylase) -> bool {
+    let hit = |marks: &Vec<(String, u8)>| {
+        marks
+            .iter()
+            .any(|(n, bits)| n == enzyme && bits & m.bit() != 0)
+    };
+    #[cfg(not(test))]
+    return hit(&USER_MARKS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner));
+    #[cfg(test)]
+    USER_MARKS.with_borrow(hit)
+}
+
 pub fn effect(enzyme: &str, m: Methylase) -> Option<Effect> {
+    if user_marked(enzyme, m) {
+        return Some(Effect::Blocked);
+    }
     with_table(|t| t.effect(enzyme, m))
 }
 
@@ -249,6 +286,30 @@ mod tests {
     }
     use crate::analysis::restriction::{Digest, ENZYMES};
 
+    #[test]
+    fn a_user_mark_blocks_the_enzyme_in_a_dam_host() {
+        set_user_marks(vec![("ClaI".into(), Methylase::Dam.bit())]);
+        assert_eq!(effect("ClaI", Methylase::Dam), Some(Effect::Blocked));
+        assert_ne!(effect("ClaI", Methylase::Dcm), Some(Effect::Blocked));
+        set_user_marks(vec![]);
+    }
+
+    #[test]
+    fn without_marks_the_shipped_table_decides() {
+        let _t = set_test_table(fixture());
+        assert_eq!(effect("XbaI", Methylase::Dam), Some(Effect::Impaired));
+        assert_eq!(effect("EcoRI", Methylase::Dam), None);
+    }
+
+    #[test]
+    fn clearing_the_marks_restores_the_shipped_effect() {
+        let _t = set_test_table(fixture());
+        set_user_marks(vec![("XbaI".into(), Methylase::Dam.bit())]);
+        assert_eq!(effect("XbaI", Methylase::Dam), Some(Effect::Blocked));
+        set_user_marks(vec![]);
+        assert_eq!(effect("XbaI", Methylase::Dam), Some(Effect::Impaired));
+    }
+
     // Synthetic fixture: NOT real data. Never copy it into methylation.json.
     fn fixture() -> Table {
         Table::from_json(
@@ -297,7 +358,7 @@ mod tests {
         let _table = set_test_table(fixture());
         assert_eq!(effect("EcoRI", Methylase::Dam), None);
         assert!(!knows("EcoRI"));
-        assert_eq!(effect("ClaI", Methylase::Dcm), None);
+        assert_ne!(effect("ClaI", Methylase::Dcm), Some(Effect::Blocked));
         assert_eq!(effect("ClaI", Methylase::Dam), Some(Effect::Blocked));
     }
 

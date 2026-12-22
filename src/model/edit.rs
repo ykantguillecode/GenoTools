@@ -101,6 +101,18 @@ pub fn replaced_across_origin(seq: &Sequence, span: Span, text: &str) -> (String
     (copy.residues, copy.features)
 }
 
+/// Residuos y features tras aplicar varias sustituciones a la vez.
+///
+/// `edits` va en orden ascendente y sin solapes; se aplican de derecha a izquierda para que
+/// los índices de las anteriores sigan valiendo.
+pub fn replaced_many(seq: &Sequence, edits: &[(Range<usize>, String)]) -> (String, Vec<Feature>) {
+    let mut copy = seq.clone();
+    for (range, text) in edits.iter().rev() {
+        replace_raw(&mut copy, range.start, range.end, text);
+    }
+    (copy.residues, copy.features)
+}
+
 struct Edit {
     start: usize,
     removed: String,
@@ -116,9 +128,22 @@ struct Edit {
     topology: Option<[Topology; 2]>,
     /// Metadatos [antes, después] cuando la edición los cambia.
     meta: Option<[Metadata; 2]>,
+    /// (nombre, descripción) [antes, después] cuando la edición los cambia.
+    title: Option<[(String, String); 2]>,
 }
 
 impl Edit {
+    fn is_title_only(&self) -> bool {
+        self.title.is_some()
+            && self.meta.is_none()
+            && self.primers.is_none()
+            && self.topology.is_none()
+            && self.features_after.is_none()
+            && !self.whole
+            && self.removed.is_empty()
+            && self.inserted.is_empty()
+    }
+
     /// Edición que solo cambia metadatos (candidata a fusionarse con la siguiente).
     fn is_meta_only(&self) -> bool {
         self.meta.is_some()
@@ -188,6 +213,7 @@ impl History {
             primers: None,
             topology: None,
             meta: None,
+            title: None,
         });
 
         if self.undo.len() > MAX_UNDO {
@@ -221,6 +247,7 @@ impl History {
             primers: None,
             topology: None,
             meta: None,
+            title: None,
         });
 
         if self.undo.len() > MAX_UNDO {
@@ -272,6 +299,7 @@ impl History {
             primers: None,
             topology: None,
             meta: None,
+            title: None,
         });
 
         true
@@ -323,6 +351,51 @@ impl History {
             primers,
             topology,
             meta,
+            title: None,
+        });
+
+        true
+    }
+
+    /// Registra un cambio de nombre o descripción ya aplicado a `data`.
+    /// Las pulsaciones seguidas comparten un solo paso de deshacer.
+    pub fn record_title_change(
+        &mut self,
+        data: &DocumentData,
+        title_before: (String, String),
+    ) -> bool {
+        let now = (
+            data.sequence.name.clone(),
+            data.sequence.description.clone(),
+        );
+        if title_before == now {
+            return false;
+        }
+
+        if let Some(last) = self.undo.last_mut()
+            && last.is_title_only()
+            && let Some([first, after]) = last.title.as_mut()
+        {
+            *after = now;
+            if first == after {
+                self.undo.pop();
+            }
+            self.redo.clear();
+            self.bump_version();
+            return true;
+        }
+
+        self.push_edit(Edit {
+            start: 0,
+            removed: String::new(),
+            inserted: String::new(),
+            features_before: data.sequence.features.clone(),
+            features_after: None,
+            whole: false,
+            primers: None,
+            topology: None,
+            meta: None,
+            title: Some([title_before, now]),
         });
 
         true
@@ -357,10 +430,16 @@ impl History {
             data.sequence.meta = before.clone();
         }
 
+        if let Some([(name, description), _]) = &edit.title {
+            data.sequence.name = name.clone();
+            data.sequence.description = description.clone();
+        }
+
         let selection = if edit.whole
             || edit.primers.is_some()
             || edit.topology.is_some()
             || edit.meta.is_some()
+            || edit.title.is_some()
         {
             None
         } else if feature_only {
@@ -404,10 +483,16 @@ impl History {
             data.sequence.meta = after.clone();
         }
 
+        if let Some([_, (name, description)]) = &edit.title {
+            data.sequence.name = name.clone();
+            data.sequence.description = description.clone();
+        }
+
         let selection = if edit.whole
             || edit.primers.is_some()
             || edit.topology.is_some()
             || edit.meta.is_some()
+            || edit.title.is_some()
         {
             None
         } else if feature_only {
@@ -563,6 +648,26 @@ mod tests {
     fn delete_across_origin_keeps_middle() {
         let (residues, _) = replaced_across_origin(&seq(), Span { start: 10, len: 4 }, "");
         assert_eq!(residues, "AACCCCGG");
+    }
+
+    #[test]
+    fn replaced_many_matches_successive_edits() {
+        // AAAACCCCGGGG, feature en 4..8.
+        let edits = [
+            (1..3, String::new()),
+            (6..6, "TT".to_owned()),
+            (9..10, "XYZ".to_owned()),
+        ];
+        let (residues, features) = replaced_many(&seq(), &edits);
+
+        let mut expected = seq();
+        for (range, text) in edits.iter().rev() {
+            replace_raw(&mut expected, range.start, range.end, text);
+        }
+        assert_eq!(residues, expected.residues);
+        assert_eq!(residues, "AACCTTCCGXYZGG");
+        assert_eq!(features[0].ranges, expected.features[0].ranges);
+        assert_eq!(features[0].ranges, vec![2..8]);
     }
 
     #[test]
@@ -868,6 +973,71 @@ mod tests {
         assert_eq!(data.sequence.topology, Topology::Linear);
         history.redo(&mut data);
         assert_eq!(data.sequence.topology, Topology::Circular);
+    }
+
+    fn title_of(data: &DocumentData) -> (String, String) {
+        (
+            data.sequence.name.clone(),
+            data.sequence.description.clone(),
+        )
+    }
+
+    #[test]
+    fn renaming_the_document_is_undoable() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+        let before = title_of(&data);
+        data.sequence.name = "renamed".into();
+        assert!(history.record_title_change(&data, before.clone()));
+        assert_eq!(history.undo(&mut data), Some(None));
+        assert_eq!(data.sequence.name, before.0);
+        assert_eq!(history.redo(&mut data), Some(None));
+        assert_eq!(data.sequence.name, "renamed");
+    }
+
+    #[test]
+    fn editing_the_description_is_undoable() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+        let before = title_of(&data);
+        data.sequence.description = "a plasmid".into();
+        assert!(history.record_title_change(&data, before.clone()));
+        history.undo(&mut data);
+        assert_eq!(data.sequence.description, before.1);
+        history.redo(&mut data);
+        assert_eq!(data.sequence.description, "a plasmid");
+    }
+
+    #[test]
+    fn consecutive_description_keystrokes_are_one_undo_step() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+        let original = title_of(&data);
+        for text in ["a", "ab", "abc"] {
+            let before = title_of(&data);
+            data.sequence.description = text.into();
+            assert!(history.record_title_change(&data, before));
+        }
+        assert_eq!(history.undo.len(), 1);
+        history.undo(&mut data);
+        assert_eq!(title_of(&data), original);
+        history.redo(&mut data);
+        assert_eq!(data.sequence.description, "abc");
+    }
+
+    #[test]
+    fn a_no_op_rename_records_nothing() {
+        let mut data = DocumentData::new(seq());
+        let mut history = History::default();
+        let before = title_of(&data);
+        assert!(!history.record_title_change(&data, before.clone()));
+        assert!(history.undo.is_empty());
+        // escribir y borrar dentro del mismo paso deja la pila vacía
+        data.sequence.name.push('x');
+        assert!(history.record_title_change(&data, before.clone()));
+        data.sequence.name = before.0.clone();
+        assert!(history.record_title_change(&data, (format!("{}x", before.0), before.1)));
+        assert!(history.undo.is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 pub mod anneal_oligos;
 pub mod cloning_primers;
 pub mod ends;
+pub mod fidelity;
 pub mod fragments;
 pub mod gateway;
 pub mod golden_gate;

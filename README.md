@@ -17,7 +17,7 @@ A desktop application for analysing and cloning DNA, RNA and protein sequences, 
 - **Alignments:** multiple alignments (aligned FASTA, Clustal, PHYLIP) and cDNA-to-genomic alignment with introns.
 - **Other:** CRISPR guides (SpCas9, NGG), reading frames across fusions, codon usage, map printing and PDF/SVG export.
 
-**Input formats:** FASTA, GenBank, EMBL, GFF3, UniProt/Swiss-Prot, SnapGene `.dna`, ABI `.ab1`, FASTQ and alignments.
+**Input formats:** FASTA, GenBank, EMBL, GFF3, UniProt/Swiss-Prot, SnapGene `.dna`, Gene Construction Kit `.gck`, DNA Strider/Serial Cloner `.xdna` and `.xprt`, ABI `.ab1`, FASTQ and alignments.
 
 ## Known limits
 

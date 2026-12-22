@@ -235,7 +235,6 @@ pub(crate) fn map_pdf(
 }
 
 /// Writes the map as a PDF in the temp dir, ready for the system viewer to print.
-// shortcut: solo imprime el mapa, no la vista Secuencia; hace falta un renderizador SVG de texto para eso
 pub(crate) fn print_map_to_temp(
     name: &str,
     view: &SeqViewState,
@@ -244,13 +243,31 @@ pub(crate) fn print_map_to_temp(
     let pdf = map_pdf(view, derived).ok_or_else(|| {
         tr!("There is no map to print.", "No hay mapa que imprimir.").to_owned()
     })??;
-    let path = std::env::temp_dir().join(format!("{}-map.pdf", map_file_stem(name)));
-    crate::export::write_atomically(&path, &pdf).map_err(|e| {
-        trf!(
-            "Could not create the PDF: {e}",
-            "No se pudo crear el PDF: {e}"
+    write_temp_pdf(name, "map", &pdf)
+}
+
+/// Same for the Sequence view: lines with ruler, both strands and feature names.
+pub(crate) fn print_sequence_to_temp(
+    name: &str,
+    view: &SeqViewState,
+    derived: &DocumentDerived,
+) -> Result<std::path::PathBuf, String> {
+    let seq = &derived.display_sequence;
+    if seq.is_empty() {
+        return Err(tr!(
+            "There is no sequence to print.",
+            "No hay secuencia que imprimir."
         )
-    })?;
+        .to_owned());
+    }
+    // A4 portrait at 96 dpi is ~794 px wide; 60 bases per line fit with the ruler gutter.
+    let svg = crate::ui::sequence_svg::sequence_svg(seq, view, 794.0, 60);
+    write_temp_pdf(name, "sequence", &svg_to_pdf(&svg)?)
+}
+
+fn write_temp_pdf(name: &str, kind: &str, pdf: &[u8]) -> Result<std::path::PathBuf, String> {
+    let path = std::env::temp_dir().join(format!("{}-{kind}.pdf", map_file_stem(name)));
+    crate::export::write_atomically(&path, pdf).map_err(|e| pdf_error(&e))?;
     Ok(path)
 }
 
@@ -745,5 +762,20 @@ mod tests {
             error,
             tr!("There is no map to print.", "No hay mapa que imprimir.")
         );
+    }
+
+    #[test]
+    fn printing_the_sequence_tab_builds_a_pdf() {
+        let doc = Document::new(plasmid());
+        let name = format!("print seq test {}", std::process::id());
+        let path = print_sequence_to_temp(&name, &doc.view, &doc.derived).unwrap();
+        assert_eq!(
+            path.file_name().unwrap().to_str().unwrap(),
+            format!("{name}-sequence.pdf")
+        );
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
+        let _ = std::fs::remove_file(path);
+        let empty = Document::new(Sequence::new_empty(SeqKind::Dna));
+        assert!(print_sequence_to_temp("x", &empty.view, &empty.derived).is_err());
     }
 }
