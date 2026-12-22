@@ -1,35 +1,35 @@
-<p align="center"><img src="assets/logo/genotools-256.png" width="128" alt="Logotipo de GenoTools"></p>
+<p align="center"><img src="assets/logo/genotools-256.png" width="128" alt="GenoTools logo"></p>
 
 # GenoTools
 
-Aplicación de escritorio para analizar y clonar secuencias de ADN, ARN y proteína. Escrita en Rust con [egui](https://github.com/emilk/egui). Interfaz en español e inglés. Su modelo de trabajo es el de SnapGene (mapa, secuencia, enzimas, features, primers e historial), con una paridad parcial que se detalla más abajo.
+A desktop application for analysing and cloning DNA, RNA and protein sequences, written in Rust with [egui](https://github.com/emilk/egui). The interface is available in English and Spanish. Its workflow follows SnapGene's (map, sequence, enzymes, features, primers and history), with partial parity described below.
 
-**Versión: 1.0.0-beta.1.** Es una beta: las funciones funcionan y tienen tests, pero parte de los modelos son reducidos y están declarados como tales en el código (comentarios `shortcut:`) y en la ayuda.
+**Version 1.0.0-beta.1.** This is a beta: the features work and are tested, but some models are deliberately reduced. Those shortcuts are declared in the code (`shortcut:` comments) and in the in-app help.
 
-## Qué hace
+## Features
 
-- **Documentos:** mapa circular y lineal, vista de secuencia con anotaciones, búsqueda, traducción, ORFs, historial con deshacer, panel de información y varios documentos abiertos a la vez. Sesiones `.grsx`.
-- **Enzimas de restricción:** sitios únicos y múltiples, digestiones, geles simulados (con marcadores y carriles de otros documentos) y metilación.
-- **Clonación:** por restricción, Gibson, NEBuilder HiFi, In-Fusion, TA/GC, TOPO, Golden Gate, Gateway, hibridación de oligos, PCR, PCR de solapamiento y mutagénesis dirigida o silenciosa.
-- **Primers:** diseño, Tm, dímeros y horquillas.
-- **Estructura:** plegado de ADN y ARN (energía mínima y alternativas). El multibucle de ADN usa la Tabla S2 del suplemento de SantaLucia y Hicks (2004) y fuera de ella extrapola linealmente. El de ARN usa un modelo reducido de NNDB.
-- **Secuenciación:** lectura de cromatogramas `.ab1`, FASTQ, consenso, informes y ensamblado de contigs.
-- **Alineamientos:** múltiples (FASTA alineado, Clustal, PHYLIP) y de cDNA a genómico con intrones.
-- **Otros:** guías CRISPR (SpCas9, NGG), marcos de lectura de fusiones, uso de codones, impresión de mapas y exportación a PDF/SVG.
+- **Documents:** circular and linear maps, a sequence view with annotations, search, translation, ORFs, undoable history, an info panel and several documents open at once. Sessions are saved as `.grsx`.
+- **Restriction enzymes:** unique and multiple cutters, digests, simulated gels (with size markers and lanes from other open documents) and methylation.
+- **Cloning:** restriction, Gibson, NEBuilder HiFi, In-Fusion, TA/GC, TOPO, Golden Gate and Gateway cloning, oligo annealing, PCR, overlap-extension PCR and site-directed or silent mutagenesis.
+- **Primers:** design, Tm, dimers and hairpins.
+- **Structure:** DNA and RNA folding (minimum free energy plus alternatives). The DNA multiloop uses Table S2 of the supplement to SantaLucia and Hicks (2004) and extrapolates linearly outside it. RNA uses a reduced NNDB model.
+- **Sequencing:** `.ab1` chromatograms, FASTQ, consensus, reports and contig assembly.
+- **Alignments:** multiple alignments (aligned FASTA, Clustal, PHYLIP) and cDNA-to-genomic alignment with introns.
+- **Other:** CRISPR guides (SpCas9, NGG), reading frames across fusions, codon usage, map printing and PDF/SVG export.
 
-**Formatos de entrada:** FASTA, GenBank, EMBL, GFF3, UniProt/Swiss-Prot, SnapGene `.dna`, ABI `.ab1`, FASTQ y alineamientos.
+**Input formats:** FASTA, GenBank, EMBL, GFF3, UniProt/Swiss-Prot, SnapGene `.dna`, ABI `.ab1`, FASTQ and alignments.
 
-## Límites conocidos
+## Known limits
 
-- La paridad con SnapGene es parcial. La comparación está en [`docs/snapgene-parity-review.md`](docs/snapgene-parity-review.md).
-- El plegado se limita a 3000 nt. Las alternativas solo se calculan hasta 450 nt en ADN y 400 nt en ARN. Un plegado de 3000 nt tarda del orden de un minuto, y se puede cancelar.
-- Las energías del plegado de ADN se calculan a 37 °C con 1 M de NaCl, sin corrección de sal.
-- La alineación de cDNA a genómico es reducida: genómico de hasta 200 kb en la interfaz.
-- Hay 9 tests de snapshot gráficos que dependen de la máquina y fallan en la de desarrollo; no indican fallos de la aplicación.
+- Parity with SnapGene is partial. The comparison is in [`docs/snapgene-parity-review.md`](docs/snapgene-parity-review.md).
+- Folding is limited to 3000 nt. Alternative structures are computed only up to 450 nt for DNA and 400 nt for RNA. Folding 3000 nt takes about a minute and can be cancelled.
+- DNA folding energies are computed at 37 °C in 1 M NaCl, with no salt correction.
+- cDNA-to-genomic alignment is reduced: the genomic sequence is limited to 200 kb in the interface.
+- Nine graphical snapshot tests depend on the machine and fail on the development one. They do not indicate application bugs.
 
-## Compilar
+## Building
 
-Requiere Rust estable con soporte de la edición 2024 (1.85 o superior). En Linux hacen falta las bibliotecas de GTK y de ventanas:
+You need stable Rust with edition 2024 support (1.85 or later). On Linux you also need the GTK and windowing libraries:
 
 ```bash
 sudo apt-get install -y libgtk-3-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev \
@@ -37,29 +37,21 @@ sudo apt-get install -y libgtk-3-dev libwayland-dev libx11-xcb-dev libxkbcommon-
 cargo run --release
 ```
 
-Las pruebas, en máquinas con poca memoria:
+Tests, on machines with little memory:
 
 ```bash
 nice cargo test -j2 -- --test-threads=2
 ```
 
-### Paquete `.deb`
+### Debian package
 
 ```bash
-packaging/build-deb.sh        # genera dist/genotools_1.0.0~beta.1_<arquitectura>.deb
+packaging/build-deb.sh        # writes dist/genotools_1.0.0~beta.1_<arch>.deb
 sudo apt install ./dist/genotools_*.deb
 ```
 
-El logo se regenera con `python3 packaging/make_logo.py` (necesita Pillow).
+The package depends on the glibc version of the machine that built it, so build it on the oldest distribution you want to support. Regenerate the logo with `python3 packaging/make_logo.py` (requires Pillow).
 
-## Licencia
+## License
 
-GenoTools es software libre bajo la **GNU General Public License, versión 3 o posterior** (GPL-3.0-or-later). El texto completo está en [`LICENSE`](LICENSE). Los datos de `assets/` son compatibles con la GPL; la fuente Inter se distribuye bajo la SIL Open Font License 1.1.
-
----
-
-## English summary
-
-GenoTools is a desktop application (Rust, egui) for analysing and cloning DNA, RNA and protein sequences, modelled on SnapGene's workflow: map, sequence, enzymes, features, primers and history. It covers restriction digests and simulated gels, restriction/Gibson/NEBuilder/In-Fusion/TA/TOPO/Golden Gate/Gateway cloning, PCR and mutagenesis, primer design, DNA/RNA folding, Sanger chromatogram and FASTQ analysis with contig assembly, multiple and cDNA-to-genomic alignments, and CRISPR guide search. The UI is available in Spanish and English.
-
-This is **beta 1 (1.0.0-beta.1)**. Parity with SnapGene is partial and several models are deliberately reduced; see `docs/snapgene-parity-review.md`. Build with `cargo run --release`; package with `packaging/build-deb.sh`. Licensed under **GPL-3.0-or-later**.
+GenoTools is free software under the **GNU General Public License, version 3 or later** (GPL-3.0-or-later). The full text is in [`LICENSE`](LICENSE). The data in `assets/` is GPL-compatible; the Inter font is distributed under the SIL Open Font License 1.1.
