@@ -1126,10 +1126,7 @@ impl eframe::App for GenoTools {
         if let Some(features) = crate::ui::crispr_dialog::show(&ctx, &mut self.crispr_dialog)
             && let Some(Tab::Sequence(document)) = self.tabs.get_mut(self.active)
         {
-            let added = features
-                .into_iter()
-                .filter(|f| document.add_annotation(f.clone()))
-                .count();
+            let added = document.add_annotations(features);
             self.notice = Some(trn!(
                 added,
                 "{} CRISPR guide annotated.",

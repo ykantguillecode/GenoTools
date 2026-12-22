@@ -3,7 +3,7 @@
 use eframe::egui;
 
 use crate::analysis::crispr::{Guide, find_guides, guide_feature};
-use crate::model::{Feature, Sequence, Span, Strand};
+use crate::model::{Feature, Sequence, Span};
 use crate::ui::theme::spacing;
 use crate::ui::window_frame::{DialogResponse, WindowFrame};
 
@@ -36,14 +36,12 @@ impl Default for CrisprDialogState {
 
 impl CrisprDialogState {
     pub fn open_for(&mut self, sequence: &Sequence, selection: Option<Span>) {
-        let inside = selection.map(|_| find_guides(sequence, selection));
-        let guides = find_guides(sequence, None)
+        let n = sequence.len();
+        let guides = find_guides(sequence)
             .into_iter()
-            .map(|guide| {
-                let in_sel = inside
-                    .as_ref()
-                    .is_some_and(|list| list.iter().any(|g| g == &guide));
-                (guide, in_sel)
+            .map(|g| {
+                let inside = selection.is_some_and(|s| g.within(s, n));
+                (g, inside)
             })
             .collect();
         *self = Self {
@@ -136,11 +134,7 @@ pub fn show(ctx: &egui::Context, state: &mut CrisprDialogState) -> Option<Vec<Fe
                             ui.end_row();
                             for g in state.visible() {
                                 ui.label((g.start + 1).to_string());
-                                ui.label(if g.strand == Strand::Reverse {
-                                    "−"
-                                } else {
-                                    "+"
-                                });
+                                ui.label(g.strand.symbol());
                                 ui.monospace(&g.guide);
                                 ui.monospace(&g.pam);
                                 ui.label(format!("{:.0}", g.gc));

@@ -38,9 +38,30 @@ fn multiline(ui: &mut egui::Ui, label: &str, value: &mut String, rows: usize) {
     .labelled_by(label.id);
 }
 
+/// «ADN · 2686 · pb».
+fn summary(seq: &Sequence) -> String {
+    let kind = match seq.kind {
+        SeqKind::Dna => "DNA",
+        SeqKind::Rna => "RNA",
+        SeqKind::Protein => tr!("Protein", "Proteína"),
+    };
+    format!("{kind} · {} · {}", seq.len(), seq.kind.unit())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::settle_name;
+    use super::{settle_name, summary};
+    use crate::model::{SeqKind, Sequence};
+
+    #[test]
+    fn the_summary_unit_follows_the_language() {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = "ACGT".to_owned();
+        crate::i18n::set_lang(crate::i18n::Lang::Es);
+        assert_eq!(summary(&seq), "DNA · 4 · pb");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert_eq!(summary(&seq), "DNA · 4 · bp");
+    }
 
     #[test]
     fn an_empty_name_goes_back_to_the_last_valid_one() {
@@ -77,21 +98,7 @@ pub(crate) fn show(
                     );
                     ui.separator();
 
-                    ui.label(trf!(
-                        "{} · {} · {}",
-                        "{} · {} · {}",
-                        match seq.kind {
-                            SeqKind::Dna => "DNA",
-                            SeqKind::Rna => "RNA",
-                            SeqKind::Protein => tr!("Protein", "Proteína"),
-                        },
-                        seq.len(),
-                        if seq.kind == SeqKind::Protein {
-                            "aa"
-                        } else {
-                            "bp"
-                        }
-                    ));
+                    ui.label(summary(seq));
                     if let Some(created) = created.filter(|c| !c.is_empty()) {
                         ui.weak(trf!("Created: {}", "Creado: {}", created));
                     }

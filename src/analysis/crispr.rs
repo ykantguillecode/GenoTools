@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use crate::analysis::iupac::{is_acgt_base, reverse_complement};
+use crate::analysis::iupac::{dna_base, is_acgt_base, reverse_complement};
 use crate::model::{Feature, Sequence, Span, Strand, Topology};
 
-pub const GUIDE_LEN: usize = 20;
-pub const SEED_LEN: usize = 12;
+const GUIDE_LEN: usize = 20;
+const SEED_LEN: usize = 12;
 const PAM_LEN: usize = 3;
 const SITE_LEN: usize = GUIDE_LEN + PAM_LEN;
 
@@ -24,9 +24,9 @@ pub struct Guide {
     pub seed_hits: usize,
 }
 
-/// Guías cuyo protospaciador cabe entero en `span` (o en todo el documento sin él).
+/// Guías de todo el documento.
 // shortcut: sin puntuación de eficiencia (no hay tabla publicada verificada), añadirla si se incorpora una fuente citable
-pub fn find_guides(seq: &Sequence, span: Option<Span>) -> Vec<Guide> {
+pub fn find_guides(seq: &Sequence) -> Vec<Guide> {
     let n = seq.len();
     let bytes = seq.residues.as_bytes();
     let circular = seq.topology == Topology::Circular;
@@ -38,10 +38,7 @@ pub fn find_guides(seq: &Sequence, span: Option<Span>) -> Vec<Guide> {
     for i in 0..sites {
         let window: Vec<u8> = (0..SITE_LEN)
             // en ARN la U se lee como T (las guías se devuelven en ADN)
-            .map(|k| match bytes[(i + k) % n].to_ascii_uppercase() {
-                b'U' => b'T',
-                b => b,
-            })
+            .map(|k| dna_base(bytes[(i + k) % n]))
             .collect();
         if !window.iter().copied().all(is_acgt_base) {
             continue;
@@ -68,11 +65,15 @@ pub fn find_guides(seq: &Sequence, span: Option<Span>) -> Vec<Guide> {
     for g in &mut guides {
         g.seed_hits = seeds[seed(g)] - 1;
     }
-    if let Some(s) = span {
-        guides.retain(|g| (g.start + n - s.start % n) % n + GUIDE_LEN <= s.len);
-    }
     guides.sort_by_key(|g| (g.start, g.strand == Strand::Reverse));
     guides
+}
+
+impl Guide {
+    /// El protospaciador cabe entero en `span` (que puede cruzar el origen en circulares).
+    pub fn within(&self, span: Span, n: usize) -> bool {
+        (self.start + n - span.start % n) % n + GUIDE_LEN <= span.len
+    }
 }
 
 fn seed(g: &Guide) -> &str {
@@ -121,7 +122,7 @@ mod tests {
     #[test]
     fn an_ngg_pam_gives_a_twenty_nucleotide_guide() {
         let s = dna("x", &format!("TT{G}TGGTT"), false);
-        let g = find_guides(&s, None);
+        let g = find_guides(&s);
         assert_eq!(g.len(), 1);
         assert_eq!(
             (
@@ -138,7 +139,7 @@ mod tests {
     fn guides_are_found_on_both_strands() {
         let rc = reverse_complement(G, false);
         let s = dna("x", &format!("TTCCA{rc}TT"), false);
-        let g = find_guides(&s, None);
+        let g = find_guides(&s);
         assert_eq!(g.len(), 1);
         assert_eq!(
             (
@@ -156,7 +157,7 @@ mod tests {
         // protospaciador: últimas 5 bases + primeras 15; PAM TGG en las bases 15..18
         let (a, b) = G.split_at(15);
         let s = dna("x", &format!("{b}TGGTTTTTTT{a}"), true);
-        let g = find_guides(&s, None);
+        let g = find_guides(&s);
         assert_eq!(g.len(), 1);
         assert_eq!((g[0].start, g[0].guide.as_str()), (s.len() - 15, G));
         assert_eq!(
@@ -169,14 +170,14 @@ mod tests {
     fn a_linear_sequence_has_no_guide_across_its_end() {
         let (a, b) = G.split_at(15);
         let s = dna("x", &format!("{b}TGGTTTTTTT{a}"), false);
-        assert!(find_guides(&s, None).is_empty());
+        assert!(find_guides(&s).is_empty());
     }
 
     #[test]
     fn gc_percent_counts_only_the_protospacer() {
         // protospaciador 10/20 G+C; la PAM GGG no cuenta
         let s = dna("x", "AAAAAAAAAACCCCCCCCCCGGG", false);
-        let g = find_guides(&s, None);
+        let g = find_guides(&s);
         assert_eq!(
             g.iter().find(|g| g.strand == Strand::Forward).unwrap().gc,
             50.0
@@ -187,10 +188,10 @@ mod tests {
     fn a_repeated_seed_is_counted_as_another_site() {
         let other = format!("{}{}", "TTTTTTTT", &G[8..]); // mismo seed de 12 nt 3'
         let s = dna("x", &format!("{G}TGGAA{other}AGGAA"), false);
-        let g = find_guides(&s, None);
+        let g = find_guides(&s);
         assert_eq!(g.len(), 2);
         assert!(g.iter().all(|g| g.seed_hits == 1));
-        let single = find_guides(&dna("x", &format!("{G}TGGAA"), false), None);
+        let single = find_guides(&dna("x", &format!("{G}TGGAA"), false));
         assert_eq!(single[0].seed_hits, 0);
     }
 
@@ -199,20 +200,51 @@ mod tests {
         let dna_seq = dna("x", &format!("{G}TGGAA"), false);
         let mut rna = dna_seq.clone();
         rna.residues = rna.residues.replace('T', "U");
-        let g = find_guides(&rna, None);
+        let g = find_guides(&rna);
         assert_eq!(g.len(), 1);
-        assert_eq!(g[0].guide, find_guides(&dna_seq, None)[0].guide);
+        assert_eq!(g[0].guide, find_guides(&dna_seq)[0].guide);
     }
 
     #[test]
     fn guide_feature_uses_a_genbank_key_that_exports() {
         let (a, b) = G.split_at(15);
         let s = dna("x", &format!("{b}TGGTTTTTTT{a}"), true);
-        let g = find_guides(&s, None);
+        let g = find_guides(&s);
         let f = guide_feature(&g[0], "sgRNA 1", s.len());
         assert!(f.kind.chars().count() <= MAX_KIND_LEN);
         let text = feature_annotation(&f, &s);
         assert!(text.contains("join("), "{text}");
         assert!(text.contains("sgRNA (SpCas9), PAM TGG"), "{text}");
+    }
+
+    #[test]
+    fn a_guide_is_within_a_selection_that_crosses_the_origin() {
+        let (a, b) = G.split_at(15);
+        let s = dna("x", &format!("{b}TGGTTTTTTT{a}"), true);
+        let n = s.len();
+        let g = &find_guides(&s)[0];
+        assert_eq!(g.start, n - 15);
+        assert!(g.within(
+            Span {
+                start: n - 20,
+                len: 30
+            },
+            n
+        ));
+        assert!(g.within(
+            Span {
+                start: n - 15,
+                len: 20
+            },
+            n
+        ));
+        assert!(!g.within(
+            Span {
+                start: n - 15,
+                len: 19
+            },
+            n
+        ));
+        assert!(!g.within(Span { start: 0, len: 20 }, n));
     }
 }

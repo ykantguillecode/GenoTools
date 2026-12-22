@@ -410,7 +410,7 @@ impl GenoTools {
     /// shortcut: ensamblado síncrono (hasta 32 lecturas de 5 kb) y como mucho 8 contigs, mejorar con un job si hace falta más.
     pub(super) fn open_contigs(&mut self, tab: usize) -> Result<(), String> {
         use crate::analysis::sequencing::contig::{ContigRead, assemble};
-        use crate::model::{Feature, Sequence, Strand, Topology};
+        use crate::model::{Sequence, Topology};
 
         const MAX_CONTIGS: usize = 8;
         let Some(Tab::SequencingResults(state)) = self.tabs.get(tab) else {
@@ -444,31 +444,7 @@ impl GenoTools {
             let mut sequence = Sequence::new_empty(SeqKind::Dna);
             sequence.name = trf!("Contig {}", "Contig {}", n + 1);
             sequence.topology = Topology::Linear;
-            sequence.features = contig
-                .members
-                .iter()
-                .filter_map(|(name, offset, rev)| {
-                    // shortcut: con nombres repetidos se toma la primera lectura de ese nombre.
-                    let len = reads
-                        .iter()
-                        .find(|r| &r.name == name)?
-                        .sequence
-                        .trim()
-                        .len();
-                    let end = (offset + len).min(contig.sequence.len());
-                    (*offset < end).then(|| Feature {
-                        name: name.clone(),
-                        kind: "misc_feature".to_owned(),
-                        strand: if *rev {
-                            Strand::Reverse
-                        } else {
-                            Strand::Forward
-                        },
-                        ranges: vec![*offset..end],
-                        qualifiers: Vec::new(),
-                    })
-                })
-                .collect();
+            sequence.features = contig.read_features();
             sequence.residues = contig.sequence.clone();
             self.adopt_product(Document::new(sequence), None);
         }
