@@ -2,6 +2,7 @@
 /graphify-out/
 /.freebuff/
 /.idea/
+/.claude/settings.local.json
 
 # datos de prueba locales (solo en la raíz)
 /*.ab1
@@ -11,6 +12,10 @@
 /*.gb
 /*.dna
 /*.grsx
+
+# capturas y notas sueltas en la raíz
+/*.png
+/todo
 
 **/tests/snapshots/**/*.diff.png
 **/tests/snapshots/**/*.new.png
