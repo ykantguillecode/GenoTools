@@ -131,6 +131,7 @@ impl Edit {
     }
 }
 
+#[derive(Default)]
 pub struct History {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -140,17 +141,6 @@ pub struct History {
     /// Cambia al editar, deshacer o rehacer.
     /// Puede utilizarse para invalidar análisis.
     pub version: u64,
-}
-
-impl Default for History {
-    fn default() -> Self {
-        Self {
-            undo: Vec::new(),
-            redo: Vec::new(),
-
-            version: 0,
-        }
-    }
 }
 
 impl History {
@@ -439,7 +429,7 @@ impl History {
 pub fn rotated(seq: &Sequence, k: usize) -> (String, Vec<Feature>) {
     let n = seq.residues.len();
 
-    if n == 0 || k % n == 0 {
+    if n == 0 || k.is_multiple_of(n) {
         return (seq.residues.clone(), seq.features.clone());
     }
 

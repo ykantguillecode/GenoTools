@@ -338,6 +338,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::reversed_empty_ranges)] // el rango invertido es lo que se prueba
     fn modify_codons_says_why_a_range_is_invalid() {
         let w = weights_with_top(&["CTG"]);
         let run =

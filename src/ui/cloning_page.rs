@@ -51,6 +51,7 @@ struct CloningKey {
     lang: crate::i18n::Lang,
 }
 
+#[derive(Default)]
 pub(crate) struct CloningState {
     pub open: bool,
     vector: Option<DocId>,
@@ -76,27 +77,6 @@ struct PrimerKey {
     five: usize,
     three: usize,
     lang: crate::i18n::Lang,
-}
-
-impl Default for CloningState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            vector: None,
-            insert: None,
-            vector_enzymes: Vec::new(),
-            insert_enzymes: Vec::new(),
-            filter: String::new(),
-            name: String::new(),
-            chosen: None,
-            create_error: None,
-            cutters: Vec::new(),
-            cache: None,
-            primer_five: None,
-            primer_three: None,
-            primer_cache: None,
-        }
-    }
 }
 
 pub(crate) enum CloningAction {

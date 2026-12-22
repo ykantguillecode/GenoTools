@@ -49,6 +49,7 @@ fn summary(seq: &Sequence) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::{settle_name, summary};
     use crate::model::{SeqKind, Sequence};

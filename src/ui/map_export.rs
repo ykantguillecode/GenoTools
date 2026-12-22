@@ -108,7 +108,7 @@ pub(crate) fn map_shapes(
     let map = map_size(derived);
     let mut export_view = SeqViewState::new(seq);
     export_view.layers = view.layers;
-    export_view.filter = view.filter.clone();
+    export_view.filter = view.filter;
     export_view.selected = view.selected.clone();
 
     let ctx = egui::Context::default();

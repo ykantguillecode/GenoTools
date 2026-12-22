@@ -512,7 +512,7 @@ mod tests {
             .with_size(vec2(width, 120.0))
             .with_os(os)
             .with_accessibility_check(false)
-            .with_context_setup(|ctx| crate::ui::fonts::setup(ctx))
+            .with_context_setup(crate::ui::fonts::setup)
             .build_ui(move |ui| show(ui, "doc", &st, &mut action));
         if maximized {
             harness

@@ -830,7 +830,7 @@ fn show_linear(
             continue;
         }
 
-        let text = cut_label(&enzyme.name, site.top_cut, n);
+        let text = cut_label(enzyme.name, site.top_cut, n);
 
         for &shift in shifts {
             let x = x_of(site.top_cut as f32 + shift);
@@ -1427,7 +1427,7 @@ fn show_circular(
 
         labels.push(EnzLabel {
             theta,
-            text: cut_label(&enzyme.name, site.top_cut, n),
+            text: cut_label(enzyme.name, site.top_cut, n),
             site: index,
             right: theta.cos() >= 0.0,
             y: center.y + (radius + 34.0) * theta.sin(),

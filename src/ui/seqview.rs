@@ -894,7 +894,7 @@ impl Document {
     /// Hace que la base `k` pase a ser la primera (solo secuencias circulares).
     pub fn set_origin(&mut self, k: usize) -> bool {
         let seq = &self.data.sequence;
-        if seq.topology != Topology::Circular || seq.is_empty() || k % seq.len() == 0 {
+        if seq.topology != Topology::Circular || seq.is_empty() || k.is_multiple_of(seq.len()) {
             return false;
         }
         let rotated = edit::rotated(seq, k % seq.len());

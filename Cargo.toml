@@ -7,6 +7,11 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/ykantguillecode/GenoTools"
 readme = "README.md"
 
+# Los rangos de features son `Vec<Range>` y muchas veces llevan uno solo.
+[lints.clippy]
+single_range_in_vec_init = "allow"
+too_many_arguments = "allow"
+
 [dependencies]
 dirs = "7.0.0"
 eframe = { version = "0.37.0", features = ["system_fonts"] }

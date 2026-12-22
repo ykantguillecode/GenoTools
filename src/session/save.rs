@@ -411,7 +411,8 @@ mod tests {
         let message = error.to_string();
 
         assert!(message.contains(&path.display().to_string()));
-        assert!(message.contains("directorio") || message.contains("directory"));
+        // El texto del sistema varía (Windows: «Access is denied»).
+        assert!(matches!(error, SessionSaveError::Io { .. }));
         assert!(path.is_dir());
 
         let temporary_prefix = format!(".{}.", path.file_name().unwrap().to_string_lossy());

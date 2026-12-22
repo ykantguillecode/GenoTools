@@ -6,6 +6,7 @@ pub(crate) const GRIP: f32 = 5.0;
 /// Lado de las esquinas (más grande que el grosor, para acertar con el ratón).
 const CORNER: f32 = 12.0;
 
+#[cfg(test)]
 fn zone_at(pos: Pos2, rect: Rect) -> Option<Dir> {
     if !rect.contains(pos) {
         return None;

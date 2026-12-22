@@ -690,7 +690,7 @@ pub(crate) fn show(
                     let mut row_end = [f32::MIN; 2];
 
                     for &(cut, enzyme) in &top_cuts[lo..hi] {
-                        let label = cut_label(&enzymes[enzyme].name, cut, seq.len());
+                        let label = cut_label(enzymes[enzyme].name, cut, seq.len());
 
                         let x = x_at(cut);
 
