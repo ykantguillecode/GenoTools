@@ -258,12 +258,12 @@ impl Pileup {
         };
 
         let mut variants = Vec::new();
-        for pos in 0..len {
+        for (pos, votes) in self.votes.iter().enumerate().take(len) {
             let Some(r) = base_index(index.base(pos)) else {
                 continue;
             };
             for a in (0..4).filter(|&a| a != r) {
-                let counts = [self.votes[pos][0][a], self.votes[pos][1][a]];
+                let counts = [votes[0][a], votes[1][a]];
                 if counts[0] + counts[1] == 0 {
                     continue;
                 }
