@@ -26,6 +26,39 @@ const WIN_BUTTON_W: f32 = 46.0;
 const WIN_CLOSE_HOVER: Color32 = Color32::from_rgb(0xE8, 0x11, 0x23);
 const WIN_CLOSE_PRESSED: Color32 = Color32::from_rgb(0xF1, 0x70, 0x7A);
 
+#[derive(Clone, Copy, PartialEq)]
+enum WinButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Orden de los botones de ventana en Windows.
+const WIN_BUTTONS: [WinButton; 3] = [WinButton::Minimize, WinButton::Maximize, WinButton::Close];
+
+impl WinButton {
+    fn label(self, maximized: bool) -> &'static str {
+        match self {
+            WinButton::Minimize => minimize_label(),
+            WinButton::Maximize if maximized => restore_label(),
+            WinButton::Maximize => maximize_label(),
+            WinButton::Close => close_label(),
+        }
+    }
+
+    /// Ejecuta la acción; devuelve true si es «cerrar» (lo gestiona quien llama).
+    fn run(self, ui: &egui::Ui, maximized: bool) -> bool {
+        match self {
+            WinButton::Minimize => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
+            WinButton::Maximize => ui
+                .ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+            WinButton::Close => return true,
+        }
+        false
+    }
+}
+
 /// En Windows los botones de ventana van a la derecha con iconos propios; en el resto, semáforos a la izquierda.
 fn windows_chrome(ctx: &egui::Context) -> bool {
     ctx.os() == egui::os::OperatingSystem::Windows
@@ -105,90 +138,97 @@ pub(crate) fn restore_label() -> &'static str {
 /// El botón rojo y File → Quit piden cerrar con `Command::Quit`.
 pub fn show(ui: &mut egui::Ui, title: &str, st: &MenuState<'_>, action: &mut HomeAction) {
     let p = palette(ui);
-    egui::Panel::top("title_bar")
-        .frame(egui::Frame::side_top_panel(ui.style()).fill(p.bg))
-        .show(ui, |ui| {
-            let (rect, bar) =
-                ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
+    let frame = egui::Frame::side_top_panel(ui.style()).fill(p.bg);
+    let margin = frame.inner_margin;
+    egui::Panel::top("title_bar").frame(frame).show(ui, |ui| {
+        let (rect, bar) =
+            ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
 
-            // Accessibility: draggable title bar
-            bar.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::TitleBar,
-                    true,
-                    tr!(
-                        "Title bar (double-click to maximize, drag to move)",
-                        "Barra de título (doble clic para maximizar, arrastrar para mover)"
-                    ),
-                )
-            });
-
-            let windows = windows_chrome(ui.ctx());
-            let left_inset = if windows { spacing::SP_SM } else { MENU_LEFT };
-            let right_inset = if windows { WIN_BUTTON_W * 3.0 } else { 0.0 };
-
-            let full = menus_width(ui, &MENUS.map(menu_title));
-            let compact = rect.width() < left_inset + right_inset + full + spacing::SP_SM;
-            let used = if compact {
-                menus_width(ui, &[compact_menu_label()])
-            } else {
-                full
-            };
-
-            // El título ocupa lo que dejen libre los menús.
-            let left = rect.left() + left_inset + used + spacing::SP_LG;
-            let room = (rect.right() - right_inset - spacing::SP_MD - left).min(280.0);
-            if room >= 80.0 {
-                let galley =
-                    ellipsis_galley(ui, title, FontId::proportional(13.0), p.fg_muted, room);
-                let pos = egui::pos2(
-                    rect.right() - right_inset - spacing::SP_MD - galley.size().x,
-                    rect.center().y - galley.size().y / 2.0,
-                );
-                ui.painter().galley(pos, galley, p.fg_muted);
-            }
-
-            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-            if bar.double_clicked() {
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-            }
-            if bar.drag_started_by(PointerButton::Primary) {
-                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-
-            // Unix: los semáforos (a la izquierda) reciben el foco primero.
-            let mut close = !windows && traffic_lights(ui, rect, maximized);
-
-            let menu_rect = Rect::from_min_max(
-                rect.left_top() + vec2(left_inset, 0.0),
-                rect.right_bottom() - vec2(right_inset + spacing::SP_SM, 0.0),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(menu_rect)
-                    .layout(Layout::left_to_right(Align::Center)),
-                |ui| {
-                    if compact {
-                        // En ventanas estrechas los ocho menús no caben:
-                        // un único botón los agrupa como submenús.
-                        ui.menu_button(compact_menu_label(), |ui| {
-                            menus(ui, st, action);
-                        });
-                    } else {
-                        egui::MenuBar::new().ui(ui, |ui| {
-                            menus(ui, st, action);
-                        });
-                    }
-                },
-            );
-
-            // Windows: los botones (a la derecha) van tras los menús para que Tab llegue antes a los menús.
-            close |= windows && windows_controls(ui, rect, maximized);
-            if close {
-                *action = HomeAction::Command(Command::Quit);
-            }
+        // Accessibility: draggable title bar
+        bar.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::TitleBar,
+                true,
+                tr!(
+                    "Title bar (double-click to maximize, drag to move)",
+                    "Barra de título (doble clic para maximizar, arrastrar para mover)"
+                ),
+            )
         });
+
+        let windows = windows_chrome(ui.ctx());
+        let left_inset = if windows { spacing::SP_SM } else { MENU_LEFT };
+        let right_inset = if windows {
+            WIN_BUTTON_W * WIN_BUTTONS.len() as f32
+        } else {
+            0.0
+        };
+
+        let full = menus_width(ui, &MENUS.map(menu_title));
+        let compact = rect.width() < left_inset + right_inset + full + spacing::SP_SM;
+        let used = if compact {
+            menus_width(ui, &[compact_menu_label()])
+        } else {
+            full
+        };
+
+        // El título ocupa lo que dejen libre los menús.
+        let left = rect.left() + left_inset + used + spacing::SP_LG;
+        let room = (rect.right() - right_inset - spacing::SP_MD - left).min(280.0);
+        if room >= 80.0 {
+            let galley = ellipsis_galley(ui, title, FontId::proportional(13.0), p.fg_muted, room);
+            let pos = egui::pos2(
+                rect.right() - right_inset - spacing::SP_MD - galley.size().x,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            ui.painter().galley(pos, galley, p.fg_muted);
+        }
+
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        if bar.double_clicked() {
+            WinButton::Maximize.run(ui, maximized);
+        }
+        if bar.drag_started_by(PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+
+        // Unix: los semáforos (a la izquierda) reciben el foco primero.
+        let mut close = !windows && traffic_lights(ui, rect, maximized);
+
+        let menu_rect = Rect::from_min_max(
+            rect.left_top() + vec2(left_inset, 0.0),
+            rect.right_bottom() - vec2(right_inset + spacing::SP_SM, 0.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(menu_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                if compact {
+                    // En ventanas estrechas los ocho menús no caben:
+                    // un único botón los agrupa como submenús.
+                    ui.menu_button(compact_menu_label(), |ui| {
+                        menus(ui, st, action);
+                    });
+                } else {
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        menus(ui, st, action);
+                    });
+                }
+            },
+        );
+
+        // Windows: los botones (a la derecha) van tras los menús para que Tab llegue antes a los menús.
+        // `rect` es el interior del panel: se amplía con su margen para tocar el borde real.
+        let outer = Rect::from_min_max(
+            rect.min - margin.left_top(),
+            rect.max + margin.right_bottom(),
+        );
+        close |= windows && windows_controls(ui, outer, maximized);
+        if close {
+            *action = HomeAction::Command(Command::Quit);
+        }
+    });
 }
 
 /// Clic, o Enter/Espacio con el foco: activa un botón de ventana.
@@ -196,15 +236,6 @@ fn activated(ui: &egui::Ui, resp: &egui::Response) -> bool {
     resp.clicked()
         || (resp.has_focus()
             && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)))
-}
-
-fn minimize_window(ui: &egui::Ui) {
-    ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
-}
-
-fn toggle_maximize(ui: &egui::Ui, maximized: bool) {
-    ui.ctx()
-        .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
 }
 
 pub(crate) fn shortcut_label(ctx: &egui::Context, command: Command) -> String {
@@ -295,7 +326,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let radius = 6.0;
     let gap = 20.0;
     let start = bar.left_center() + vec2(18.0, 0.0);
-    let count = 3;
+    let count = TRAFFIC_COLORS.len();
 
     let group = Rect::from_min_max(
         start - vec2(radius + 4.0, HEIGHT / 2.0),
@@ -303,16 +334,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     );
     let group_hovered = ui.rect_contains_pointer(group);
 
-    let colors = TRAFFIC_COLORS;
-    let labels = [
-        close_label(),
-        minimize_label(),
-        if maximized {
-            restore_label()
-        } else {
-            maximize_label()
-        },
-    ];
+    let buttons = [WinButton::Close, WinButton::Minimize, WinButton::Maximize];
     let glyphs = ["×", "–", "+"];
 
     for i in 0..count {
@@ -323,8 +345,9 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
             ui.scope_id().with(("traffic", i)),
             Sense::click_and_drag(),
         );
-        let color = colors[i];
-        let label = labels[i];
+        let color = TRAFFIC_COLORS[i];
+        let button = buttons[i];
+        let label = button.label(maximized);
         let glyph = glyphs[i];
         let fill = if resp.is_pointer_button_down_on() {
             color.gamma_multiply(0.7)
@@ -351,11 +374,7 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
         }
 
         if activated(ui, &resp) {
-            match i {
-                0 => close = true,
-                1 => minimize_window(ui),
-                _ => toggle_maximize(ui, maximized),
-            }
+            close |= button.run(ui, maximized);
         }
     }
     close
@@ -365,21 +384,14 @@ fn traffic_lights(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
 fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
     let p = palette(ui);
     let mut close = false;
-    // `bar` es el interior del panel (margen 8 px lateral y 2 vertical): se amplía para tocar el borde real.
-    let bar = bar.expand2(vec2(8.0, 2.0));
-    let labels = [
-        minimize_label(),
-        if maximized {
-            restore_label()
-        } else {
-            maximize_label()
-        },
-        close_label(),
-    ];
 
-    for (i, label) in labels.into_iter().enumerate() {
+    for (i, button) in WIN_BUTTONS.into_iter().enumerate() {
+        let label = button.label(maximized);
         let rect = Rect::from_min_size(
-            egui::pos2(bar.right() - WIN_BUTTON_W * (3 - i) as f32, bar.top()),
+            egui::pos2(
+                bar.right() - WIN_BUTTON_W * (WIN_BUTTONS.len() - i) as f32,
+                bar.top(),
+            ),
             vec2(WIN_BUTTON_W, HEIGHT),
         );
         let resp = ui.interact(
@@ -390,7 +402,7 @@ fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let resp = resp.on_hover_text(label);
 
-        let is_close = i == 2;
+        let is_close = button == WinButton::Close;
         let (fill, glyph) = if resp.is_pointer_button_down_on() {
             if is_close {
                 (Some(WIN_CLOSE_PRESSED), Color32::WHITE)
@@ -422,11 +434,11 @@ fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
         let c = rect.center();
         let stroke = egui::Stroke::new(1.0, glyph);
         let painter = ui.painter();
-        match i {
-            0 => {
+        match button {
+            WinButton::Minimize => {
                 painter.line_segment([c + vec2(-5.0, 0.5), c + vec2(5.0, 0.5)], stroke);
             }
-            1 if maximized => {
+            WinButton::Maximize if maximized => {
                 painter.rect_stroke(
                     Rect::from_min_size(c + vec2(-5.0, -3.0), vec2(8.0, 8.0)),
                     egui::CornerRadius::ZERO,
@@ -438,7 +450,7 @@ fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
                 painter.line_segment([c + vec2(5.0, -5.0), c + vec2(5.0, 3.0)], stroke);
                 painter.line_segment([c + vec2(5.0, 3.0), c + vec2(3.0, 3.0)], stroke);
             }
-            1 => {
+            WinButton::Maximize => {
                 painter.rect_stroke(
                     Rect::from_center_size(c, vec2(10.0, 10.0)),
                     egui::CornerRadius::ZERO,
@@ -446,18 +458,14 @@ fn windows_controls(ui: &mut egui::Ui, bar: Rect, maximized: bool) -> bool {
                     egui::StrokeKind::Inside,
                 );
             }
-            _ => {
+            WinButton::Close => {
                 painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
                 painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
             }
         }
 
         if activated(ui, &resp) {
-            match i {
-                0 => minimize_window(ui),
-                1 => toggle_maximize(ui, maximized),
-                _ => close = true,
-            }
+            close |= button.run(ui, maximized);
         }
     }
     close
