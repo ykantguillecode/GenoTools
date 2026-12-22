@@ -1158,5 +1158,6 @@ impl eframe::App for GenoTools {
         self.autosave_if_needed(&ctx, any_unsaved);
 
         window_frame.finish(ui);
+        crate::ui::window_resize::show(&ctx);
     }
 }
