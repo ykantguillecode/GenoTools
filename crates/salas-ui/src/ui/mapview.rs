@@ -1360,7 +1360,8 @@ fn show_circular(
 
     // Con muchos carriles (p. ej. fago lambda) las bandas se estrechan para dejar libre
     // el 30 % interior; si no, los carriles internos colapsarían hacia el centro.
-    let band_scale = ((radius - 12.0) * 0.7 / (derived.n_lanes.max(1) as f32 * (BAND_W + BAND_GAP)))
+    let band_scale = ((radius - 12.0) * 0.7
+        / (derived.n_lanes.max(1) as f32 * (BAND_W + BAND_GAP)))
         .clamp(0.25, 1.0);
     let band_w = BAND_W * band_scale;
     let band_gap = BAND_GAP * band_scale;
