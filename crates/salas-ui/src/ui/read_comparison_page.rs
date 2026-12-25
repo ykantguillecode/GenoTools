@@ -398,6 +398,15 @@ pub fn show(ui: &mut Ui, state: &mut ReadComparisonState, construct: Option<&Con
                     a.target_end
                 )
             ));
+            if ra.trimmed != (0, ra.read_len) {
+                ui.weak(trf!(
+                    "Aligned read bases {}–{} of {} (low-quality ends trimmed)",
+                    "Bases alineadas de la lectura {}–{} de {} (extremos de baja calidad recortados)",
+                    ra.trimmed.0 + 1,
+                    ra.trimmed.1,
+                    ra.read_len
+                ));
+            }
             let (s, i, d) = (ra.substitutions(), ra.insertions(), ra.deletions());
             ui.weak(format!(
                 "{} · {} · {}",
@@ -690,6 +699,33 @@ mod tests {
             .get_by_label("Verify against this construct…")
             .accesskit_node()
             .is_disabled()
+    }
+
+    fn shows_trimmed_range(trimmed: Option<(usize, usize)>) -> bool {
+        let mut state = two_diff_state();
+        if let Some(trimmed) = trimmed {
+            state.reads[0].trimmed = trimmed;
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui(move |ui| {
+                show(ui, &mut state, None);
+            });
+        harness.run();
+        harness
+            .query_by_label_contains("Aligned read bases")
+            .is_some()
+    }
+
+    #[test]
+    fn trimmed_range_is_shown() {
+        assert!(shows_trimmed_range(Some((2, 14))));
+    }
+
+    #[test]
+    fn untrimmed_read_shows_no_range() {
+        assert!(!shows_trimmed_range(None));
     }
 
     fn construct_with_one_change() -> String {

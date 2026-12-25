@@ -288,18 +288,29 @@ impl Digest {
         let n = seq.len();
         let circular = seq.topology == Topology::Circular;
         let masks = masks_wrapped(&seq.residues, circular, MAX_SITE - 1);
+        let (patterns, by_prefix) = &*PATTERNS;
 
-        for (idx, e) in enzymes.iter().enumerate() {
-            let m = e.site.len();
-            if m > n {
-                continue;
-            }
-            let limit = if circular { n } else { n - m + 1 };
-            scan(&masks, limit, n, circular, idx, e, true, &mut d.sites);
-            if !e.palindromic() {
-                scan(&masks, limit, n, circular, idx, e, false, &mut d.sites);
+        // Una pasada: en cada posición solo se prueban los patrones compatibles
+        // con sus dos primeras bases (todos los sitios tienen 4 o más).
+        for start in 0..n {
+            let Some(&[a, b]) = masks.get(start..start + 2) else {
+                break;
+            };
+            for &p in &by_prefix[usize::from(a) * 16 + usize::from(b)] {
+                let p = &patterns[p];
+                let m = p.masks.len();
+                if m > n || (!circular && start > n - m) {
+                    continue;
+                }
+                // La base de la secuencia debe ser compatible (subconjunto) con el patrón.
+                if matches_pattern(&masks[start..start + m], &p.masks) {
+                    push_site(start, n, circular, p, &mut d.sites);
+                }
             }
         }
+        // Por posición de corte; directo antes que inverso dentro de cada enzima.
+        d.sites
+            .sort_unstable_by_key(|s| (s.top_cut, s.enzyme, !s.forward, s.start));
 
         for s in &d.sites {
             d.counts[s.enzyme] += 1;
@@ -339,54 +350,66 @@ impl Digest {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scan(
-    masks: &[u8],
-    limit: usize,
-    n: usize,
-    circular: bool,
-    idx: usize,
-    e: &Enzyme,
+struct Pattern {
+    enzyme: usize,
     forward: bool,
-    out: &mut Vec<Site>,
-) {
-    let pattern = if forward { &e.site } else { &e.rc };
-    let pm: Vec<u8> = pattern.bytes().map(mask).collect();
-    let m = pm.len();
+    masks: Vec<u8>,
+}
 
-    for start in 0..limit {
-        let window = &masks[start..start + m];
-        // La base de la secuencia debe ser compatible (subconjunto) con el patrón.
-        if !matches_pattern(window, &pm) {
-            continue;
-        }
+/// Patrones de ambas hebras e índice por las máscaras (a, b) de las dos primeras bases.
+static PATTERNS: LazyLock<(Vec<Pattern>, Vec<Vec<usize>>)> = LazyLock::new(|| {
+    let patterns: Vec<Pattern> = ENZYMES
+        .iter()
+        .enumerate()
+        .flat_map(|(enzyme, e)| {
+            let strand = |forward: bool, site: &str| Pattern {
+                enzyme,
+                forward,
+                masks: site.bytes().map(mask).collect(),
+            };
+            let reverse = (!e.palindromic()).then(|| strand(false, &e.rc));
+            [Some(strand(true, &e.site)), reverse].into_iter().flatten()
+        })
+        .collect();
+    let by_prefix = (0..256u16)
+        .map(|key| {
+            let prefix = [(key / 16) as u8, (key % 16) as u8];
+            (0..patterns.len())
+                .filter(|&i| matches_pattern(&prefix, &patterns[i].masks))
+                .collect()
+        })
+        .collect();
+    (patterns, by_prefix)
+});
 
-        let (tc, bc) = if forward {
-            ((start + e.top) as isize, (start + e.bottom) as isize)
-        } else {
-            (
-                (start + m) as isize - e.bottom as isize,
-                (start + m) as isize - e.top as isize,
-            )
-        };
+fn push_site(start: usize, n: usize, circular: bool, p: &Pattern, out: &mut Vec<Site>) {
+    let e = &ENZYMES[p.enzyme];
+    let m = p.masks.len();
+    let (tc, bc) = if p.forward {
+        ((start + e.top) as isize, (start + e.bottom) as isize)
+    } else {
+        (
+            (start + m) as isize - e.bottom as isize,
+            (start + m) as isize - e.top as isize,
+        )
+    };
 
-        let (tc, bc) = if circular {
-            (tc.rem_euclid(n as isize), bc.rem_euclid(n as isize))
-        } else if (0..=n as isize).contains(&tc) && (0..=n as isize).contains(&bc) {
-            (tc, bc)
-        } else {
-            continue; // el corte cae fuera de una secuencia lineal
-        };
+    let (tc, bc) = if circular {
+        (tc.rem_euclid(n as isize), bc.rem_euclid(n as isize))
+    } else if (0..=n as isize).contains(&tc) && (0..=n as isize).contains(&bc) {
+        (tc, bc)
+    } else {
+        return; // el corte cae fuera de una secuencia lineal
+    };
 
-        out.push(Site {
-            enzyme: idx,
-            start,
-            len: m,
-            forward,
-            top_cut: tc as usize,
-            bottom_cut: bc as usize,
-        });
-    }
+    out.push(Site {
+        enzyme: p.enzyme,
+        start,
+        len: m,
+        forward: p.forward,
+        top_cut: tc as usize,
+        bottom_cut: bc as usize,
+    });
 }
 
 #[cfg(test)]
@@ -435,6 +458,85 @@ mod tests {
             if e.top + e.bottom == e.site.len() {
                 assert!(e.palindromic(), "{} no es palindrómico", e.name);
             }
+        }
+    }
+
+    #[test]
+    fn sites_are_sorted_by_position() {
+        let d = Digest::analyse(&fixtures::dna("t", &pseudo_random(5_000), true));
+        assert!(d.sites.len() > 100);
+        assert!(d.sites.is_sorted_by_key(|s| (s.top_cut, s.enzyme)));
+    }
+
+    /// Bases pseudoaleatorias (xorshift); de vez en cuando una ambigua IUPAC.
+    fn pseudo_random(len: usize) -> String {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let alphabet = if x.is_multiple_of(50) {
+                    "RYSWKMN"
+                } else {
+                    "ACGT"
+                };
+                alphabet.as_bytes()[(x >> 8) as usize % alphabet.len()] as char
+            })
+            .collect()
+    }
+
+    /// Referencia: cada patrón contra cada posición.
+    fn naive(residues: &str, circular: bool) -> Vec<(usize, usize, bool, usize, usize)> {
+        let n = residues.len();
+        let masks = masks_wrapped(residues, circular, MAX_SITE - 1);
+        let mut out = Vec::new();
+        for p in &PATTERNS.0 {
+            let m = p.masks.len();
+            if m > n {
+                continue;
+            }
+            for start in 0..if circular { n } else { n - m + 1 } {
+                if matches_pattern(&masks[start..start + m], &p.masks) {
+                    let mut sites = Vec::new();
+                    push_site(start, n, circular, p, &mut sites);
+                    out.extend(
+                        sites
+                            .iter()
+                            .map(|s| (s.enzyme, s.start, s.forward, s.top_cut, s.bottom_cut)),
+                    );
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn indexed_scan_matches_the_naive_scan() {
+        for len in [1, 3, 4, 7, 40, 3_000] {
+            let residues = pseudo_random(len);
+            for circular in [false, true] {
+                let d = Digest::analyse(&fixtures::dna("t", &residues, circular));
+                let mut got: Vec<_> = d
+                    .sites
+                    .iter()
+                    .map(|s| (s.enzyme, s.start, s.forward, s.top_cut, s.bottom_cut))
+                    .collect();
+                got.sort_unstable();
+                assert_eq!(got, naive(&residues, circular), "len {len} {circular}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "medición en release"]
+    fn time_of_a_5_mb_digest() {
+        let seq = fixtures::dna("t", &pseudo_random(5_000_000), true);
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let d = Digest::analyse(&seq);
+            println!("{} sites in {:?}", d.sites.len(), t.elapsed());
         }
     }
 

@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::analysis::sequencing::accumulator::analyze_paths;
 use crate::analysis::sequencing::report::{
-    AssembledContig, LibraryKind, MappingReport, SequencingFilePair, SequencingOptions,
+    AssembledContig, LibraryKind, MappingReport, ReadTech, SequencingFilePair, SequencingOptions,
     SequencingReport, SequencingWarning, ShotgunReport, Variant,
 };
 use crate::formats::{ABI_EXTENSIONS, lowercase_extension};
@@ -153,16 +153,28 @@ pub fn analyze_shotgun(
         progress(done as u32);
     })?;
 
-    let tech = reads::detect_tech(&report.totals);
-    report
-        .warnings
-        .extend(reads::mixed_technologies(&report.files));
+    let mixed = reads::mixed_technologies(&report.files);
+    // A mixed run calls variants with the long-read rules; each file is still filtered with its own.
+    let tech = match mixed {
+        Some(_) => ReadTech::Long,
+        None => reads::detect_tech(&report.totals),
+    };
+    let is_mixed = mixed.is_some();
+    report.warnings.extend(mixed);
     let skipped = |path: &PathBuf| {
         report.warnings.iter().any(
             |w| matches!(w, SequencingWarning::FileSkipped { path: skipped, .. } if skipped == path),
         )
     };
-    let kept_paths: Vec<PathBuf> = paths.iter().filter(|p| !skipped(p)).cloned().collect();
+    let kept: Vec<(PathBuf, ReadTech)> = paths
+        .iter()
+        .filter(|p| !skipped(p))
+        .map(|p| {
+            let summary = report.files.iter().find(|f| f.path == *p);
+            let own = summary.filter(|_| is_mixed).map(reads::file_tech);
+            (p.clone(), own.unwrap_or(tech))
+        })
+        .collect();
 
     let total_reads = report.totals.reads.max(1);
     let mut map = match reference {
@@ -193,11 +205,10 @@ pub fn analyze_shotgun(
     let (mut fwd, mut rev, mut qual) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = 0u64;
     let filter = reads::for_each_read(
-        &kept_paths,
+        &kept,
         options.quality_encoding,
-        tech,
         cancel,
-        &mut |seq, quality| {
+        &mut |seq, quality, read_tech| {
             seen += 1;
             if seen.is_multiple_of(10_000) {
                 // Aproximado: cuenta las lecturas conservadas, no las leídas.
@@ -222,9 +233,9 @@ pub fn analyze_shotgun(
                 if p.reverse {
                     qual.clear();
                     qual.extend(quality.iter().rev());
-                    pileup.add(index, &p, &rev, &qual, tech);
+                    pileup.add(index, &p, &rev, &qual, read_tech);
                 } else {
-                    pileup.add(index, &p, &fwd, quality, tech);
+                    pileup.add(index, &p, &fwd, quality, read_tech);
                 }
             }
             Ok(())
@@ -277,20 +288,14 @@ pub fn analyze_shotgun(
         let mut c = KmerCounter::default();
         let mut seen = 0u64;
         let span = u64::from(ASSEMBLY_PASS_END - MAP_PASS_END);
-        reads::for_each_read(
-            &kept_paths,
-            options.quality_encoding,
-            tech,
-            cancel,
-            &mut |seq, _| {
-                seen += 1;
-                if seen.is_multiple_of(10_000) {
-                    let share = (seen * span / total_reads).min(span);
-                    progress(MAP_PASS_END + share as u32);
-                }
-                c.add(seq)
-            },
-        )?;
+        reads::for_each_read(&kept, options.quality_encoding, cancel, &mut |seq, _, _| {
+            seen += 1;
+            if seen.is_multiple_of(10_000) {
+                let share = (seen * span / total_reads).min(span);
+                progress(MAP_PASS_END + share as u32);
+            }
+            c.add(seq)
+        })?;
         counter = Some(c);
     }
     let mut assembly = None;
@@ -315,7 +320,7 @@ pub fn analyze_shotgun(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::sequencing::report::{LowRegion, ReadTech};
+    use crate::analysis::sequencing::report::LowRegion;
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
     use std::path::Path;
@@ -598,6 +603,78 @@ mod tests {
         assert!(m.mean_depth > 15.0 && m.breadth > 0.99, "{m:?}");
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert_eq!((m.reference_len, m.circular), (3000, true));
+    }
+
+    /// A long noisy (Q10) read file that is not on the reference region under test.
+    fn long_fastq(g: &str) -> String {
+        fastq(&[(&g[1500..3000], '+')])
+    }
+
+    fn run_files(
+        name: &str,
+        files: &[String],
+        reference: Option<&ShotgunReference>,
+    ) -> SequencingReport {
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let path = temp(&format!("{name}_{i}.fastq"));
+                std::fs::write(&path, text).unwrap();
+                path
+            })
+            .collect();
+        let pairs: Vec<_> = paths
+            .iter()
+            .map(|p| SequencingFilePair::single(p.clone()))
+            .collect();
+        let report = analyze_shotgun(
+            &pairs,
+            &SequencingOptions::default(),
+            reference,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+        report.unwrap()
+    }
+
+    #[test]
+    fn each_file_is_filtered_with_its_own_rules() {
+        let g = genome(31, 3000);
+        // 90 good bases and a two-base Q2 tail that only the short-read trimming removes.
+        let short = format!("@s\n{}\n+\n{}##\n", &g[..92], "I".repeat(90));
+        let report = run_files("own_rules", &[short, long_fastq(&g)], None);
+        let filter = report.shotgun.unwrap().filter;
+        assert_eq!(filter.reads_kept, 2);
+        assert_eq!(filter.bases_kept, 90 + 1500);
+    }
+
+    #[test]
+    fn mixed_run_calls_variants_as_long() {
+        let g = genome(33, 3000);
+        // A minority (about 30 %) SNV at position 500.
+        let alt = if &g[500..501] == "A" { "C" } else { "A" };
+        let mutated = format!("{}{alt}{}", &g[..500], &g[501..1000]);
+        let reads: Vec<String> = (0..30)
+            .map(|i| {
+                let source = if i % 3 == 0 { &mutated } else { &g[..1000] };
+                source[450..550].to_string()
+            })
+            .collect();
+        let short = fastq(&reads.iter().map(|r| (r.as_str(), 'I')).collect::<Vec<_>>());
+        let reference = reference(&g, false);
+        let variants = |report: SequencingReport| {
+            let shotgun = report.shotgun.unwrap();
+            (shotgun.tech, shotgun.mapping.unwrap().variants.len())
+        };
+
+        let alone = run_files("short_only", std::slice::from_ref(&short), Some(&reference));
+        assert_eq!(variants(alone), (ReadTech::Short, 1));
+        let mixed = run_files("mixed", &[short, long_fastq(&g)], Some(&reference));
+        assert_eq!(variants(mixed), (ReadTech::Long, 0));
     }
 
     #[test]

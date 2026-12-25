@@ -59,7 +59,7 @@ COPY
 {
     echo "$PKG ($DEB_VERSION) unstable; urgency=low"
     echo
-    echo "  * Beta 1."
+    echo "  * Versión $VERSION."
     echo
     echo " -- ykantguillecode <ykantguillecode@users.noreply.github.com>  $(date -R)"
 } | gzip -9n > "$DOC/changelog.gz"
@@ -88,7 +88,7 @@ Replaces: genotools
 Provides: genotools
 Recommends: xdg-desktop-portal, libwayland-client0, libxkbcommon0, libx11-6, libvulkan1 | libgl1
 Homepage: https://github.com/ykantguillecode/Salas
-Description: sequence analysis and cloning (beta 1)
+Description: sequence analysis and cloning
  Desktop application to analyse and clone DNA, RNA and protein sequences:
  maps, restriction digests and gels, cloning workflows, PCR and primers,
  folding, Sanger/FASTQ analysis, alignments and CRISPR guides. The interface is

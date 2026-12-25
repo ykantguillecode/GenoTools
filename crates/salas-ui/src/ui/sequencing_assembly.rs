@@ -13,6 +13,8 @@ const TABLE_HEIGHT: f32 = 220.0;
 pub enum AssemblyAction {
     /// Contig index, 0-based.
     Open(usize),
+    /// Show this contig's sequence on the page.
+    Show(usize),
     ExportFasta,
 }
 
@@ -24,7 +26,7 @@ fn cell(ui: &mut Ui, width: f32, text: impl Into<RichText>) {
 }
 
 /// Draws the section; returns what the user asked for.
-pub fn show(ui: &mut Ui, shotgun: &ShotgunReport) -> Option<AssemblyAction> {
+pub fn show(ui: &mut Ui, shotgun: &ShotgunReport, selected: usize) -> Option<AssemblyAction> {
     let a: &AssemblyReport = shotgun.assembly.as_ref()?;
     let mut action = None;
     section_header(ui, tr!("De novo assembly", "Ensamblado de novo"));
@@ -79,7 +81,14 @@ pub fn show(ui: &mut Ui, shotgun: &ShotgunReport) -> Option<AssemblyAction> {
                 let c = &a.contigs[i];
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = spacing::SP_SM;
-                    cell(ui, 80.0, format!("contig_{}", i + 1));
+                    let name = Button::selectable(i == selected, format!("contig_{}", i + 1));
+                    if ui
+                        .add_sized([80.0, ui.spacing().interact_size.y], name)
+                        .on_hover_text(tr!("Show its sequence", "Ver su secuencia"))
+                        .clicked()
+                    {
+                        action = Some(AssemblyAction::Show(i));
+                    }
                     cell(
                         ui,
                         110.0,
@@ -170,7 +179,7 @@ pub(crate) mod tests {
             .with_context_setup(crate::ui::fonts::setup)
             .build_ui_state(
                 |ui, (s, a): &mut (ShotgunReport, Option<AssemblyAction>)| {
-                    if let Some(x) = show(ui, s) {
+                    if let Some(x) = show(ui, s, 0) {
                         *a = Some(x);
                     }
                 },

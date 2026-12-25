@@ -128,17 +128,19 @@ impl SequencingDialogState {
     /// Add files as single-ended entries, then pair the ones named alike.
     pub fn add_single_files(&mut self, paths: Vec<PathBuf>) {
         let mut skipped = 0;
+        let mut added = Vec::new();
         for path in paths {
             if self.all_paths().contains(&path) {
                 continue;
             }
             if self.pairs.len() < MAX_PAIRS {
+                added.push(path.clone());
                 self.pairs.push(SequencingFilePair::single(path));
             } else {
                 skipped += 1;
             }
         }
-        self.auto_pair();
+        self.pair_loose(Some(&added));
         self.error = (skipped > 0).then(|| limit_notice(skipped));
     }
 
@@ -196,6 +198,11 @@ impl SequencingDialogState {
 
     /// Pair loose entries by naming convention (same folder); existing pairs are kept.
     pub fn auto_pair(&mut self) {
+        self.pair_loose(None);
+    }
+
+    /// With `new`, only pairs involving one of those files are made, so a manual unpair stays.
+    fn pair_loose(&mut self, new: Option<&[PathBuf]>) {
         let (mut result, mut loose): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pairs)
             .into_iter()
             .partition(|pair| pair.reverse.is_some());
@@ -220,7 +227,8 @@ impl SequencingDialogState {
             let path_i = &loose[i].forward;
             let found = (i + 1..loose.len()).find_map(|j| {
                 let path_j = &loose[j].forward;
-                if used[j] || path_i.parent() != path_j.parent() {
+                let old = new.is_some_and(|n| !n.contains(path_i) && !n.contains(path_j));
+                if used[j] || old || path_i.parent() != path_j.parent() {
                     return None;
                 }
                 pair_order(path_i, path_j).map(|i_is_forward| (j, i_is_forward))
@@ -807,6 +815,27 @@ mod tests {
 
         assert_eq!(state.all_paths().len(), 2);
         assert_eq!(state.pairs.len(), 2);
+    }
+
+    #[test]
+    fn adding_files_keeps_a_manual_unpair() {
+        let mut state = auto_paired(&["A_F.ab1", "A_R.ab1"]);
+        state.unpair(0);
+        state.add_single_files(vec!["other.ab1".into()]);
+        assert!(state.pairs.iter().all(|pair| pair.reverse.is_none()));
+        state.auto_pair();
+        assert_eq!(state.pairs.len(), 2);
+    }
+
+    #[test]
+    fn a_new_mate_pairs_with_a_listed_file() {
+        let mut state = SequencingDialogState::new();
+        state.add_single_files(vec!["A_R.ab1".into()]);
+        state.add_single_files(vec!["A_F.ab1".into()]);
+        assert_eq!(
+            pairs(&state),
+            [("A_F.ab1".to_owned(), Some("A_R.ab1".to_owned()))]
+        );
     }
 
     #[test]

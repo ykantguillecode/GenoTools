@@ -38,6 +38,17 @@ use crate::ui::{display_panel, doc_tabs, overlay, search_bar, status_bar};
 const ANALYSIS_DELAY: Duration = Duration::from_millis(400);
 
 pub(crate) const AUTO_DIGEST_LIMIT: usize = 1_000_000;
+// shortcut: el análisis corre en el hilo de la UI (unos 265 ms con 5 Mb en release); pasarlo
+// a otro hilo antes de subir el límite.
+pub(crate) const RESTRICTION_LIMIT: usize = 6_000_000;
+
+pub(crate) fn restriction_off_text() -> String {
+    trf!(
+        "Restriction analysis is off above {} bp.",
+        "El análisis de restricción está desactivado por encima de {} pb.",
+        RESTRICTION_LIMIT
+    )
+}
 
 pub(crate) const TM_MIN_LEN: usize = 6;
 pub(crate) const TM_MAX_LEN: usize = 100;
@@ -1531,7 +1542,7 @@ fn empty_digest() -> Digest {
 }
 
 fn analyse_digest(sequence: &Sequence) -> Digest {
-    if sequence.len() <= AUTO_DIGEST_LIMIT {
+    if sequence.len() <= RESTRICTION_LIMIT {
         Digest::analyse(sequence)
     } else {
         Digest::default()

@@ -29,17 +29,22 @@ fn tech_of(max_length: usize, mean_fidelity: f64) -> ReadTech {
     }
 }
 
-/// Warns when the files disagree on technology (the pipeline decides once for all of them).
+/// Technology of one file, from its own summary.
+pub(super) fn file_tech(f: &FileSummary) -> ReadTech {
+    // Without quality values the technology goes by length alone.
+    let fidelity = if f.no_quality {
+        1.0
+    } else {
+        1.0 - 10f64.powf(-f64::from(f.mean_q) / 10.0)
+    };
+    tech_of(f.max_length, fidelity)
+}
+
+/// Warns when the files disagree on technology.
 pub(super) fn mixed_technologies(files: &[FileSummary]) -> Option<SequencingWarning> {
     let (mut short, mut long) = (Vec::new(), Vec::new());
     for f in files.iter().filter(|f| f.reads > 0) {
-        // Without quality values the technology goes by length alone.
-        let fidelity = if f.no_quality {
-            1.0
-        } else {
-            1.0 - 10f64.powf(-f64::from(f.mean_q) / 10.0)
-        };
-        match tech_of(f.max_length, fidelity) {
+        match file_tech(f) {
             ReadTech::Short => short.push(f.path.clone()),
             ReadTech::Long => long.push(f.path.clone()),
         }
@@ -67,20 +72,19 @@ pub(super) fn usable(quality: &[u8], tech: ReadTech) -> Option<Range<usize>> {
     }
 }
 
-/// Callback with a kept read: bases and Phred scores.
-pub(super) type ReadSink<'a> = dyn FnMut(&[u8], &[u8]) -> Result<(), String> + 'a;
+/// Callback with a kept read: bases, Phred scores and the technology of its file.
+pub(super) type ReadSink<'a> = dyn FnMut(&[u8], &[u8], ReadTech) -> Result<(), String> + 'a;
 
 /// Streams the FASTQ files and hands each kept (trimmed) read to `f` as bases and Phred scores.
 pub(super) fn for_each_read(
-    paths: &[PathBuf],
+    files: &[(PathBuf, ReadTech)],
     encoding: QualityEncoding,
-    tech: ReadTech,
     cancel: &AtomicBool,
     f: &mut ReadSink,
 ) -> Result<FilterStats, String> {
     let mut stats = FilterStats::default();
     let mut record = FastqRecord::default();
-    for path in paths {
+    for &(ref path, tech) in files {
         let reader = open_fastq(path).map_err(|e| {
             trf!(
                 "Could not open {}: {}",
@@ -103,6 +107,7 @@ pub(super) fn for_each_read(
                 f(
                     &record.sequence.as_bytes()[range.clone()],
                     &record.qualities[range],
+                    tech,
                 )?;
             }
         }

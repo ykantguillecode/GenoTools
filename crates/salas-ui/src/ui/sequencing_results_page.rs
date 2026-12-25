@@ -4,7 +4,7 @@ use crate::analysis::sequencing::histogram::length_bin_bounds;
 use crate::analysis::sequencing::report::{ConsensusSequence, Histogram};
 use crate::analysis::sequencing::{
     CycleMetrics, SequencingReport, consensus_sequence, contig_sequence, cycles_to_csv,
-    to_markdown, variants_to_csv,
+    display_names, to_markdown, variants_to_csv,
 };
 use crate::model::Sequence;
 use crate::ui::charts::{
@@ -20,10 +20,14 @@ use crate::ui::seqview::DocId;
 use crate::ui::theme::{palette, spacing};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui, Vec2};
 use rfd::FileDialog;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Window used to smooth per-cycle GC/N percentages.
 const GC_WINDOW: usize = 31;
+
+/// Height of the scrolling sequence viewers of the shotgun results.
+const VIEWER_HEIGHT: f32 = 220.0;
 
 /// A sequence the results page wants to open in the normal sequence viewer.
 #[derive(Clone, Debug)]
@@ -68,6 +72,12 @@ pub struct SequencingResultsState {
     pub file_filter: Option<usize>,
     /// Selection in the consensus sequence, also highlighted in the charts.
     consensus_selection: SequenceSelection,
+    /// Selection of every other sequence viewer on the page, by viewer.
+    selections: HashMap<String, SequenceSelection>,
+    /// Assembled contig shown in the viewer, 0-based.
+    selected_contig: usize,
+    /// Consensus of the mapping and its number of N, built once with the reference.
+    mapping_consensus: Option<(Sequence, usize)>,
     /// Trimmed copy of the consensus, when kit ends were found.
     consensus_without_kit: Option<ConsensusSequence>,
     pub keep_kit: bool,
@@ -88,6 +98,19 @@ pub struct SequencingResultsState {
 impl SequencingResultsState {
     pub fn with_reference(mut self, reference: Option<(DocId, Sequence)>) -> Self {
         self.reference = reference;
+        let mapping = self
+            .report
+            .shotgun
+            .as_ref()
+            .and_then(|s| s.mapping.as_ref());
+        self.mapping_consensus = mapping
+            .filter(|m| !m.variants_truncated)
+            .zip(self.reference.as_ref())
+            .map(|(mapping, (_, reference))| {
+                let consensus = consensus_sequence(reference, mapping);
+                let n = consensus.residues.matches(['N', 'n']).count();
+                (consensus, n)
+            });
         self
     }
 
@@ -166,6 +189,9 @@ impl SequencingResultsState {
             file_filter: None,
             selected_read: 0,
             consensus_selection: SequenceSelection::default(),
+            selections: HashMap::new(),
+            selected_contig: 0,
+            mapping_consensus: None,
             pending_open: None,
             compare_requested: false,
             reference: None,
@@ -185,41 +211,6 @@ fn shown_consensus<'a>(
     match without_kit {
         Some(trimmed) if !keep_kit => Some(trimmed),
         _ => report.consensus.as_ref(),
-    }
-}
-
-/// Nombre de cada ruta: el del archivo y, solo si dos coinciden, la carpeta padre
-/// (y más niveles hasta distinguirlas). El tooltip de quien lo muestre lleva la ruta completa.
-pub(crate) fn display_names(paths: &[PathBuf]) -> Vec<String> {
-    let parts: Vec<Vec<String>> = paths
-        .iter()
-        .map(|p| {
-            p.components()
-                .filter_map(|c| match c {
-                    std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
-    let mut depth = vec![1usize; paths.len()];
-    let label = |i: usize, d: usize| {
-        let v = &parts[i];
-        v[v.len().saturating_sub(d)..].join("/")
-    };
-    loop {
-        let labels: Vec<String> = (0..paths.len()).map(|i| label(i, depth[i])).collect();
-        let mut changed = false;
-        for i in 0..paths.len() {
-            let clash = (0..paths.len()).any(|j| j != i && labels[j] == labels[i]);
-            if clash && depth[i] < parts[i].len() {
-                depth[i] += 1;
-                changed = true;
-            }
-        }
-        if !changed {
-            return labels;
-        }
     }
 }
 
@@ -253,14 +244,22 @@ fn export_error(path: &Path, contents: &str) -> Option<String> {
         })
 }
 
-fn export_consensus(dataset: &str, consensus: &ConsensusSequence, error: &mut Option<String>) {
+fn export_fasta(file_name: String, contents: &str, error: &mut Option<String>) {
     if let Some(path) = FileDialog::new()
         .add_filter("FASTA", &["fasta", "fa", "fas"])
-        .set_file_name(format!("{dataset}_consensus.fasta"))
+        .set_file_name(file_name)
         .save_file()
     {
-        *error = export_error(&path, &consensus.to_fasta(&format!("{dataset}_consensus")));
+        *error = export_error(&path, contents);
     }
+}
+
+fn export_consensus(dataset: &str, consensus: &ConsensusSequence, error: &mut Option<String>) {
+    export_fasta(
+        format!("{dataset}_consensus.fasta"),
+        &consensus.to_fasta(&format!("{dataset}_consensus")),
+        error,
+    );
 }
 
 fn quality_color(score: usize) -> Color32 {
@@ -527,7 +526,6 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
             ui.add_space(spacing::SP_XS);
 
             // Con varios archivos, el selector filtra tarjetas, métricas y consensos.
-            // shortcut: gráficas por ciclo solo agregadas, guardar series por archivo en el acumulador si se piden
             let multi_file = state.report.files.len() > 1;
             if multi_file {
                 file_selector(ui, state);
@@ -661,10 +659,6 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
             if let Some(f) = selected_file {
                 ui.add_space(spacing::SP_SM);
                 file_metrics(ui, f);
-                ui.weak(tr!(
-                    "Charts below aggregate all files.",
-                    "Gráficas agregadas de todos los archivos."
-                ));
             }
 
             if let Some(shotgun) = &state.report.shotgun {
@@ -702,18 +696,15 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                         match crate::ui::sequencing_mapping::actions(ui, mapping, reference.is_some()) {
                             Some(MappingAction::OpenConsensus) => {
                                 state.pending_consensus =
-                                    reference.map(|r| consensus_sequence(r, mapping));
+                                    state.mapping_consensus.as_ref().map(|(c, _)| c.clone());
                             }
                             Some(MappingAction::ExportConsensus) => {
-                                if let Some(r) = reference
-                                    && let Some(path) = FileDialog::new()
-                                        .add_filter("FASTA", &["fasta", "fa", "fas"])
-                                        .set_file_name(format!("{}_consensus.fasta", mapping.reference_name))
-                                        .save_file()
-                                {
-                                    let c = consensus_sequence(r, mapping);
-                                    let fasta = format!(">{}\n{}\n", c.name, c.residues);
-                                    state.export_error = export_error(&path, &fasta);
+                                if let Some((c, _)) = &state.mapping_consensus {
+                                    export_fasta(
+                                        format!("{}_consensus.fasta", mapping.reference_name),
+                                        &format!(">{}\n{}\n", c.name, c.residues),
+                                        &mut state.export_error,
+                                    );
                                 }
                             }
                             Some(MappingAction::ExportVariants) => {
@@ -727,11 +718,31 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                             }
                             None => {}
                         }
+                        ui.add_space(spacing::SP_MD);
+                        section_header(ui, tr!("Consensus sequence", "Secuencia consenso"));
+                        if let Some((c, n)) = &state.mapping_consensus {
+                            ui.weak(trf!("Length: {} bp · N: {}", "Longitud: {} pb · N: {}",
+                                grouped(c.residues.len() as u64),
+                                grouped(*n as u64)
+                            ));
+                            if let Some(request) = sequence_viewer(ui, &mut state.selections, "mapping_consensus", &c.name, &c.residues) {
+                                open_request = Some(request);
+                            }
+                        } else if let Some(reason) = crate::ui::sequencing_mapping::no_consensus_reason(mapping, state.reference.is_some()) {
+                            ui.weak(reason);
+                        }
                     }
+                }
+                if shotgun.mapping.is_none() && shotgun.assembly.is_none() {
+                    ui.weak(tr!(
+                        "No consensus: run the analysis again choosing a reference or enabling de novo assembly.",
+                        "Sin consenso: repite el análisis eligiendo una referencia o activando el ensamblado de novo."
+                    ));
                 }
                 if shotgun.assembly.is_some() {
                     ui.add_space(spacing::SP_LG);
-                    match crate::ui::sequencing_assembly::show(ui, shotgun) {
+                    match crate::ui::sequencing_assembly::show(ui, shotgun, state.selected_contig) {
+                        Some(AssemblyAction::Show(i)) => state.selected_contig = i,
                         Some(AssemblyAction::Open(i)) => {
                             state.pending_contig = shotgun
                                 .assembly
@@ -750,6 +761,15 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                             }
                         }
                         None => {}
+                    }
+                    let contigs = shotgun.assembly.as_ref().map(|a| &a.contigs);
+                    if let Some(contig) = contigs.and_then(|c| c.get(state.selected_contig)) {
+                        let name = format!("contig_{}", state.selected_contig + 1);
+                        ui.add_space(spacing::SP_SM);
+                        ui.weak(format!("{name} · {} {}", grouped(contig.sequence.len() as u64), tr!("bp", "pb")));
+                        if let Some(request) = sequence_viewer(ui, &mut state.selections, &name, &name, &contig.sequence) {
+                            open_request = Some(request);
+                        }
                     }
                 }
             }
@@ -894,7 +914,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
             }
 
             // Consensos por archivo (amplicón con varios FASTQ)
-            if !state.report.file_consensuses.is_empty() {
+            if state.report.consensus.is_none() && !state.report.file_consensuses.is_empty() {
                 let paths: Vec<PathBuf> =
                     state.report.file_consensuses.iter().map(|c| c.path.clone()).collect();
                 let labels = display_names(&paths);
@@ -924,7 +944,14 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                                 trf!("Length: {} bp", "Longitud: {} pb", fc.consensus.length)
                             ));
                             ui.add_space(spacing::SP_XS);
-                            sequence_text(ui, &fc.consensus.sequence, ui.available_width(), p.fg);
+                            let selection = state
+                                .selections
+                                .entry(fc.path.display().to_string())
+                                .or_default();
+                            let width = ui.available_width();
+                            if let Some(request) = selectable_sequence_text(ui, &fc.consensus.sequence, width, p.fg, selection, &name) {
+                                open_request = Some(request);
+                            }
                             ui.add_space(spacing::SP_SM);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = spacing::SP_SM;
@@ -949,7 +976,7 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                 section_header(ui, tr!("Paired consensus sequences (Forward/Reverse)", "Consensos pareados (directo/inverso)"));
                 ui.add_space(spacing::SP_XS);
 
-                for paired in &state.report.paired_consensuses {
+                for (index, paired) in state.report.paired_consensuses.iter().enumerate() {
                     let paired_name = trf!("{} (consensus)", "{} (consenso)", paired.name);
                     let paired_response = egui::Frame::new()
                         .fill(p.surface)
@@ -959,7 +986,11 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                         .show(ui, |ui| {
                             ui.label(RichText::new(&paired.name).size(14.0).color(p.fg).strong());
                             ui.label(RichText::new(trf!("Length: {} bp", "Longitud: {} pb", paired.sequence.len())).size(13.0).color(p.fg));
-                            ui.weak(tr!("Low-quality ends trimmed (Mott, error limit 0.05).", "Extremos de baja calidad recortados (Mott, límite de error 0,05)."));
+                            ui.weak(if paired.from_consensus {
+                                tr!("Merged from the consensus of each file.", "Fusión del consenso de cada archivo.")
+                            } else {
+                                tr!("Low-quality ends trimmed (Mott, error limit 0.05).", "Extremos de baja calidad recortados (Mott, límite de error 0,05).")
+                            });
                             ui.label(RichText::new(trf!(
                                 "Overlap: {} bp from position {}, {:.1} % identity; {} F/R discrepancies",
                                 "Solape: {} pb desde la posición {}, {:.1} % de identidad; {} discrepancias F/R",
@@ -971,7 +1002,14 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                             ui.add_space(spacing::SP_SM);
 
                             // Sequence display
-                            sequence_text(ui, &paired.sequence, ui.available_width(), p.fg);
+                            let selection = state
+                                .selections
+                                .entry(format!("paired:{index}"))
+                                .or_default();
+                            let width = ui.available_width();
+                            if let Some(request) = selectable_sequence_text(ui, &paired.sequence, width, p.fg, selection, &paired_name) {
+                                open_request = Some(request);
+                            }
 
                             ui.add_space(spacing::SP_SM);
 
@@ -1012,12 +1050,22 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                             }
 
                             ui.add_space(spacing::SP_MD);
-                            if primary_action(ui, tr!("Open consensus in a new tab", "Abrir consenso en una pestaña nueva")) {
-                                open_request = Some(OpenSequenceRequest {
-                                    name: paired_name.clone(),
-                                    sequence: paired.sequence.clone(),
-                                });
-                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = spacing::SP_SM;
+                                if primary_action(ui, tr!("Open consensus in a new tab", "Abrir consenso en una pestaña nueva")) {
+                                    open_request = Some(OpenSequenceRequest {
+                                        name: paired_name.clone(),
+                                        sequence: paired.sequence.clone(),
+                                    });
+                                }
+                                if action_button(ui, tr!("Export consensus (FASTA)", "Exportar consenso (FASTA)"), ActionKind::Secondary, true).clicked() {
+                                    export_fasta(
+                                        format!("{}_consensus.fasta", paired.name),
+                                        &format!(">{}\n{}\n", paired.name, paired.sequence),
+                                        &mut state.export_error,
+                                    );
+                                }
+                            });
                         })
                         .response;
 
@@ -1171,16 +1219,20 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                 .and_then(SequenceEditorState::selection)
                 .map(|(start, end)| ChartHighlight::new(start, end));
 
+            // The per-cycle charts follow the file selector.
+            let cycles = selected_file.map_or(&state.report.cycles[..], |f| &f.cycles[..]);
+            let cycle_quality = selected_file.map_or_else(|| state.report.has_quality(), |f| !f.no_quality);
+
             // Quality per position
             section_header(ui, tr!("Quality by position", "Calidad por posición"));
             ui.add_space(spacing::SP_XS);
 
-            if !state.report.has_quality() {
+            if !cycle_quality {
                 ui.weak(tr!("No quality values in the files.", "Los archivos no tienen valores de calidad."));
-            } else if !state.report.cycles.is_empty() {
+            } else if !cycles.is_empty() {
                 // Per-cycle fidelity (1 - mean error) is a function of the mean Q below, so it has no chart.
                 // Mean Q chart with reference lines
-                let mean_q_data: Vec<f32> = state.report.cycles.iter().map(|c| c.mean_q).collect();
+                let mean_q_data: Vec<f32> = cycles.iter().map(|c| c.mean_q).collect();
                 ui.label(RichText::new(tr!("Mean Phred quality per cycle", "Calidad Phred media por ciclo")).size(13.0).color(p.fg));
                 line_chart(
                     ui,
@@ -1195,6 +1247,33 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
                     180.0,
                     highlight,
                 );
+                if cycles.iter().any(|c| c.q_quantiles.is_some()) {
+                    let percentiles: [Vec<f32>; 5] = std::array::from_fn(|i| {
+                        cycles
+                            .iter()
+                            .map(|c| f32::from(c.q_quantiles.map_or(0, |q| q[i])))
+                            .collect()
+                    });
+                    ui.add_space(spacing::SP_MD);
+                    ui.label(RichText::new(tr!("Phred quality percentiles per cycle", "Percentiles de calidad Phred por ciclo")).size(13.0).color(p.fg));
+                    multi_line_chart(
+                        ui,
+                        &[
+                            ("P10", &percentiles[0], seq_colors::QUALITY_LOW),
+                            ("P25", &percentiles[1], seq_colors::QUALITY_MID),
+                            ("P50", &percentiles[2], p.fg),
+                            ("P75", &percentiles[3], seq_colors::QUALITY_HIGH),
+                            ("P90", &percentiles[4], seq_colors::FIDELITY),
+                        ],
+                        tr!("Cycle", "Ciclo"),
+                        tr!("Phred quality", "Calidad Phred"),
+                        None,
+                        &[],
+                        180.0,
+                        false,
+                        highlight,
+                    );
+                }
             } else {
                 ui.weak(tr!("No cycle data available.", "No hay datos de ciclos disponibles."));
             }
@@ -1205,15 +1284,13 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
             section_header(ui, tr!("Base composition per cycle", "Composición de bases por ciclo"));
             ui.add_space(spacing::SP_XS);
 
-            if !state.report.cycles.is_empty() {
+            if !cycles.is_empty() {
                 // Ambiguous IUPAC codes count with N: neither is a called base.
-                let counts: Vec<[u64; 5]> = state
-                    .report
-                    .cycles
+                let counts: Vec<[u64; 5]> = cycles
                     .iter()
                     .map(|c| [c.a, c.c, c.g, c.t, c.n + c.other])
                     .collect();
-                let reads: Vec<u64> = state.report.cycles.iter().map(|c| c.reads).collect();
+                let reads: Vec<u64> = cycles.iter().map(|c| c.reads).collect();
                 composition_chart(
                     ui,
                     &counts,
@@ -1241,9 +1318,9 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
             section_header(ui, tr!("GC and N content per cycle", "Contenido GC y N por ciclo"));
             ui.add_space(spacing::SP_XS);
 
-            if !state.report.cycles.is_empty() {
-                let gc_data = rolling_base_percentage(&state.report.cycles, GC_WINDOW, |c| c.g + c.c, called_bases);
-                let n_data = rolling_base_percentage(&state.report.cycles, GC_WINDOW, |c| c.n, all_bases);
+            if !cycles.is_empty() {
+                let gc_data = rolling_base_percentage(cycles, GC_WINDOW, |c| c.g + c.c, called_bases);
+                let n_data = rolling_base_percentage(cycles, GC_WINDOW, |c| c.n, all_bases);
 
                 ui.label(
                     RichText::new(trf!("GC % per cycle ({GC_WINDOW}-cycle moving average)", "GC % por ciclo (media móvil de {GC_WINDOW} ciclos)"
@@ -1274,6 +1351,12 @@ pub fn show(ui: &mut Ui, state: &mut SequencingResultsState, can_compare: bool) 
             // Distributions
             section_header(ui, tr!("Distributions", "Distribuciones"));
             ui.add_space(spacing::SP_XS);
+            if selected_file.is_some() {
+                ui.weak(tr!(
+                    "Distributions aggregate all files.",
+                    "Las distribuciones agregan todos los archivos."
+                ));
+            }
 
             // Length histogram
             ui.label(RichText::new(tr!("Read length", "Longitud de lecturas")).size(13.0).color(p.fg));
@@ -1562,13 +1645,17 @@ fn selectable_sequence_text(
         )
     });
     let painter = ui.painter_at(rect);
+    // Only the rows on screen are painted: a long sequence has tens of thousands.
+    let clip = ui.clip_rect();
+    let row_at = |y: f32| ((y - rect.min.y - padding).max(0.0) / row_height) as usize;
+    let visible = row_at(clip.min.y).min(rows)..(row_at(clip.max.y) + 1).min(rows);
     let selection_color = ui.visuals().selection.bg_fill;
 
     if let Some((lo, hi)) = selection.range() {
         let lo = lo.min(sequence.len() - 1);
         let hi = hi.min(sequence.len() - 1);
 
-        for row in 0..rows {
+        for row in visible.clone() {
             let row_start = row * columns;
             let row_end = (row_start + columns).min(sequence.len());
             if row_start >= row_end {
@@ -1600,7 +1687,7 @@ fn selectable_sequence_text(
         }
     }
 
-    for row in 0..rows {
+    for row in visible.clone() {
         let start = row * columns;
         let end = (start + columns).min(sequence.len());
         if start >= end {
@@ -1716,34 +1803,25 @@ fn selectable_sequence_text(
     request
 }
 
-fn sequence_text(ui: &mut Ui, sequence: &str, width: f32, color: Color32) {
-    let font = egui::FontId::monospace(12.0);
-    let char_width = ui
-        .painter()
-        .layout_no_wrap("MMMMMMMMMM".to_owned(), font.clone(), color)
-        .size()
-        .x
-        / 10.0;
-
-    let columns = ((width - 16.0) / char_width.max(1.0)).floor().max(1.0) as usize;
-    let mut wrapped = String::with_capacity(sequence.len() + sequence.len() / columns + 1);
-
-    for (index, base) in sequence.chars().enumerate() {
-        if index > 0 && index % columns == 0 {
-            wrapped.push('\n');
-        }
-        wrapped.push(base);
-    }
-
-    ui.add(
-        egui::Label::new(
-            RichText::new(wrapped)
-                .size(12.0)
-                .family(egui::FontFamily::Monospace)
-                .color(color),
-        )
-        .wrap_mode(egui::TextWrapMode::Wrap),
-    );
+/// A selectable sequence in its own short scroll area; returns a document-open request.
+fn sequence_viewer(
+    ui: &mut Ui,
+    selections: &mut HashMap<String, SequenceSelection>,
+    key: &str,
+    name: &str,
+    sequence: &str,
+) -> Option<OpenSequenceRequest> {
+    let color = palette(ui).fg;
+    egui::ScrollArea::vertical()
+        .id_salt(key)
+        .max_height(VIEWER_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let selection = selections.entry(key.to_owned()).or_default();
+            let width = ui.available_width();
+            selectable_sequence_text(ui, sequence, width, color, selection, name)
+        })
+        .inner
 }
 
 #[cfg(test)]
@@ -1816,6 +1894,7 @@ mod tests {
                     other: 0,
                     mean_q: 35.0,
                     fidelity: 0.999,
+                    q_quantiles: None,
                 },
                 CycleMetrics {
                     cycle: 2,
@@ -1828,6 +1907,7 @@ mod tests {
                     other: 0,
                     mean_q: 34.0,
                     fidelity: 0.998,
+                    q_quantiles: None,
                 },
             ],
             quality_histogram: Histogram {
@@ -1849,32 +1929,6 @@ mod tests {
             paired_consensuses: Vec::new(),
             shotgun: None,
         }
-    }
-
-    #[test]
-    fn display_names_disambiguate_only_on_collision() {
-        let p = |s: &str| PathBuf::from(s);
-        assert_eq!(
-            display_names(&[
-                p("/a/placa1/A1.ab1"),
-                p("/a/placa2/A1.ab1"),
-                p("/a/placa1/B2.ab1")
-            ]),
-            ["placa1/A1.ab1", "placa2/A1.ab1", "B2.ab1"]
-        );
-        // Dos niveles si la carpeta padre también coincide.
-        assert_eq!(
-            display_names(&[p("/x/r1/p/A.ab1"), p("/x/r2/p/A.ab1")]),
-            ["r1/p/A.ab1", "r2/p/A.ab1"]
-        );
-        assert_eq!(
-            display_names(&[p("/a/one.fq"), p("/b/two.fq")]),
-            ["one.fq", "two.fq"]
-        );
-        assert_eq!(
-            display_names(&[p("/a/one.fq"), p("/a/one.fq")]),
-            ["a/one.fq", "a/one.fq"]
-        );
     }
 
     fn two_file_report() -> SequencingReport {
@@ -1913,6 +1967,58 @@ mod tests {
         // Q20 en la tarjeta y en la tabla de métricas, y GC de la tarjeta, del archivo elegido.
         assert!(harness.query_all_by_label_contains("33.0%").count() >= 2);
         assert!(harness.query_all_by_label_contains("62.0%").count() >= 2);
+    }
+
+    /// Two files; only the second one has its own series with percentiles.
+    fn report_with_per_file_cycles() -> SequencingReport {
+        let mut report = two_file_report();
+        report.files[0].cycles = report.cycles.clone();
+        report.files[1].cycles = report.cycles.clone();
+        report.files[1].cycles.truncate(1);
+        report.files[1].cycles[0].q_quantiles = Some([10, 20, 30, 35, 40]);
+        report
+    }
+
+    #[test]
+    fn file_filter_switches_the_cycle_charts() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = results_harness(report_with_per_file_cycles());
+        harness.run_steps(3);
+        assert!(harness.query_all_by_label_contains("2 points").count() >= 2);
+        assert_eq!(harness.query_all_by_label_contains("1 points").count(), 0);
+
+        harness.state_mut().0.file_filter = Some(1);
+        harness.run_steps(3);
+        assert_eq!(harness.query_all_by_label_contains("2 points").count(), 0);
+        assert!(harness.query_all_by_label_contains("1 points").count() >= 2);
+        assert!(
+            harness
+                .query_by_label_contains("Distributions aggregate")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn quantile_chart_needs_data() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = results_harness(report_with_per_file_cycles());
+        harness.run_steps(3);
+        assert!(
+            harness
+                .query_by_label_contains("percentiles per cycle")
+                .is_none()
+        );
+
+        harness.state_mut().0.file_filter = Some(1);
+        harness.run_steps(3);
+        assert!(
+            harness
+                .query_by_label_contains("percentiles per cycle")
+                .is_some()
+        );
+        assert!(harness.query_all_by_label_contains("5 series").count() >= 1);
     }
 
     #[test]
@@ -2240,6 +2346,7 @@ mod tests {
 
         let mut report = make_test_report();
         report.paired_consensuses = vec![crate::analysis::sequencing::report::PairedConsensus {
+            from_consensus: false,
             name: "A_forward + A_reverse".to_string(),
             sequence: "ACMGT".to_string(),
             quality: vec![30.0; 5],
@@ -2472,6 +2579,140 @@ mod tests {
     }
 
     #[test]
+    fn long_consensus_paints_only_visible_rows() {
+        let sequence = "ACGT".repeat(500_000);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .build_ui_state(
+                move |ui, selections: &mut HashMap<String, SequenceSelection>| {
+                    sequence_viewer(ui, selections, "long", "long", &sequence);
+                },
+                HashMap::new(),
+            );
+        harness.run_steps(3);
+        let rows = harness
+            .output()
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::Shape::Text(_)))
+            .count();
+        assert!((1..100).contains(&rows), "{rows} text shapes");
+    }
+
+    fn file_consensus_report() -> SequencingReport {
+        let mut report = kit_report();
+        report.file_consensuses = vec![crate::analysis::sequencing::report::FileConsensus {
+            path: PathBuf::from("a.fastq"),
+            reads: 3,
+            consensus: report.consensus.take().unwrap(),
+        }];
+        report
+    }
+
+    #[test]
+    fn single_file_consensus_is_listed_once() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = file_consensus_report();
+        report.consensus = Some(report.file_consensuses[0].consensus.clone());
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Consensus per file").is_none());
+
+        let mut harness = results_harness(file_consensus_report());
+        harness.run_steps(3);
+        harness.get_by_label("Consensus per file");
+    }
+
+    #[test]
+    fn per_file_consensus_can_be_copied() {
+        use egui_kittest::kittest::Queryable;
+
+        let report = file_consensus_report();
+        let expected = report.file_consensuses[0].consensus.sequence.clone();
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        harness
+            .get_by_label_contains("Consensus sequence: ")
+            .click_secondary();
+        harness.run_steps(3);
+        harness.get_by_label("Copy sequence").click();
+        let mut copied = None;
+        for _ in 0..3 {
+            harness.step();
+            for command in &harness.output().platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copied = Some(text.clone());
+                }
+            }
+        }
+        assert_eq!(copied, Some(expected));
+    }
+
+    fn mapped_harness(
+        report: SequencingReport,
+    ) -> egui_kittest::Harness<'static, (SequencingResultsState, Option<OpenSequenceRequest>)> {
+        let mut sequence = crate::model::Sequence::new_empty(crate::model::SeqKind::Dna);
+        sequence.residues = "ACGT".repeat(750);
+        let mut harness = results_harness(make_test_report());
+        harness.state_mut().0 =
+            SequencingResultsState::new(report).with_reference(Some((DocId(7), sequence)));
+        harness.run_steps(3);
+        harness
+    }
+
+    #[test]
+    fn mapping_consensus_is_shown() {
+        use egui_kittest::kittest::Queryable;
+
+        let harness = mapped_harness(mapped_report());
+        harness.get_by_label("Consensus sequence: 3000 bases");
+        harness.get_by_label_contains("Length: 3,000 bp · N: ");
+    }
+
+    #[test]
+    fn truncated_mapping_explains_the_missing_consensus() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = mapped_report();
+        let shotgun = report.shotgun.as_mut().unwrap();
+        shotgun.mapping.as_mut().unwrap().variants_truncated = true;
+        let harness = mapped_harness(report);
+        harness.get_by_label_contains("the consensus would miss variants");
+        assert!(
+            harness
+                .query_by_label_contains("Consensus sequence: ")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn selected_contig_is_shown() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = make_test_report();
+        report.shotgun = Some(crate::ui::sequencing_assembly::tests::shotgun_with_assembly());
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        harness.get_by_label("Consensus sequence: 2000 bases");
+        harness.get_by_label("contig_2").click();
+        harness.run_steps(3);
+        harness.get_by_label("Consensus sequence: 300 bases");
+    }
+
+    #[test]
+    fn plain_shotgun_explains_how_to_get_a_consensus() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut report = mapped_report();
+        report.shotgun.as_mut().unwrap().mapping = None;
+        let mut harness = results_harness(report);
+        harness.run_steps(3);
+        harness.get_by_label_contains("enabling de novo assembly");
+    }
+
+    #[test]
     fn consensus_selection_normalizes_dragged_ranges() {
         let mut selection = SequenceSelection::default();
         assert_eq!(selection.range(), None);
@@ -2496,6 +2737,7 @@ mod tests {
             other: 0,
             mean_q: 30.0,
             fidelity: 0.999,
+            q_quantiles: None,
         }
     }
 

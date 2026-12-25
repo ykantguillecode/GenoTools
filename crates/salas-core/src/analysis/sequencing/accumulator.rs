@@ -12,7 +12,7 @@ use crate::analysis::sequencing::{
     SequencingProgress, SequencingReport, SequencingTotals, SequencingWarning, consensus,
 };
 use crate::formats::abi::{open_abi, read_base_calls};
-use crate::formats::fastq::{FastqReader, FastqRecord, open_fastq};
+use crate::formats::fastq::{FastqReader, FastqRecord, QualityEncoding, open_fastq};
 use crate::formats::{ABI_EXTENSIONS, FASTQ_EXTENSIONS};
 
 /// Counters of one file, turned into its `FileSummary`.
@@ -33,6 +33,126 @@ struct FileStats {
     sum_error: f64,
     min_length: Option<usize>,
     max_length: usize,
+    cycles: CycleStats,
+}
+
+/// Counters of one cycle. The quality histogram also gives the reads with measured quality.
+#[derive(Clone)]
+struct CycleCount {
+    a: u64,
+    c: u64,
+    g: u64,
+    t: u64,
+    n: u64,
+    other: u64,
+    sum_error: f64,
+    /// Q above 93 goes to the last bin.
+    q_hist: [u32; 94],
+}
+
+impl Default for CycleCount {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            c: 0,
+            g: 0,
+            t: 0,
+            n: 0,
+            other: 0,
+            sum_error: 0.0,
+            q_hist: [0; 94],
+        }
+    }
+}
+
+/// Per-cycle counters; grows with the longest read, up to `MAX_TRACKED_CYCLES`.
+#[derive(Default)]
+struct CycleStats(Vec<CycleCount>);
+
+impl CycleStats {
+    fn add(&mut self, i: usize, base: u8, q: u8, has_quality: bool) {
+        if i >= MAX_TRACKED_CYCLES {
+            return;
+        }
+        if i >= self.0.len() {
+            self.0.resize_with(i + 1, Default::default);
+        }
+        let c = &mut self.0[i];
+        match base {
+            b'A' => c.a += 1,
+            b'C' => c.c += 1,
+            b'G' => c.g += 1,
+            b'T' => c.t += 1,
+            b'N' => c.n += 1,
+            _ => c.other += 1,
+        }
+        if has_quality {
+            c.sum_error += super::quality::phred_to_error_prob(q);
+            c.q_hist[usize::from(q.min(93))] += 1;
+        }
+    }
+
+    fn merge(&mut self, other: &CycleStats) {
+        if other.0.len() > self.0.len() {
+            self.0.resize_with(other.0.len(), Default::default);
+        }
+        for (c, o) in self.0.iter_mut().zip(&other.0) {
+            c.a += o.a;
+            c.c += o.c;
+            c.g += o.g;
+            c.t += o.t;
+            c.n += o.n;
+            c.other += o.other;
+            c.sum_error += o.sum_error;
+            for (bin, &count) in c.q_hist.iter_mut().zip(&o.q_hist) {
+                *bin += count;
+            }
+        }
+    }
+
+    fn metrics(&self) -> Vec<CycleMetrics> {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let q_reads: u64 = c.q_hist.iter().map(|&n| u64::from(n)).sum();
+                let error = c.sum_error / q_reads.max(1) as f64;
+                // Smallest Q that reaches `percent` of the reads with quality.
+                let quantile = |percent: u64| {
+                    let rank = (q_reads * percent).div_ceil(100);
+                    let mut seen = 0;
+                    c.q_hist
+                        .iter()
+                        .position(|&n| {
+                            seen += u64::from(n);
+                            seen >= rank
+                        })
+                        .unwrap_or(0) as u8
+                };
+                CycleMetrics {
+                    cycle: i + 1,
+                    reads: c.a + c.c + c.g + c.t + c.n + c.other,
+                    a: c.a,
+                    c: c.c,
+                    g: c.g,
+                    t: c.t,
+                    n: c.n,
+                    other: c.other,
+                    mean_q: if q_reads > 0 {
+                        super::quality::error_prob_to_phred(error)
+                    } else {
+                        0.0
+                    },
+                    fidelity: if q_reads > 0 {
+                        (1.0 - error) as f32
+                    } else {
+                        1.0
+                    },
+                    q_quantiles: (q_reads > 0).then(|| [10, 25, 50, 75, 90].map(quantile)),
+                }
+            })
+            .collect()
+    }
 }
 
 /// Phred+64 read as Phred+33 heuristic: at least this many bases with quality...
@@ -120,6 +240,7 @@ impl FileStats {
                 0.0
             },
             no_quality: self.reads > 0 && self.q_bases == 0,
+            cycles: Vec::new(),
         }
     }
 }
@@ -141,17 +262,7 @@ pub struct SequencingAccumulator {
     q20_bases: u64,
     q30_bases: u64,
     sum_error_prob: f64,
-    // Per-cycle metrics (up to MAX_TRACKED_CYCLES)
-    cycle_reads: Vec<u64>,
-    /// Reads with measured quality at each cycle.
-    cycle_q_reads: Vec<u64>,
-    cycle_a: Vec<u64>,
-    cycle_c: Vec<u64>,
-    cycle_g: Vec<u64>,
-    cycle_t: Vec<u64>,
-    cycle_n: Vec<u64>,
-    cycle_other: Vec<u64>,
-    cycle_sum_error: Vec<f64>,
+    cycles: CycleStats,
     // Muestra de lecturas de cada archivo FASTQ (amplicón) para su consenso alineado
     file_samples: Vec<(PathBuf, u64, consensus::ReadSample)>,
     // Histograms
@@ -194,15 +305,7 @@ impl SequencingAccumulator {
             q20_bases: 0,
             q30_bases: 0,
             sum_error_prob: 0.0,
-            cycle_reads: vec![0; MAX_TRACKED_CYCLES],
-            cycle_q_reads: vec![0; MAX_TRACKED_CYCLES],
-            cycle_a: vec![0; MAX_TRACKED_CYCLES],
-            cycle_c: vec![0; MAX_TRACKED_CYCLES],
-            cycle_g: vec![0; MAX_TRACKED_CYCLES],
-            cycle_t: vec![0; MAX_TRACKED_CYCLES],
-            cycle_n: vec![0; MAX_TRACKED_CYCLES],
-            cycle_other: vec![0; MAX_TRACKED_CYCLES],
-            cycle_sum_error: vec![0.0; MAX_TRACKED_CYCLES],
+            cycles: CycleStats::default(),
             file_samples: Vec::new(),
             quality_hist: QualityHistogram::new(),
             length_hist: LengthHistogram::new(10000),
@@ -274,7 +377,7 @@ impl SequencingAccumulator {
                 self.empty_reads += 1;
                 continue;
             }
-            self.process_record(&record, true);
+            self.process_record(&record, true, &mut stats.cycles);
             if self.options.library == LibraryKind::Amplicon {
                 sample.offer(&record.sequence, &record.qualities);
             }
@@ -294,12 +397,12 @@ impl SequencingAccumulator {
             }
         }
 
-        if stats.suspected_phred64() {
+        if self.options.quality_encoding == QualityEncoding::Phred33 && stats.suspected_phred64() {
             self.warnings.push(SequencingWarning::SuspectedPhred64 {
                 file: path.to_path_buf(),
             });
         }
-        self.file_summaries.push(stats.summary(path));
+        self.push_file(&stats, path);
         if self.options.library == LibraryKind::Amplicon && stats.reads > 0 {
             self.file_samples
                 .push((path.to_path_buf(), stats.reads, sample));
@@ -360,7 +463,8 @@ impl SequencingAccumulator {
                 file: path.to_path_buf(),
             });
         }
-        self.process_record(&record, has_quality);
+        let mut stats = FileStats::default();
+        self.process_record(&record, has_quality, &mut stats.cycles);
 
         self.read_views.push(SequencingReadView {
             name: record.id.clone(),
@@ -370,9 +474,8 @@ impl SequencingAccumulator {
             chromatogram: (!chromatogram.base_positions.is_empty()).then_some(chromatogram),
         });
 
-        let mut stats = FileStats::default();
         stats.add(&record.sequence, &record.qualities, has_quality);
-        self.file_summaries.push(stats.summary(path));
+        self.push_file(&stats, path);
 
         self.bytes_processed += std::fs::metadata(path).map_or(0, |m| m.len());
 
@@ -390,7 +493,17 @@ impl SequencingAccumulator {
         Ok(())
     }
 
-    fn process_record(&mut self, record: &FastqRecord, has_quality: bool) {
+    /// Adds the file to the per-cycle totals; with several files it also keeps its own series.
+    fn push_file(&mut self, stats: &FileStats, path: &Path) {
+        self.cycles.merge(&stats.cycles);
+        let mut summary = stats.summary(path);
+        if self.total_files > 1 {
+            summary.cycles = stats.cycles.metrics();
+        }
+        self.file_summaries.push(summary);
+    }
+
+    fn process_record(&mut self, record: &FastqRecord, has_quality: bool, cycles: &mut CycleStats) {
         let len = record.sequence.len();
         self.reads += 1;
         self.bases += len as u64;
@@ -436,22 +549,7 @@ impl SequencingAccumulator {
                 self.quality_hist.add(q);
             }
 
-            // Per-cycle metrics (only up to MAX_TRACKED_CYCLES)
-            if i < MAX_TRACKED_CYCLES {
-                self.cycle_reads[i] += 1;
-                if has_quality {
-                    self.cycle_q_reads[i] += 1;
-                    self.cycle_sum_error[i] += p_err;
-                }
-                match base {
-                    b'A' => self.cycle_a[i] += 1,
-                    b'C' => self.cycle_c[i] += 1,
-                    b'G' => self.cycle_g[i] += 1,
-                    b'T' => self.cycle_t[i] += 1,
-                    b'N' => self.cycle_n[i] += 1,
-                    _ => self.cycle_other[i] += 1,
-                }
-            }
+            cycles.add(i, base, q, has_quality);
         }
 
         self.acgt_count += acgt_in_read;
@@ -482,35 +580,7 @@ impl SequencingAccumulator {
         self.current_phase = tr!("Computing", "Calculando").to_string();
         self.check_cycle_limit();
 
-        let cycles: Vec<CycleMetrics> = (0..MAX_TRACKED_CYCLES)
-            .take_while(|&i| self.cycle_reads[i] > 0)
-            .map(|i| {
-                let reads = self.cycle_reads[i];
-                let q_reads = self.cycle_q_reads[i];
-                let mean_q = if q_reads > 0 {
-                    super::quality::error_prob_to_phred(self.cycle_sum_error[i] / q_reads as f64)
-                } else {
-                    0.0
-                };
-                let fidelity = if q_reads > 0 {
-                    1.0 - self.cycle_sum_error[i] / q_reads as f64
-                } else {
-                    1.0
-                };
-                CycleMetrics {
-                    cycle: i + 1,
-                    reads,
-                    a: self.cycle_a[i],
-                    c: self.cycle_c[i],
-                    g: self.cycle_g[i],
-                    t: self.cycle_t[i],
-                    n: self.cycle_n[i],
-                    other: self.cycle_other[i],
-                    mean_q,
-                    fidelity: fidelity as f32,
-                }
-            })
-            .collect();
+        let cycles = self.cycles.metrics();
 
         let mean_length = if self.reads > 0 {
             self.bases as f64 / self.reads as f64
@@ -755,9 +825,15 @@ pub fn analyze_paired_paths(
                     "se omitió uno de los dos archivos"
                 )
                 .to_owned()),
+                (None, None) => merge_file_consensuses(
+                    &report.file_consensuses,
+                    &pair.forward,
+                    reverse_path,
+                    cancel,
+                ),
                 _ => Err(tr!(
-                    "paired consensus is only built for Sanger (.ab1/.abi) pairs",
-                    "el consenso pareado solo se calcula para parejas Sanger (.ab1/.abi)"
+                    "a pair needs two Sanger (.ab1/.abi) or two FASTQ files",
+                    "una pareja necesita dos archivos Sanger (.ab1/.abi) o dos FASTQ"
                 )
                 .to_owned()),
             };
@@ -775,6 +851,12 @@ pub fn analyze_paired_paths(
         }
     }
 
+    // The only two files were merged: "no combined consensus is built" would be false.
+    if pairs.len() == 1 && paired_consensuses.iter().any(|p| p.from_consensus) {
+        report
+            .warnings
+            .retain(|w| !matches!(w, SequencingWarning::MultipleSamples { .. }));
+    }
     report.paired_consensuses = paired_consensuses;
     Ok(report)
 }
@@ -820,11 +902,74 @@ fn paired_consensus(
     reverse: &SequencingReadView,
     cancel: &AtomicBool,
 ) -> Result<PairedConsensus, String> {
+    if forward.sequence == reverse.sequence {
+        return Err(tr!(
+            "both files contain the same read",
+            "los dos archivos contienen la misma lectura"
+        )
+        .to_owned());
+    }
     let (forward_seq, forward_quality) = trimmed(forward)?;
-    let (reverse_seq, mut reverse_quality) = trimmed(reverse)?;
+    let (reverse_seq, reverse_quality) = trimmed(reverse)?;
+    merge_pair(
+        format!("{} + {}", forward.name, reverse.name),
+        (forward_seq, &forward_quality),
+        (reverse_seq, &reverse_quality),
+        cancel,
+    )
+}
 
+/// Merges the per-file consensuses of a FASTQ pair; their ends are already trimmed by support.
+fn merge_file_consensuses(
+    files: &[FileConsensus],
+    forward: &Path,
+    reverse: &Path,
+    cancel: &AtomicBool,
+) -> Result<PairedConsensus, String> {
+    let of = |path: &Path| files.iter().find(|f| f.path == path).map(|f| &f.consensus);
+    let (Some(f), Some(r)) = (of(forward), of(reverse)) else {
+        return Err(tr!(
+            "one of the files has no consensus",
+            "uno de los dos archivos no tiene consenso"
+        )
+        .to_owned());
+    };
+    let file_name = |p: &Path| {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let name = format!("{} + {}", file_name(forward), file_name(reverse));
+    let merge = |seq: &str, quality: &[f32]| {
+        merge_pair(
+            name.clone(),
+            (&f.sequence, &f.quality),
+            (seq, quality),
+            cancel,
+        )
+    };
+    let merged = merge(&r.sequence, &r.quality).or_else(|error| {
+        // Non-directional libraries: R2 may already be on the forward strand.
+        let flipped = reverse_complement(&r.sequence, false);
+        let quality: Vec<f32> = r.quality.iter().rev().copied().collect();
+        merge(&flipped, &quality).map_err(|_| error)
+    })?;
+    Ok(PairedConsensus {
+        from_consensus: true,
+        ..merged
+    })
+}
+
+/// Aligns F against the reverse complement of R and merges them.
+fn merge_pair(
+    name: String,
+    (forward_seq, forward_quality): (&str, &[f32]),
+    (reverse_seq, reverse_quality): (&str, &[f32]),
+    cancel: &AtomicBool,
+) -> Result<PairedConsensus, String> {
+    let reverse_quality: Vec<f32> = reverse_quality.iter().rev().copied().collect();
     let reverse_complement_seq = reverse_complement(reverse_seq, false);
-    reverse_quality.reverse();
 
     // Semiglobal: F and R are only expected to share an end, not to align end to end.
     let config = alignment::AlignmentConfig {
@@ -854,14 +999,14 @@ fn paired_consensus(
 
     let (sequence, quality, coverage, discrepancies) = build_paired_consensus(
         forward_seq,
-        &forward_quality,
+        forward_quality,
         &reverse_complement_seq,
         &reverse_quality,
         &alignment,
     );
 
     Ok(PairedConsensus {
-        name: format!("{} + {}", forward.name, reverse.name),
+        name,
         sequence,
         quality,
         coverage,
@@ -869,6 +1014,7 @@ fn paired_consensus(
         overlap_start: alignment.query_start + alignment.target_start,
         overlap_len: overlap,
         overlap_identity: identity,
+        from_consensus: false,
     })
 }
 
@@ -1084,7 +1230,9 @@ mod tests {
             sequence: "ACGT".into(),
             qualities: vec![0; 4],
         };
-        acc.process_record(&record, false);
+        let mut cycles = CycleStats::default();
+        acc.process_record(&record, false, &mut cycles);
+        acc.cycles.merge(&cycles);
         let report = acc.finalize();
         assert_eq!(report.totals.bases, 4);
         assert_eq!(report.totals.q20_fraction, 0.0);
@@ -1119,6 +1267,38 @@ mod tests {
                 .any(|w| matches!(w, SequencingWarning::SuspectedPhred64 { .. }))
         );
         Ok(())
+    }
+
+    #[test]
+    fn chosen_phred64_does_not_warn() -> Result<(), Box<dyn std::error::Error>> {
+        // '{' is Q59 in Phred+64.
+        let path = temporary_path("chosen64.fastq");
+        std::fs::write(&path, uniform_fastq(12, '{'))?;
+        let options = SequencingOptions {
+            quality_encoding: QualityEncoding::Phred64,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let report = analyze_paths(std::slice::from_ref(&path), &options, &cancel, &mut |_| {});
+        let _ = std::fs::remove_file(&path);
+        assert!(report?.warnings.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn n50_is_hidden_for_a_single_read() -> Result<(), Box<dyn std::error::Error>> {
+        let read = |i| format!("@r{i}\n{}\n+\n{}\n", "A".repeat(1500), "I".repeat(1500));
+        assert!(!temp_fastq("one-long.fastq", &read(0))?.show_read_n50());
+        assert!(temp_fastq("two-long.fastq", &(read(0) + &read(1)))?.show_read_n50());
+        Ok(())
+    }
+
+    #[test]
+    fn identical_pair_is_reported_as_duplicate() {
+        let mut state = 0x1234_5678_9ABC_DEF1;
+        let read = sanger_read("f", random_dna(&mut state, 300));
+        let error = paired_consensus(&read, &read, &AtomicBool::new(false)).unwrap_err();
+        assert!(error.contains("same read"), "{error}");
     }
 
     #[test]
@@ -1492,6 +1672,70 @@ mod tests {
         }
     }
 
+    /// Runs a FASTQ pair, each file holding 6 copies of its read.
+    fn paired_fastq(name: &str, reads: [&str; 2]) -> Result<SequencingReport, String> {
+        let paths = [1, 2].map(|i| temporary_path(&format!("{name}_R{i}.fastq")));
+        for (path, read) in paths.iter().zip(reads) {
+            let q = "I".repeat(read.len());
+            let fastq: String = (0..6).map(|_| format!("@r\n{read}\n+\n{q}\n")).collect();
+            std::fs::write(path, fastq).map_err(|e| e.to_string())?;
+        }
+        let pair = crate::analysis::sequencing::SequencingFilePair::paired(
+            paths[0].clone(),
+            paths[1].clone(),
+        );
+        let report = analyze_paired_paths(
+            &[pair],
+            &SequencingOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+        report
+    }
+
+    fn assert_merged(report: &SequencingReport, template: &str) {
+        let merged = &report.paired_consensuses[0];
+        assert_eq!(merged.sequence, template);
+        assert!(merged.from_consensus);
+        assert!(!report.warnings.iter().any(|w| matches!(
+            w,
+            SequencingWarning::MultipleSamples { .. } | SequencingWarning::PairFailed { .. }
+        )));
+    }
+
+    #[test]
+    fn paired_fastq_consensuses_merge() -> Result<(), String> {
+        let template = random_dna(&mut 0x0DDB_1A5E_5BAD_5EED, 300);
+        let r2 = reverse_complement(&template[100..], false);
+        let report = paired_fastq("merge", [&template[..200], &r2])?;
+        assert_merged(&report, &template);
+        Ok(())
+    }
+
+    #[test]
+    fn paired_fastq_same_orientation_merges() -> Result<(), String> {
+        let template = random_dna(&mut 0x0DDB_1A5E_5BAD_5EED, 300);
+        let report = paired_fastq("same", [&template[..200], &template[100..]])?;
+        assert_merged(&report, &template);
+        Ok(())
+    }
+
+    #[test]
+    fn paired_fastq_without_overlap_warns() -> Result<(), String> {
+        let mut state = 0x1234_5678_9ABC_DEF1;
+        let (a, b) = (random_dna(&mut state, 150), random_dna(&mut state, 150));
+        let report = paired_fastq("apart", [&a, &b])?;
+        assert!(report.paired_consensuses.is_empty());
+        assert!(report.warnings.iter().any(|w| matches!(
+            w,
+            SequencingWarning::PairFailed { reason, .. } if reason.contains("do not overlap")
+        )));
+        Ok(())
+    }
+
     #[test]
     fn non_overlapping_pair_fails() {
         let mut state = 0x1234_5678_9ABC_DEF1;
@@ -1597,5 +1841,69 @@ mod tests {
                 .chars()
                 .all(|c| "ACGTRYSWKMBDHVN".contains(c))
         );
+    }
+
+    fn write_fastq(name: &str, records: &[(&str, &str)]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("salas-cycles-{}-{name}", std::process::id()));
+        let text: String = records
+            .iter()
+            .map(|(seq, qual)| format!("@r\n{seq}\n+\n{qual}\n"))
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn analyze(paths: &[PathBuf]) -> SequencingReport {
+        let report = analyze_paths(
+            paths,
+            &SequencingOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        for path in paths {
+            let _ = std::fs::remove_file(path);
+        }
+        report.unwrap()
+    }
+
+    #[test]
+    fn quantiles_of_a_known_cycle() {
+        // One cycle with Q1..=Q10, one read each.
+        let records: Vec<(String, String)> = (1..=10u8)
+            .map(|q| ("A".to_owned(), char::from(33 + q).to_string()))
+            .collect();
+        let records: Vec<(&str, &str)> = records
+            .iter()
+            .map(|(s, q)| (s.as_str(), q.as_str()))
+            .collect();
+
+        let report = analyze(&[write_fastq("quantiles.fastq", &records)]);
+
+        assert_eq!(report.cycles[0].q_quantiles, Some([1, 3, 5, 8, 9]));
+        assert!(report.files[0].cycles.is_empty());
+    }
+
+    #[test]
+    fn per_file_cycles_add_up_to_the_total() {
+        let a = write_fastq("sum_a.fastq", &[("ACGT", "IIII"), ("AC", "II")]);
+        let b = write_fastq("sum_b.fastq", &[("GGGGG", "!!!!!")]);
+
+        let report = analyze(&[a, b]);
+
+        assert_eq!(report.files[0].cycles.len(), 4);
+        assert_eq!(report.files[1].cycles.len(), 5);
+        assert_eq!(report.cycles.len(), 5);
+        for (i, total) in report.cycles.iter().enumerate() {
+            let sum = |count: fn(&CycleMetrics) -> u64| -> u64 {
+                report
+                    .files
+                    .iter()
+                    .filter_map(|f| f.cycles.get(i))
+                    .map(count)
+                    .sum()
+            };
+            assert_eq!(total.reads, sum(|c| c.reads));
+            assert_eq!(total.g, sum(|c| c.g));
+        }
     }
 }

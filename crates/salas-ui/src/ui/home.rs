@@ -91,7 +91,15 @@ pub fn collections_section(ui: &mut egui::Ui, app: &Salas, action: &mut HomeActi
         if !filter.trim().is_empty() && shown.is_empty() {
             continue;
         }
-        egui::CollapsingHeader::new(format!("{name} ({})", members.len()))
+        // `CollapsingHeader` no trunca: se le pasa el texto ya cortado.
+        let title = crate::ui::layout::ellipsis_galley(
+            ui,
+            &format!("{name} ({})", members.len()),
+            egui::TextStyle::Button.resolve(ui.style()),
+            egui::Color32::PLACEHOLDER,
+            ui.available_width() - ui.spacing().indent,
+        );
+        egui::CollapsingHeader::new(title)
             .id_salt(("collection", name))
             .show(ui, |ui| {
                 for (index, doc_name) in &shown {
@@ -449,22 +457,26 @@ fn folder_view(ui: &mut egui::Ui, app: &Salas, folder: &Path, action: &mut HomeA
 
     // Título + menú
     ui.add_space(spacing::SP_XS);
-    ui.horizontal(|ui| {
-        let title_width = (ui.available_width() - 28.0).max(0.0);
-        ui.add_sized(
-            [title_width, 22.0],
-            egui::Label::new(RichText::new(file_name(folder)).size(18.0).color(p.link)).truncate(),
-        );
-        if icon_button(
-            ui,
-            "«",
-            tr!("Hide project panel", "Ocultar panel de proyecto"),
-        )
-        .clicked()
-        {
-            *action = HomeAction::Command(Command::ToggleProjectPanel);
-        }
-    });
+    // El botón se coloca primero y el título se trunca en lo que sobra.
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 22.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if icon_button(
+                ui,
+                "«",
+                tr!("Hide project panel", "Ocultar panel de proyecto"),
+            )
+            .clicked()
+            {
+                *action = HomeAction::Command(Command::ToggleProjectPanel);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let title = RichText::new(file_name(folder)).size(18.0).color(p.link);
+                ui.add(egui::Label::new(title).truncate());
+            });
+        },
+    );
 
     ui.horizontal(|ui| {
         if svg_action(ui, icons::refresh(), tr!("Refresh", "Actualizar")).clicked() {

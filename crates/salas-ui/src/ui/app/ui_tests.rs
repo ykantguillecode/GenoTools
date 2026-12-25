@@ -893,6 +893,51 @@ fn home_without_project_shows_logo_title_and_version() {
 }
 
 #[test]
+fn project_panel_can_be_dragged_narrower_and_stays_there() {
+    const LONG: &str = "un_nombre_extraordinariamente_largo_sin_espacios_para_comprobar_el_ancho";
+    for (folder, collection) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut app = app_with_document(DocTab::Map);
+        if folder {
+            app.project_folder = Some(PathBuf::from("/tmp").join(LONG));
+            app.project_files = vec![(PathBuf::from("/tmp").join(LONG).join(LONG), true)];
+        }
+        if collection {
+            let Some(Tab::Sequence(document)) = app.tabs.first_mut() else {
+                panic!("se esperaba un documento");
+            };
+            document.view.collections = vec![LONG.to_owned()];
+        }
+        let mut harness = snapshot_harness(app, egui::Theme::Light);
+        harness.run();
+
+        // Borde derecho del panel: el asa de redimensionado más a la izquierda.
+        let width = |harness: &Harness<'static, Salas>| {
+            harness
+                .get_all_by_label("Resize panel")
+                .map(|handle| handle.rect().center().x)
+                .fold(f32::INFINITY, f32::min)
+        };
+        // Estrechar, ensanchar y sin arrastre: el ancho es el que se eligió.
+        assert!((width(&harness) - 207.0).abs() < 4.0, "{}", width(&harness));
+        for target in [170.0, 330.0, 170.0] {
+            let start = egui::pos2(width(&harness), 400.0);
+            harness.drag_at(start);
+            harness.run_steps(2);
+            harness.hover_at(egui::pos2(target, 400.0));
+            harness.run_steps(2);
+            harness.drop_at(egui::pos2(target, 400.0));
+            harness.run_steps(5);
+
+            assert!(
+                (width(&harness) - target).abs() < 4.0,
+                "carpeta={folder} colecciones={collection}: {} en vez de {target}",
+                width(&harness)
+            );
+        }
+    }
+}
+
+#[test]
 fn project_panel_auto_collapses_below_760_points() {
     let mut app = Salas::for_tests();
     app.project_folder = Some(PathBuf::from("/tmp/genoma"));
@@ -1018,6 +1063,7 @@ fn make_test_sequencing_report() -> SequencingReport {
                 other: 0,
                 mean_q: 35.0,
                 fidelity: 0.999,
+                q_quantiles: None,
             },
             CycleMetrics {
                 cycle: 2,
@@ -1030,6 +1076,7 @@ fn make_test_sequencing_report() -> SequencingReport {
                 other: 0,
                 mean_q: 34.0,
                 fidelity: 0.998,
+                q_quantiles: None,
             },
         ],
         quality_histogram: Histogram {

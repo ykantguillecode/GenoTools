@@ -32,7 +32,7 @@ pub use export::{contigs_note, contigs_to_fasta, cycles_to_csv, to_markdown, var
 pub use report::{
     CycleMetrics, FileConsensus, FileSummary, Histogram, LibraryKind, MAX_TRACKED_CYCLES,
     SequencingFilePair, SequencingOptions, SequencingProgress, SequencingReport, SequencingTotals,
-    SequencingWarning, empty_reads_text, mixed_technologies_text, multiple_samples_text,
-    no_quality_text, suspected_phred64_text,
+    SequencingWarning, display_names, empty_reads_text, mixed_technologies_text,
+    multiple_samples_text, no_quality_text, suspected_phred64_text,
 };
 pub use shotgun::{ShotgunReference, analyze_shotgun, consensus_sequence, contig_sequence};
