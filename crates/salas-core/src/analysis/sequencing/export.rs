@@ -1,8 +1,10 @@
 //! Export functions for sequencing reports.
 
-use crate::analysis::sequencing::report::{AssemblyReport, LowRegion, MappingReport, ReadTech};
+use crate::analysis::sequencing::report::{
+    AssemblyReport, CycleMetrics, LowRegion, MappingReport, ReadTech,
+};
 use crate::analysis::sequencing::{
-    SequencingReport, SequencingWarning, empty_reads_text, mixed_technologies_text,
+    SequencingReport, SequencingWarning, display_names, empty_reads_text, mixed_technologies_text,
     multiple_samples_text, no_quality_text, suspected_phred64_text,
 };
 
@@ -200,10 +202,12 @@ pub fn to_markdown(report: &SequencingReport) -> String {
         "| Archivo | Lecturas | Bases | Long. media | GC % | Q30 % |\n"
     ));
     out.push_str("|---------|----------|-------|-------------|------|-------|\n");
-    for f in &report.files {
+    let paths: Vec<_> = report.files.iter().map(|f| f.path.clone()).collect();
+    let labels = display_names(&paths);
+    for (f, label) in report.files.iter().zip(&labels) {
         out.push_str(&format!(
             "| {} | {} | {} | {:.1} | {:.2} | {} |\n",
-            f.path.file_name().unwrap_or_default().to_string_lossy(),
+            label,
             f.reads,
             f.bases,
             f.mean_length,
@@ -241,15 +245,21 @@ pub fn to_markdown(report: &SequencingReport) -> String {
         out.push_str("```\n\n");
     }
 
-    // With one file the global consensus is that file's: listing it again would only repeat it.
-    if report.file_consensuses.len() > 1 {
+    // With a global consensus the only file's one is that same sequence: do not repeat it.
+    if report.consensus.is_none() && !report.file_consensuses.is_empty() {
         out.push_str(tr!(
             "## Consensus per file\n\n",
             "## Consenso por archivo\n\n"
         ));
         for f in &report.file_consensuses {
-            let name = f.path.file_name().unwrap_or_default().to_string_lossy();
-            let stem = f.path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = paths
+                .iter()
+                .position(|p| *p == f.path)
+                .map_or_else(|| f.path.display().to_string(), |i| labels[i].clone());
+            let stem = std::path::Path::new(&name)
+                .with_extension("")
+                .to_string_lossy()
+                .replace('/', "_");
             out.push_str(&trf!(
                 "### {name}\n\n- **Reads**: {}\n- **Length**: {} bp\n- **Reads in the consensus**: {} of {} sampled\n\n",
                 "### {name}\n\n- **Lecturas**: {}\n- **Longitud**: {} pb\n- **Lecturas en el consenso**: {} de {} muestreadas\n\n",
@@ -475,17 +485,38 @@ pub fn variants_to_csv(m: &MappingReport) -> String {
     out
 }
 
-/// Export per-cycle metrics to CSV.
+/// Export per-cycle metrics to CSV. With several files each row names its series.
 pub fn cycles_to_csv(report: &SequencingReport) -> String {
     let mut out = String::new();
+    let many = report.files.len() > 1;
 
-    out.push_str("cycle,reads,A,C,G,T,N,other,mean_q,fidelity\n");
+    out.push_str("cycle,reads,A,C,G,T,N,other,mean_q,fidelity,q10,q25,q50,q75,q90");
+    out.push_str(if many { ",file\n" } else { "\n" });
 
-    for c in &report.cycles {
-        out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{:.2},{:.4}\n",
-            c.cycle, c.reads, c.a, c.c, c.g, c.t, c.n, c.other, c.mean_q, c.fidelity
-        ));
+    let mut rows = |cycles: &[CycleMetrics], file: Option<&str>| {
+        for c in cycles {
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{:.2},{:.4}",
+                c.cycle, c.reads, c.a, c.c, c.g, c.t, c.n, c.other, c.mean_q, c.fidelity
+            ));
+            for i in 0..5 {
+                out.push(',');
+                if let Some(q) = c.q_quantiles {
+                    out.push_str(&q[i].to_string());
+                }
+            }
+            if let Some(file) = file {
+                out.push_str(&format!(",\"{}\"", file.replace('"', "\"\"")));
+            }
+            out.push('\n');
+        }
+    };
+    rows(&report.cycles, many.then_some("all"));
+    if many {
+        let paths: Vec<_> = report.files.iter().map(|f| f.path.clone()).collect();
+        for (f, name) in report.files.iter().zip(display_names(&paths)) {
+            rows(&f.cycles, Some(&name));
+        }
     }
 
     out
@@ -494,9 +525,7 @@ pub fn cycles_to_csv(report: &SequencingReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::sequencing::{
-        CycleMetrics, FileSummary, Histogram, SequencingReport, SequencingTotals,
-    };
+    use crate::analysis::sequencing::{FileSummary, Histogram, SequencingReport, SequencingTotals};
     use std::path::PathBuf;
 
     fn make_test_report() -> SequencingReport {
@@ -537,6 +566,7 @@ mod tests {
                     other: 0,
                     mean_q: 35.0,
                     fidelity: 0.999,
+                    q_quantiles: None,
                 },
                 CycleMetrics {
                     cycle: 2,
@@ -549,6 +579,7 @@ mod tests {
                     other: 0,
                     mean_q: 34.0,
                     fidelity: 0.998,
+                    q_quantiles: None,
                 },
             ],
             quality_histogram: Histogram {
@@ -714,10 +745,75 @@ mod tests {
     }
 
     #[test]
+    fn markdown_disambiguates_homonymous_files() {
+        let mut report = make_test_report();
+        let mut first = report.files[0].clone();
+        first.path = PathBuf::from("/x/p1/a.fastq");
+        let mut second = first.clone();
+        second.path = PathBuf::from("/x/p2/a.fastq");
+        report.files = vec![first, second];
+        let consensus = crate::analysis::sequencing::report::ConsensusSequence {
+            sequence: "ACGT".into(),
+            length: 4,
+            quality: vec![30.0; 4],
+            confidence: vec![1.0; 4],
+            coverage: vec![1; 4],
+            ambiguities: vec!['A', 'C', 'G', 'T'],
+            reads_used: 1,
+            reads_sampled: 1,
+            kit_trim: None,
+            kit_removed: false,
+        };
+        report.file_consensuses = report
+            .files
+            .iter()
+            .map(|f| crate::analysis::sequencing::FileConsensus {
+                path: f.path.clone(),
+                reads: 1,
+                consensus: consensus.clone(),
+            })
+            .collect();
+        let md = to_markdown(&report);
+        for text in [
+            "| p1/a.fastq |",
+            "| p2/a.fastq |",
+            "### p2/a.fastq",
+            ">p2_a_consensus",
+        ] {
+            assert!(md.contains(text), "{text} missing in {md}");
+        }
+    }
+
+    #[test]
+    fn markdown_keeps_the_only_successful_consensus() {
+        use crate::analysis::sequencing::report::{ConsensusSequence, FileConsensus};
+        let mut report = make_test_report();
+        report.consensus = None;
+        report.file_consensuses = vec![FileConsensus {
+            path: "only.fastq".into(),
+            reads: 3,
+            consensus: ConsensusSequence {
+                sequence: "ACGTTGCA".to_owned(),
+                length: 8,
+                quality: vec![30.0; 8],
+                confidence: vec![1.0; 8],
+                coverage: vec![3; 8],
+                ambiguities: Vec::new(),
+                reads_used: 3,
+                reads_sampled: 3,
+                kit_trim: None,
+                kit_removed: false,
+            },
+        }];
+        assert!(to_markdown(&report).contains(">only_consensus\nACGTTGCA"));
+    }
+
+    #[test]
     fn markdown_includes_paired_consensus() {
         use crate::analysis::sequencing::report::{LowRegion, PairedConsensus};
         let mut report = mapped_report(false);
         report.paired_consensuses.push(PairedConsensus {
+            from_consensus: false,
             name: "A_forward + A_reverse".into(),
             sequence: "ACGTACGT".into(),
             quality: vec![30.0; 8],
@@ -762,5 +858,29 @@ mod tests {
         let csv = cycles_to_csv(&report);
         assert!(csv.contains("cycle,reads"));
         assert!(csv.contains("1,100,25,25,25,25,0,0"));
+    }
+
+    #[test]
+    fn csv_lists_each_file() {
+        let mut report = make_test_report();
+        let mut first = report.files[0].clone();
+        first.path = PathBuf::from("/a/plate1/x.fastq");
+        first.cycles = report.cycles.clone();
+        first.cycles[0].q_quantiles = Some([1, 2, 3, 4, 5]);
+        let mut second = first.clone();
+        second.path = PathBuf::from("/a/plate2/x.fastq");
+        report.files = vec![first, second];
+
+        let csv = cycles_to_csv(&report);
+
+        assert!(
+            csv.starts_with(
+                "cycle,reads,A,C,G,T,N,other,mean_q,fidelity,q10,q25,q50,q75,q90,file\n"
+            )
+        );
+        assert!(csv.contains(",\"all\"\n"), "{csv}");
+        assert!(csv.contains(",1,2,3,4,5,\"plate1/x.fastq\"\n"), "{csv}");
+        assert!(csv.contains("plate2/x.fastq"), "{csv}");
+        assert_eq!(csv.lines().count(), 7);
     }
 }

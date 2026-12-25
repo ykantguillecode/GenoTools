@@ -303,8 +303,8 @@ pub fn mixed_technologies_text(short: &[PathBuf], long: &[PathBuf]) -> String {
     };
     let (short, long) = (names(short), names(long));
     trf!(
-        "The files mix read technologies (short: {short}; long: {long}). The same filtering and variant rules are applied to all of them; analyze them separately for reliable results.",
-        "Los archivos mezclan tecnologías de lectura (cortas: {short}; largas: {long}). Se aplican las mismas reglas de filtrado y de variantes a todos; analízalos por separado para obtener resultados fiables."
+        "The files mix read technologies (short: {short}; long: {long}). Each file is filtered with its own rules, but variants are called with the long-read rules for all of them; analyze them separately to see low-frequency variants.",
+        "Los archivos mezclan tecnologías de lectura (cortas: {short}; largas: {long}). Cada archivo se filtra con sus propias reglas, pero las variantes se llaman con las reglas de lecturas largas para todos; analízalos por separado para ver las variantes de baja frecuencia."
     )
 }
 
@@ -374,6 +374,9 @@ pub struct CycleMetrics {
     pub other: u64,
     pub mean_q: f32,
     pub fidelity: f32,
+    /// Phred P10, P25, P50, P75 and P90; `None` without quality values.
+    #[serde(default)]
+    pub q_quantiles: Option<[u8; 5]>,
 }
 
 /// Summary for a single file.
@@ -400,6 +403,9 @@ pub struct FileSummary {
     /// its quality metrics are not measured and are left out of the quality totals.
     #[serde(default)]
     pub no_quality: bool,
+    /// Per-cycle metrics of this file; only filled when there is more than one.
+    #[serde(default)]
+    pub cycles: Vec<CycleMetrics>,
 }
 
 /// Aligned consensus of one amplicon FASTQ file.
@@ -548,6 +554,9 @@ pub struct PairedConsensus {
     /// Percent identity of the overlap (0-100).
     #[serde(default)]
     pub overlap_identity: f32,
+    /// Merged from the two per-file consensuses (FASTQ), not from two trimmed Sanger reads.
+    #[serde(default)]
+    pub from_consensus: bool,
 }
 
 /// A single read that can be opened in the SnapGene-style sequence view.
@@ -620,11 +629,12 @@ impl SequencingReport {
 
     /// N50 is only informative for long reads: nanopore/PacBio, or any read over 1 kb.
     pub fn show_read_n50(&self) -> bool {
-        self.totals.max_length > 1000
-            || self
-                .shotgun
-                .as_ref()
-                .is_some_and(|s| s.tech == ReadTech::Long)
+        self.totals.reads > 1
+            && (self.totals.max_length > 1000
+                || self
+                    .shotgun
+                    .as_ref()
+                    .is_some_and(|s| s.tech == ReadTech::Long))
     }
 }
 
@@ -698,6 +708,41 @@ fn median_from_bins(bins: &[u64], count: u64, max_length: usize) -> usize {
     max_length
 }
 
+/// Nombre de cada ruta: el del archivo y, solo si dos coinciden, la carpeta padre
+/// (y más niveles hasta distinguirlas). El tooltip de quien lo muestre en la UI lleva la ruta completa.
+pub fn display_names(paths: &[PathBuf]) -> Vec<String> {
+    let parts: Vec<Vec<String>> = paths
+        .iter()
+        .map(|p| {
+            p.components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let mut depth = vec![1usize; paths.len()];
+    let label = |i: usize, d: usize| {
+        let v = &parts[i];
+        v[v.len().saturating_sub(d)..].join("/")
+    };
+    loop {
+        let labels: Vec<String> = (0..paths.len()).map(|i| label(i, depth[i])).collect();
+        let mut changed = false;
+        for i in 0..paths.len() {
+            let clash = (0..paths.len()).any(|j| j != i && labels[j] == labels[i]);
+            if clash && depth[i] < parts[i].len() {
+                depth[i] += 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            return labels;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -711,6 +756,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn display_names_disambiguate_only_on_collision() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(
+            display_names(&[
+                p("/a/placa1/A1.ab1"),
+                p("/a/placa2/A1.ab1"),
+                p("/a/placa1/B2.ab1")
+            ]),
+            ["placa1/A1.ab1", "placa2/A1.ab1", "B2.ab1"]
+        );
+        // Dos niveles si la carpeta padre también coincide.
+        assert_eq!(
+            display_names(&[p("/x/r1/p/A.ab1"), p("/x/r2/p/A.ab1")]),
+            ["r1/p/A.ab1", "r2/p/A.ab1"]
+        );
+        assert_eq!(
+            display_names(&[p("/a/one.fq"), p("/b/two.fq")]),
+            ["one.fq", "two.fq"]
+        );
+        assert_eq!(
+            display_names(&[p("/a/one.fq"), p("/a/one.fq")]),
+            ["a/one.fq", "a/one.fq"]
+        );
+    }
 
     #[test]
     fn median_uses_the_midpoint_of_ten_base_bins() {
@@ -797,5 +868,15 @@ mod tests {
         bins[150] = 3;
 
         assert_eq!(median_from_bins(&bins, 3, 150), 150);
+    }
+
+    #[test]
+    fn old_cycle_json_loads() {
+        let json = r#"{"cycle":1,"reads":2,"a":2,"c":0,"g":0,"t":0,"n":0,"other":0,"mean_q":30.0,"fidelity":0.999}"#;
+        let cycle: CycleMetrics = serde_json::from_str(json).unwrap();
+        assert_eq!(cycle.q_quantiles, None);
+        let json = r#"{"path":"a.fq","reads":1,"bases":1,"mean_length":1.0,"gc_fraction":0.0,"q30_fraction":0.0}"#;
+        let file: FileSummary = serde_json::from_str(json).unwrap();
+        assert!(file.cycles.is_empty());
     }
 }

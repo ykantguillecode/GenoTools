@@ -13,7 +13,7 @@ use eframe::egui::{
 use crate::analysis::iupac;
 use crate::analysis::layout::HIDDEN;
 use crate::analysis::methylation::{self, Effect, Methylase};
-use crate::analysis::restriction::{ENZYMES, cut_label};
+use crate::analysis::restriction::{Digest, ENZYMES, cut_label};
 use crate::analysis::search::Marks;
 use crate::model::{SeqKind, Sequence, Span, Strand, Topology};
 use crate::ui::colors::{base_color, display_color};
@@ -22,7 +22,7 @@ use crate::ui::feature_draw::{CodonStyle, draw_codon_letters, feature_tip};
 use crate::ui::feature_draw::{INSERTION_REACH, draw_insertion, feature_hit};
 use crate::ui::feature_menu::selection_feature_ranges;
 use crate::ui::map_panels::{show_gc_panel, show_gel_panel, show_pcr_panel};
-use crate::ui::seqview::{DocumentDerived, SeqViewState};
+use crate::ui::seqview::{DocumentDerived, RESTRICTION_LIMIT, SeqViewState, restriction_off_text};
 use crate::ui::shortcuts;
 
 /// Id temporal con el rectángulo del mapa en pantalla, para «Guardar mapa como…» (PNG).
@@ -639,7 +639,9 @@ fn show_linear(
             for &shift in shifts {
                 let top_x = x_of(site.top_cut as f64 + shift);
 
-                let bottom_x = x_of(site.bottom_cut as f64 + shift);
+                let bottom = unwrapped_bottom(site.top_cut, site.bottom_cut, n, circular);
+
+                let bottom_x = x_of(bottom + shift);
 
                 if top_x.max(bottom_x) < rect.left() || top_x.min(bottom_x) > rect.right() {
                     continue;
@@ -880,6 +882,33 @@ fn show_linear(
         }
     }
 
+    let visible: Vec<usize> = (0..derived.digest.sites.len())
+        .filter(|&index| {
+            let site = &derived.digest.sites[index];
+            view.site_visible(derived, site.enzyme, ENZYMES[site.enzyme].specific_len())
+                && shifts.iter().any(|&shift| {
+                    let x = x_of(site.top_cut as f64 + shift);
+                    x >= rect.left() && x <= rect.right()
+                })
+        })
+        .collect();
+
+    // Marca para todos los cortes; si son muchos, una por columna de píxel.
+    let thin = visible.len() > MAX_LABELS;
+    let mut columns = std::collections::HashSet::new();
+    for &index in &visible {
+        for &shift in shifts {
+            let x = x_of(derived.digest.sites[index].top_cut as f64 + shift);
+            if x >= rect.left() && x <= rect.right() && (!thin || columns.insert(x.round() as i32))
+            {
+                painter.line_segment(
+                    [Pos2::new(x, bar_y - 7.0), Pos2::new(x, bar_y + 7.0)],
+                    Stroke::new(1.5, accent),
+                );
+            }
+        }
+    }
+
     struct Item {
         x: f32,
         text: String,
@@ -900,14 +929,9 @@ fn show_linear(
 
     let mut items: Vec<Item> = Vec::new();
 
-    'sites: for (site_index, site) in derived.digest.sites.iter().enumerate() {
-        let enzyme = &enzymes[site.enzyme];
-
-        if !view.site_visible(derived, site.enzyme, enzyme.specific_len()) {
-            continue;
-        }
-
-        let text = cut_label(enzyme.name, site.top_cut, n);
+    for site_index in label_candidates(&visible, &derived.digest, MAX_LABELS) {
+        let site = &derived.digest.sites[site_index];
+        let text = cut_label(enzymes[site.enzyme].name, site.top_cut, n);
 
         for &shift in shifts {
             let x = x_of(site.top_cut as f64 + shift);
@@ -921,10 +945,6 @@ fn show_linear(
                 text: text.clone(),
                 site: site_index,
             });
-
-            if items.len() >= MAX_LABELS {
-                break 'sites;
-            }
         }
     }
 
@@ -932,20 +952,20 @@ fn show_linear(
 
     let row_height = 18.0;
 
-    let max_rows =
-        (((bar_y - 30.0 - rect.top() - 10.0) / row_height).floor() as isize).clamp(1, 14) as usize;
+    let too_long = seq.len() > RESTRICTION_LIMIT && view.layers.restriction;
+
+    let head = if too_long || visible.len() > MAX_LABELS {
+        row_height
+    } else {
+        0.0
+    };
+
+    let max_rows = (((bar_y - 30.0 - rect.top() - 10.0 - head) / row_height).floor() as isize)
+        .clamp(1, 14) as usize;
 
     let mut placed: Vec<Placed> = Vec::new();
 
     for item in &items {
-        painter.line_segment(
-            [
-                Pos2::new(item.x, bar_y - 7.0),
-                Pos2::new(item.x, bar_y + 7.0),
-            ],
-            Stroke::new(1.5, accent),
-        );
-
         let size = painter
             .layout_no_wrap(item.text.clone(), font.clone(), text_color)
             .size();
@@ -987,6 +1007,17 @@ fn show_linear(
                 size,
             });
         }
+    }
+
+    if too_long {
+        notice(&painter, rect, restriction_off_text(), weak);
+    } else if visible.len() > MAX_LABELS {
+        notice(
+            &painter,
+            rect,
+            cuts_labelled_text(placed.len(), visible.len()),
+            weak,
+        );
     }
 
     for label in &placed {
@@ -1128,6 +1159,49 @@ fn show_linear(
             (show_bases && position.y >= sequence_top && position.y <= sequence_top + 2.0 * SEQ_ROW)
                 .then_some((base, base))
         },
+    );
+}
+
+/// Sitios (índices, en orden de posición) que se rotulan cuando no caben `cap`:
+/// primero las enzimas que menos cortan.
+fn label_candidates(visible: &[usize], digest: &Digest, cap: usize) -> Vec<usize> {
+    let mut chosen = visible.to_vec();
+    if chosen.len() > cap {
+        chosen.select_nth_unstable_by_key(cap, |&i| (digest.counts[digest.sites[i].enzyme], i));
+        chosen.truncate(cap);
+        chosen.sort_unstable();
+    }
+    chosen
+}
+
+/// Corte inferior a menos de media vuelta del superior, para no cruzar toda la vista.
+fn unwrapped_bottom(top: usize, bottom: usize, n: usize, circular: bool) -> f64 {
+    let (t, b, n) = (top as f64, bottom as f64, n as f64);
+    if circular && b - t > n / 2.0 {
+        b - n
+    } else if circular && t - b > n / 2.0 {
+        b + n
+    } else {
+        b
+    }
+}
+
+fn cuts_labelled_text(labelled: usize, total: usize) -> String {
+    trf!(
+        "{} of {} cuts labelled; zoom in or filter the enzymes",
+        "{} de {} cortes rotulados; amplía o filtra las enzimas",
+        labelled,
+        total
+    )
+}
+
+fn notice(painter: &egui::Painter, rect: Rect, text: String, color: Color32) {
+    painter.text(
+        rect.left_top() + vec2(10.0, 8.0),
+        Align2::LEFT_TOP,
+        text,
+        FontId::proportional(12.0),
+        color,
     );
 }
 
@@ -1608,30 +1682,53 @@ fn show_circular(
 
     let enzymes = &*ENZYMES;
 
+    let visible: Vec<usize> = (0..derived.digest.sites.len())
+        .filter(|&index| {
+            let site = &derived.digest.sites[index];
+            view.site_visible(derived, site.enzyme, enzymes[site.enzyme].specific_len())
+        })
+        .collect();
+
+    // Rótulos que caben a cada lado sin salirse del lienzo (filas de 17 px); si sobran
+    // cortes, el aviso ocupa la primera franja.
+    let rows = |head: f32| {
+        (((rect.height() - 20.0 - head) / 17.0).max(0.0) as usize + 1).min(MAX_LABELS / 2)
+    };
+    let right_count = visible
+        .iter()
+        .filter(|&&index| ang(derived.digest.sites[index].top_cut, n).cos() >= 0.0)
+        .count();
+    let too_long = seq.len() > RESTRICTION_LIMIT && view.layers.restriction;
+    let overflows = right_count.max(visible.len() - right_count) > rows(0.0);
+    let head = if overflows || too_long { 18.0 } else { 0.0 };
+    let cap = rows(head);
     let mut labels: Vec<EnzLabel> = Vec::new();
 
-    for (index, site) in derived.digest.sites.iter().enumerate() {
-        let enzyme = &enzymes[site.enzyme];
+    for right_side in [true, false] {
+        let side: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|&index| {
+                (ang(derived.digest.sites[index].top_cut, n).cos() >= 0.0) == right_side
+            })
+            .collect();
 
-        if !view.site_visible(derived, site.enzyme, enzyme.specific_len()) {
-            continue;
+        for index in label_candidates(&side, &derived.digest, cap) {
+            let site = &derived.digest.sites[index];
+            let theta = ang(site.top_cut, n);
+
+            labels.push(EnzLabel {
+                theta,
+                text: cut_label(enzymes[site.enzyme].name, site.top_cut, n),
+                site: index,
+                right: right_side,
+                y: center.y + (radius + 34.0) * theta.sin(),
+                rect: Rect::NOTHING,
+            });
         }
-
-        if labels.len() >= MAX_LABELS {
-            break;
-        }
-
-        let theta = ang(site.top_cut, n);
-
-        labels.push(EnzLabel {
-            theta,
-            text: cut_label(enzyme.name, site.top_cut, n),
-            site: index,
-            right: theta.cos() >= 0.0,
-            y: center.y + (radius + 34.0) * theta.sin(),
-            rect: Rect::NOTHING,
-        });
     }
+
+    let capped = labels.len() < visible.len();
 
     let font = FontId::proportional(13.0);
 
@@ -1650,6 +1747,33 @@ fn show_circular(
         labels.clear();
     }
 
+    // Marca radial corta (una por píxel) para los cortes que se quedan sin rótulo.
+    if capped {
+        let labelled: std::collections::HashSet<usize> =
+            labels.iter().map(|label| label.site).collect();
+        let mut pixels = std::collections::HashSet::new();
+        for &index in visible.iter().filter(|&i| !labelled.contains(i)) {
+            let theta = ang(derived.digest.sites[index].top_cut, n);
+            if pixels.insert((theta * radius).round() as i32) {
+                painter.line_segment(
+                    [pt(center, radius, theta), pt(center, radius + 6.0, theta)],
+                    Stroke::new(1.0, accent),
+                );
+            }
+        }
+    }
+
+    if too_long {
+        notice(&painter, rect, restriction_off_text(), weak);
+    } else if capped {
+        notice(
+            &painter,
+            rect,
+            cuts_labelled_text(labels.len(), visible.len()),
+            weak,
+        );
+    }
+
     let label_offset =
         (radius + 60.0).min((rect.width() * 0.5 - widest_label - 8.0).max(radius + 16.0));
 
@@ -1665,7 +1789,7 @@ fn show_circular(
         spread(
             &mut positions,
             17.0,
-            rect.top() + 12.0,
+            rect.top() + 12.0 + head,
             rect.bottom() - 12.0,
         );
 
@@ -1965,6 +2089,148 @@ mod tests {
         d.add(3.1, 3.9, Color32::BLUE);
         d.add(3.5, 3.6, Color32::GREEN);
         assert_eq!(d.cols[3].unwrap().0, Color32::BLUE);
+    }
+
+    fn map_shapes(
+        residues: String,
+        circular: bool,
+        zoom: f32,
+        view_start: f64,
+    ) -> (Vec<egui::epaint::Shape>, Rect) {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = residues;
+        if circular {
+            seq.topology = Topology::Circular;
+        }
+        let mut document = crate::ui::seqview::Document::new(seq);
+        document.view.filter = crate::ui::settings::EnzymeFilter::All;
+        document.view.zoom = zoom;
+        document.view.view_start = view_start;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .with_context_setup(crate::ui::fonts::setup)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, document: &mut crate::ui::seqview::Document| {
+                    draw(
+                        ui,
+                        &document.data.sequence,
+                        &mut document.view,
+                        &document.derived,
+                        &Marks::empty(),
+                    );
+                },
+                document,
+            );
+        harness.run();
+        let shapes = harness.output().shapes.iter().map(|c| c.shape.clone());
+        let rect = harness
+            .ctx
+            .data(|data| data.get_temp::<Rect>(map_rect_id()))
+            .unwrap();
+        (shapes.collect(), rect)
+    }
+
+    fn texts(shapes: &[egui::epaint::Shape]) -> Vec<(String, Rect)> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::epaint::Shape::Text(t) => {
+                    Some((t.galley.job.text.clone(), shape.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 200 kb con un EcoRI cada 50 bases.
+    fn dense() -> String {
+        format!("GAATTC{}", "A".repeat(44)).repeat(4_000)
+    }
+
+    #[test]
+    fn label_candidates_prefer_rare_cutters() {
+        let mut seq = Sequence::new_empty(SeqKind::Dna);
+        seq.residues = format!("{}ATCGATAAAA", "GAATTCAAAA".repeat(5));
+        let digest = Digest::analyse(&seq);
+        let all: Vec<usize> = (0..digest.sites.len()).collect();
+        let chosen = label_candidates(&all, &digest, 1);
+        assert_eq!(chosen.len(), 1);
+        let count = |i: usize| digest.counts[digest.sites[i].enzyme];
+        assert!(all.iter().all(|&i| count(chosen[0]) <= count(i)));
+        assert_eq!(label_candidates(&all, &digest, all.len()), all);
+    }
+
+    #[test]
+    fn dense_linear_map_marks_the_whole_length() {
+        let (shapes, rect) = map_shapes(dense(), false, 1.0, 0.0);
+        // El mapa lineal va de left+40 a right-40; las marcas miden 14 px.
+        let from = rect.right() - 40.0 - 0.1 * (rect.width() - 80.0);
+        let marks = shapes
+            .iter()
+            .filter(|shape| {
+                matches!(shape, egui::epaint::Shape::LineSegment { points, .. }
+                    if (points[1].y - points[0].y - 14.0).abs() < 0.1 && points[0].x > from)
+            })
+            .count();
+        assert!(marks > 20, "{marks}");
+        assert!(
+            texts(&shapes)
+                .iter()
+                .any(|(t, _)| t.contains("cuts labelled"))
+        );
+    }
+
+    #[test]
+    fn circular_labels_stay_inside_the_canvas() {
+        let (shapes, rect) = map_shapes(dense(), true, 1.0, 0.0);
+        let texts = texts(&shapes);
+        let labels: Vec<_> = texts
+            .iter()
+            .filter(|(t, _)| t.starts_with("EcoRI ("))
+            .collect();
+        assert!(!labels.is_empty());
+        assert!(
+            labels
+                .iter()
+                .all(|(_, r)| r.top() >= rect.top() - 1.0 && r.bottom() <= rect.bottom() + 1.0)
+        );
+        assert!(texts.iter().any(|(t, _)| t.contains("cuts labelled")));
+    }
+
+    #[test]
+    fn cut_across_the_origin_is_not_drawn_across_the_map() {
+        assert_eq!(unwrapped_bottom(98, 2, 100, true), 102.0);
+        assert_eq!(unwrapped_bottom(2, 98, 100, true), -2.0);
+        assert_eq!(unwrapped_bottom(98, 2, 100, false), 2.0);
+        // EcoRI empieza 3 bases antes del origen: cortes en 98 y 2.
+        let residues = format!("TTC{}GAA", "A".repeat(94));
+        let (shapes, rect) = map_shapes(residues, true, 4.0, -10.0);
+        let longest = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::epaint::Shape::LineSegment { points, stroke }
+                    if stroke.width == 1.5 && points[0].y == points[1].y =>
+                {
+                    Some((points[1].x - points[0].x).abs())
+                }
+                _ => None,
+            })
+            .fold(0.0, f32::max);
+        assert!(longest > 0.0 && longest < rect.width() / 2.0, "{longest}");
+    }
+
+    #[test]
+    fn map_names_the_size_limit() {
+        for circular in [false, true] {
+            let residues = "A".repeat(RESTRICTION_LIMIT + 1);
+            let (shapes, _) = map_shapes(residues, circular, 1.0, 0.0);
+            assert!(
+                texts(&shapes)
+                    .iter()
+                    .any(|(t, _)| *t == restriction_off_text())
+            );
+        }
     }
 
     #[test]

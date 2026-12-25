@@ -1,9 +1,10 @@
 //! Consenso de amplicones FASTQ: alinea una muestra de lecturas contra una semilla y pule.
 
 use std::cmp::Reverse;
-use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::analysis::alignment;
+use crate::analysis::alignment::{self, Alignment};
 use crate::analysis::iupac::{self, reverse_complement};
 use crate::analysis::sequencing::CONFIG;
 use crate::analysis::sequencing::kit;
@@ -17,6 +18,9 @@ const MIN_SPAN: f32 = 0.3;
 const MAX_ROUNDS: usize = 4;
 const STRAND_TRIM: f32 = 0.2;
 const SEED_K: usize = 11;
+/// Techo para las matrices de DP (12 bytes por celda) de los alineamientos en paralelo.
+const DP_MEMORY: usize = 256 << 20;
+const MAX_WORKERS: usize = 4;
 /// Orden A,C,G,T a propósito (índice en los conteos del pileup); no es el T,C,A,G de `translate::base_code`.
 const BASES: [u8; 4] = *b"ACGT";
 
@@ -111,6 +115,50 @@ pub(super) fn aligned_consensus(
     sample: ReadSample,
     cancel: &AtomicBool,
 ) -> Option<Result<ConsensusSequence, String>> {
+    let longest = sample.reads.iter().map(|(s, _)| s.len()).max().unwrap_or(0);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = (DP_MEMORY / (12 * longest * longest).max(1))
+        .clamp(1, MAX_WORKERS)
+        .min(cores);
+    consensus_with(sample, cancel, workers)
+}
+
+/// `f(0..n)` en `workers` hilos, con los resultados en orden; `None` si algún `f` la devuelve.
+fn parallel_map<T: Send>(
+    n: usize,
+    workers: usize,
+    f: impl Fn(usize) -> Option<T> + Sync,
+) -> Option<Vec<T>> {
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::with_capacity(n));
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            let Some(value) = f(i) else { break };
+            if let Ok(mut done) = done.lock() {
+                done.push((i, value));
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(work);
+        }
+        work();
+    });
+    let mut done = done.into_inner().ok()?;
+    done.sort_unstable_by_key(|&(i, _)| i);
+    (done.len() == n).then(|| done.into_iter().map(|(_, value)| value).collect())
+}
+
+fn consensus_with(
+    sample: ReadSample,
+    cancel: &AtomicBool,
+    workers: usize,
+) -> Option<Result<ConsensusSequence, String>> {
     let mut reads = sample.reads;
     if reads.is_empty() {
         return Some(Err(trf!(
@@ -127,39 +175,54 @@ pub(super) fn aligned_consensus(
     let sampled = reads.len();
 
     let seed = reads[seed_index(&reads)].0.clone();
-    let mut oriented = Vec::with_capacity(sampled);
-    for (sequence, mut quality) in reads {
-        let reverse = reverse_complement(&sequence, false);
-        let forward_score =
-            alignment::align_pairwise_cancellable(&sequence, &seed, &CONFIG, cancel)?.score;
-        let reverse_score =
-            alignment::align_pairwise_cancellable(&reverse, &seed, &CONFIG, cancel)?.score;
-        oriented.push(if reverse_score > forward_score {
-            quality.reverse();
-            Read {
-                sequence: reverse,
-                quality,
-                strand: 1,
-            }
+    let orientations = parallel_map(sampled, workers, |i| {
+        let (sequence, _) = &reads[i];
+        let reverse = reverse_complement(sequence, false);
+        let forward = alignment::align_pairwise_cancellable(sequence, &seed, &CONFIG, cancel)?;
+        let backward = alignment::align_pairwise_cancellable(&reverse, &seed, &CONFIG, cancel)?;
+        Some(if backward.score > forward.score {
+            (Some(reverse), backward)
         } else {
-            Read {
-                sequence,
-                quality,
-                strand: 0,
+            (None, forward)
+        })
+    })?;
+    // El alineamiento ganador ya es el de la primera pasada (la plantilla es la semilla).
+    let mut first = Vec::with_capacity(sampled);
+    let oriented: Vec<Read> = reads
+        .into_iter()
+        .zip(orientations)
+        .map(|((sequence, mut quality), (reverse, alignment))| {
+            first.push(alignment);
+            match reverse {
+                Some(sequence) => {
+                    quality.reverse();
+                    Read {
+                        sequence,
+                        quality,
+                        strand: 1,
+                    }
+                }
+                None => Read {
+                    sequence,
+                    quality,
+                    strand: 0,
+                },
             }
-        });
-    }
+        })
+        .collect();
 
     let mut template = seed;
     let mut rounds = 0;
+    let mut pile = accumulate(template.len(), &oriented, first.iter().map(Some));
+    drop(first);
     let (pile, called) = loop {
-        let pile = pileup(&template, &oriented, cancel)?;
         let called = call(&pile);
         if called.sequence == template || rounds == MAX_ROUNDS {
             break (pile, called);
         }
         template = called.sequence;
         rounds += 1;
+        pile = pileup(&template, &oriented, workers, cancel)?;
     };
 
     let used = pile.used;
@@ -299,29 +362,46 @@ fn shift_gaps_right(q: &mut [u8], t: &mut [u8]) {
     while pass(q, t) | pass(t, q) {}
 }
 
-fn pileup(template: &str, reads: &[Read], cancel: &AtomicBool) -> Option<Pile> {
+/// Alinea en paralelo y acumula después en serie, así que el resultado no depende de `workers`.
+fn pileup(template: &str, reads: &[Read], workers: usize, cancel: &AtomicBool) -> Option<Pile> {
+    let alignments = parallel_map(reads.len(), workers, |i| {
+        let sequence = &reads[i].sequence;
+        // Salvaguarda: lecturas y plantilla rondan como mucho las 3000 pb.
+        if sequence.len().saturating_mul(template.len()) > alignment::MAX_DP_CELLS {
+            return Some(None);
+        }
+        alignment::align_pairwise_cancellable(sequence, template, &CONFIG, cancel).map(Some)
+    })?;
+    Some(accumulate(
+        template.len(),
+        reads,
+        alignments.iter().map(Option::as_ref),
+    ))
+}
+
+fn accumulate<'a>(
+    len: usize,
+    reads: &[Read],
+    alignments: impl IntoIterator<Item = Option<&'a Alignment>>,
+) -> Pile {
     let mut pile = Pile {
-        cols: vec![Column::default(); template.len()],
+        cols: vec![Column::default(); len],
         used: 0,
         strand_used: [0; 2],
     };
-    for read in reads {
-        // Salvaguarda: lecturas y plantilla rondan como mucho las 3000 pb.
-        if read.sequence.len().saturating_mul(template.len()) > alignment::MAX_DP_CELLS {
-            continue;
-        }
-        let a = alignment::align_pairwise_cancellable(&read.sequence, template, &CONFIG, cancel)?;
+    for (read, a) in reads.iter().zip(alignments) {
+        let Some(a) = a else { continue };
         if a.score <= 0
             || a.identity < MIN_IDENTITY
-            || ((a.target_end - a.target_start) as f32) < MIN_SPAN * template.len() as f32
+            || ((a.target_end - a.target_start) as f32) < MIN_SPAN * len as f32
         {
             continue;
         }
         pile.used += 1;
         pile.strand_used[read.strand] += 1;
 
-        let mut query = a.query_aligned.into_bytes();
-        let mut target = a.target_aligned.into_bytes();
+        let mut query = a.query_aligned.clone().into_bytes();
+        let mut target = a.target_aligned.clone().into_bytes();
         shift_gaps_right(&mut query, &mut target);
 
         let (mut qi, mut tj, mut offset) = (a.query_start, a.target_start, 0);
@@ -360,7 +440,7 @@ fn pileup(template: &str, reads: &[Read], cancel: &AtomicBool) -> Option<Pile> {
             tj += 1;
         }
     }
-    Some(pile)
+    pile
 }
 
 /// Índice del mayor recuento; en empate gana el menor (una base antes que la deleción).
@@ -510,7 +590,7 @@ mod tests {
             read("TTTTTTTTTTTTTTTTTTTTTTTTTT", 0),
         ];
 
-        let pile = pileup(TEMPLATE, &reads, &cancel).unwrap();
+        let pile = pileup(TEMPLATE, &reads, 2, &cancel).unwrap();
 
         assert_eq!(pile.used, 2);
         assert_eq!(pile.strand_used, [1, 1]);
@@ -530,7 +610,7 @@ mod tests {
     fn pileup_returns_none_when_cancelled() {
         let cancel = AtomicBool::new(true);
 
-        assert!(pileup(TEMPLATE, &[read(TEMPLATE, 0)], &cancel).is_none());
+        assert!(pileup(TEMPLATE, &[read(TEMPLATE, 0)], 2, &cancel).is_none());
     }
 
     #[test]
@@ -592,5 +672,69 @@ mod tests {
         // Tras la última columna no se insertan bases.
         first.ins = vec![([0, 0, 4, 0], [0.0, 0.0, 0.004, 0.0])];
         assert_eq!(call(&pile_of(vec![first])).sequence, "A");
+    }
+
+    /// ~150 reads of 820 bp with 1 % substitutions, both strands.
+    fn amplicon_sample(reads: usize, len: usize) -> ReadSample {
+        let mut x = 7u64;
+        let mut next = move |n: u64| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        let template: String = (0..len)
+            .map(|_| char::from(BASES[next(4) as usize]))
+            .collect();
+        let mut sample = ReadSample::default();
+        for i in 0..reads {
+            let read: String = template
+                .chars()
+                .map(|c| {
+                    if next(100) == 0 {
+                        char::from(BASES[next(4) as usize])
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let read = if i % 2 == 1 {
+                reverse_complement(&read, false)
+            } else {
+                read
+            };
+            sample.offer(&read, &vec![30; read.len()]);
+        }
+        sample
+    }
+
+    #[test]
+    fn parallel_consensus_matches_serial() {
+        let cancel = AtomicBool::new(false);
+        let run = |workers| {
+            let consensus = consensus_with(amplicon_sample(40, 200), &cancel, workers)
+                .unwrap()
+                .unwrap();
+            serde_json::to_string(&consensus).unwrap()
+        };
+
+        assert_eq!(run(1), run(4));
+    }
+
+    #[test]
+    fn consensus_stops_when_cancelled() {
+        let cancel = AtomicBool::new(true);
+
+        assert!(consensus_with(amplicon_sample(10, 100), &cancel, 4).is_none());
+    }
+
+    #[test]
+    #[ignore = "timing; run in release with --nocapture"]
+    fn consensus_timing() {
+        let sample = amplicon_sample(150, 820);
+        let start = std::time::Instant::now();
+        let result = aligned_consensus(sample, &AtomicBool::new(false));
+        eprintln!("aligned_consensus: {:?}", start.elapsed());
+        assert_eq!(result.unwrap().unwrap().length, 820);
     }
 }

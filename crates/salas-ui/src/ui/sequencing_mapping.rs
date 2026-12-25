@@ -152,9 +152,9 @@ pub enum MappingAction {
     ExportVariants,
 }
 
-/// Buttons under the mapping section. The consensus ones need the reference and a full variant list.
-pub fn actions(ui: &mut Ui, mapping: &MappingReport, has_reference: bool) -> Option<MappingAction> {
-    let reason = if mapping.variants_truncated {
+/// Why the mapping has no consensus, if it has none.
+pub fn no_consensus_reason(mapping: &MappingReport, has_reference: bool) -> Option<&'static str> {
+    if mapping.variants_truncated {
         Some(tr!(
             "The variant list was truncated, so the consensus would miss variants.",
             "La lista de variantes se truncó, así que al consenso le faltarían variantes."
@@ -166,7 +166,12 @@ pub fn actions(ui: &mut Ui, mapping: &MappingReport, has_reference: bool) -> Opt
         ))
     } else {
         None
-    };
+    }
+}
+
+/// Buttons under the mapping section. The consensus ones need the reference and a full variant list.
+pub fn actions(ui: &mut Ui, mapping: &MappingReport, has_reference: bool) -> Option<MappingAction> {
+    let reason = no_consensus_reason(mapping, has_reference);
     let mut action = None;
     ui.add_space(spacing::SP_SM);
     ui.horizontal_wrapped(|ui| {

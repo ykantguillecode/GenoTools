@@ -489,12 +489,18 @@ impl eframe::App for Salas {
 
         egui::Panel::left("project_panel")
             .resizable(true)
-            .default_size(220.0)
+            .default_size(207.0)
             .min_size(160.0)
             .max_size(360.0)
             .frame(egui::Frame::side_top_panel(ui.style()).fill(egui::Color32::TRANSPARENT))
             .show_collapsible(ui, &mut panel_open, |ui| {
-                home::project_panel(ui, self, &mut action);
+                // egui toma como ancho del panel el de su contenido: se pinta
+                // en un hijo y se reserva solo el hueco, para que el ancho lo
+                // fije el asa y nada lo ensanche ni lo encoja.
+                let rect = ui.available_rect_before_wrap();
+                let mut content = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                home::project_panel(&mut content, self, &mut action);
+                ui.expand_to_include_rect(rect);
             });
 
         if panel_open != requested_open {

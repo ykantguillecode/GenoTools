@@ -144,6 +144,23 @@ pub(crate) fn set_counts(
         })
 }
 
+const POSITIONS_SHOWN: usize = 6;
+const POSITIONS_HOVER: usize = 200;
+
+/// Hasta `cap` posiciones de corte; las demás solo se cuentan.
+fn positions_text(sites: &[&Site], n: usize, cap: usize) -> String {
+    let mut text = sites
+        .iter()
+        .take(cap)
+        .map(|site| site.display_cut(n).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if sites.len() > cap {
+        text += &trf!(", and {} more", " y {} más", sites.len() - cap);
+    }
+    text
+}
+
 /// Devuelve `true` si cambió el huésped de metilación (hay que rehacer el análisis).
 pub(crate) fn enzymes_page(
     ui: &mut egui::Ui,
@@ -151,12 +168,8 @@ pub(crate) fn enzymes_page(
     view: &mut SeqViewState,
     derived: &DocumentDerived,
 ) -> bool {
-    if sequence.len() > crate::ui::seqview::AUTO_DIGEST_LIMIT {
-        ui.weak(trf!(
-            "Restriction analysis is off above {} bp.",
-            "El análisis de restricción está desactivado por encima de {} pb.",
-            crate::ui::seqview::AUTO_DIGEST_LIMIT
-        ));
+    if sequence.len() > crate::ui::seqview::RESTRICTION_LIMIT {
+        ui.weak(crate::ui::seqview::restriction_off_text());
         return false;
     }
     if !analysis_available(sequence, derived) {
@@ -476,8 +489,10 @@ pub(crate) fn enzymes_page(
                         ui.monospace(&enzyme.site);
                         ui.label(enzyme.ends());
                         let host = sequence.methylation;
+                        // Sin huésped no hay bloqueos: no se recorre cada sitio en cada frame.
                         let blocks: Vec<_> = sites
                             .iter()
+                            .filter(|_| host != Host::None)
                             .map(|site| derived.digest.block(site, host))
                             .collect();
                         let blocked = blocks
@@ -514,19 +529,20 @@ pub(crate) fn enzymes_page(
                             ui.label("—");
                         }
 
-                        let positions = if sites.is_empty() {
-                            "—".to_owned()
-                        } else if sites.len() <= 6 {
-                            sites
-                                .iter()
-                                .map(|site| site.display_cut(n).to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
+                        if sites.is_empty() {
+                            ui.label("—");
+                        } else if sites.len() <= POSITIONS_SHOWN {
+                            ui.label(positions_text(sites, n, POSITIONS_SHOWN));
                         } else {
-                            "…".to_owned()
-                        };
-
-                        ui.label(positions);
+                            ui.label(format!(
+                                "{}, … (+{})",
+                                positions_text(&sites[..POSITIONS_SHOWN], n, POSITIONS_SHOWN),
+                                sites.len() - POSITIONS_SHOWN
+                            ))
+                            .on_hover_ui(|ui| {
+                                ui.label(positions_text(sites, n, POSITIONS_HOVER));
+                            });
+                        }
                         ui.end_row();
                     }
                 });
@@ -1886,9 +1902,28 @@ mod tests {
     }
 
     #[test]
+    fn positions_beyond_six_are_counted() {
+        let mut sequence = Sequence::new_empty(SeqKind::Dna);
+        sequence.residues = "AAATCGATAA".repeat(9);
+        let mut view = SeqViewState::new(&sequence);
+        view.enzyme_query = "ClaI".to_owned();
+        let mut derived = DocumentDerived::new(&sequence);
+        derived.digest = crate::analysis::restriction::Digest::analyse(&sequence);
+        let sites: Vec<&Site> = derived
+            .digest
+            .sites
+            .iter()
+            .filter(|s| ENZYMES[s.enzyme].name == "ClaI")
+            .collect();
+        assert_eq!(positions_text(&sites, 90, 2), "4, 14, and 7 more");
+        let text = visible_text_of(&set_page_harness(sequence, view));
+        assert!(text.contains("4, 14, 24, 34, 44, 54, … (+3)"), "{text:?}");
+    }
+
+    #[test]
     fn enzymes_page_names_the_size_limit() {
         let mut sequence = Sequence::new_empty(SeqKind::Dna);
-        sequence.residues = "A".repeat(crate::ui::seqview::AUTO_DIGEST_LIMIT + 1);
+        sequence.residues = "A".repeat(crate::ui::seqview::RESTRICTION_LIMIT + 1);
         let mut document = Document::from_data(DocumentData::new(sequence));
         let mut text = |lang| {
             crate::i18n::set_lang(lang);
@@ -1910,8 +1945,8 @@ mod tests {
         let en = text(crate::i18n::Lang::En);
         let es = text(crate::i18n::Lang::Es);
         crate::i18n::set_lang(crate::i18n::Lang::En);
-        assert!(en.contains("off above 1000000 bp"), "{en}");
-        assert!(es.contains("por encima de 1000000 pb"), "{es}");
+        assert!(en.contains("off above 6000000 bp"), "{en}");
+        assert!(es.contains("por encima de 6000000 pb"), "{es}");
     }
     use egui_kittest::kittest::Queryable;
 
