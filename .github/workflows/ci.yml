@@ -44,12 +44,12 @@ jobs:
 
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       # ui::app::ui_tests (snapshots wgpu) no se ejecuta en CI: depende de la máquina y el adaptador, y el renderizador de software de Mesa se cae con SIGSEGV. Se corre en local.
       - name: Test
-        run: cargo test --quiet -- --skip ui::app::ui_tests
+        run: cargo test --workspace --quiet -- --skip ui::app::ui_tests
 
       - name: Clippy
         if: runner.os == 'Linux'
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings

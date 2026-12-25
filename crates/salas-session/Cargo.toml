@@ -1,0 +1,22 @@
+[package]
+name = "salas-session"
+version.workspace = true
+edition.workspace = true
+description = "Salas: sesiones .grsx (contenedor ZIP, manifiesto, guardado y carga)"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+salas-i18n.workspace = true
+salas-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+salas-i18n = { workspace = true, features = ["test-support"] }
+salas-core = { workspace = true, features = ["test-support"] }

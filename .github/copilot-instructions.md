@@ -13,21 +13,21 @@ This is a native desktop application, not a web service.
 Before considering any change complete, run:
 
 ```bash
-cargo fmt
-cargo check
-cargo test
+cargo fmt --all
+cargo check --workspace
+cargo test --workspace
 ```
 
 To run the application:
 
 ```bash
-cargo run
+cargo run -p salas
 ```
 
 To run session-related tests:
 
 ```bash
-cargo test session::
+cargo test -p salas-session
 ```
 
 ## Core rules
@@ -89,6 +89,10 @@ cargo test session::
 - A versioned `.grsx` copy must not modify the original session file.
 - A versioned save must be atomic and must not mark documents saved if it fails.
 - Maintain regression tests for sessions, save failures, exports, duplication, selection-based creation, versioned copies, and report generation.
+
+## Workspace layout
+
+Cargo workspace in `crates/`: `salas-i18n` (tr! macros, config), `salas-core` (model, formats, analysis, export, report), `salas-session` (`.grsx`), `salas-ui` (egui UI, services) and `salas-app` (binary `salas`). Dependencies only go downward: app -> ui -> session -> core -> i18n.
 
 ## Module instructions
 

@@ -1,8 +1,8 @@
 ---
-applyTo: "src/export.rs"
+applyTo: "crates/salas-core/src/export.rs"
 ---
 
-# Instructions for `src/export.rs`
+# Instructions for `crates/salas-core/src/export.rs`
 
 ## Responsibility
 

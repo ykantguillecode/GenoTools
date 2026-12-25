@@ -14,7 +14,7 @@ OUT=$ROOT/dist/${PKG}_${DEB_VERSION}_${ARCH}.deb
 
 if [[ ${1:-} != --no-build ]]; then
     # shortcut: -j2 fijo por la poca RAM de la máquina de desarrollo; subirlo en un runner de CI.
-    nice cargo build --release --locked -j2
+    nice cargo build --release --locked -p salas -j2
 fi
 BIN=$ROOT/target/release/salas
 [[ -x $BIN ]] || { echo "falta $BIN" >&2; exit 1; }
@@ -37,7 +37,7 @@ Files: *
 Copyright: Salas contributors
 License: GPL-3+
 
-Files: assets/fonts/*
+Files: crates/salas-ui/assets/fonts/*
 Copyright: The Inter Project Authors
 License: OFL-1.1
  SIL Open Font License, Version 1.1: https://openfontlicense.org
