@@ -1,8 +1,8 @@
 ---
-applyTo: "src/services/**"
+applyTo: "crates/salas-ui/src/services/**"
 ---
 
-# Instructions for `src/services`
+# Instructions for `crates/salas-ui/src/services`
 
 ## Responsibility
 
@@ -20,10 +20,10 @@ It must not contain UI logic, session serialization, or core scientific algorith
 Services are adapters between `Salas` and external resources.
 
 ```text
-src/ui or src/analysis
+crates/salas-ui/src/ui or crates/salas-core/src/analysis
         │
         ▼
-src/services
+crates/salas-ui/src/services
         │
         ▼
 External resource
@@ -46,8 +46,8 @@ A service must not:
 
 ## Rules
 
-- Keep services independent from `src/ui`, `eframe`, and `egui`.
-- Use types from `src/model` as input or output where appropriate.
+- Keep services independent from `crates/salas-ui/src/ui`, `eframe`, and `egui`.
+- Use types from `crates/salas-core/src/model` as input or output where appropriate.
 - Return structured results, not unprocessed strings.
 - Return explicit errors with context: URL, operation, HTTP status, and cause.
 - Do not use `unwrap()` or `expect()` in network, I/O, JSON, or parsing code.

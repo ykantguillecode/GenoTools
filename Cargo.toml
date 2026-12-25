@@ -1,19 +1,26 @@
-[package]
-name = "salas"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+# release.yml (~l.77) lee con regex la primera linea `version = ` de este fichero: no reordenar.
 version = "1.0.0-beta.2"
 edition = "2024"
 description = "Sequence analysis and molecular cloning: maps, enzymes, primers, PCR, assemblies, folding and alignments"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/ykantguillecode/Salas"
-homepage = "https://github.com/ykantguillecode/Salas"
 readme = "README.md"
 
 # Los rangos de features son `Vec<Range>` y muchas veces llevan uno solo.
-[lints.clippy]
+[workspace.lints.clippy]
 single_range_in_vec_init = "allow"
 too_many_arguments = "allow"
 
-[dependencies]
+[workspace.dependencies]
+salas-i18n = { path = "crates/salas-i18n" }
+salas-core = { path = "crates/salas-core" }
+salas-session = { path = "crates/salas-session" }
+salas-ui = { path = "crates/salas-ui" }
 dirs = "7.0.0"
 eframe = { version = "0.37.0", features = ["system_fonts"] }
 egui = "0.37.0"
@@ -31,13 +38,9 @@ openreadout-core = "0.4"
 egui_dnd = "0.18"
 # shortcut: subsetter fijado a 0.2.2 (sin variable-fonts/write-fonts); volver a fijar tras cargo update.
 svg2pdf = { version = "0.13.0", default-features = false, features = ["text"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
 dark-light = "3.0"
+egui_kittest = { version = "0.37.0", features = ["eframe", "snapshot", "wgpu"] }
+usvg = { version = "=0.45.1", default-features = false }
 
 [profile.dev.package."*"]
 opt-level = 2
-
-[dev-dependencies]
-egui_kittest = { version = "0.37.0", features = ["eframe", "snapshot", "wgpu"] }
-usvg = { version = "=0.45.1", default-features = false }

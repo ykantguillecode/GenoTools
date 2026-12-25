@@ -1,0 +1,37 @@
+// src/analysis/mod.rs
+pub mod alignment;
+pub mod ancestry;
+pub mod anneal;
+pub mod assembly_primers;
+pub mod cloning;
+pub mod codon_usage;
+pub mod codons;
+pub mod crispr;
+pub mod digest;
+pub mod external_align;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
+pub mod fold;
+pub mod fold_tables;
+pub mod fusion;
+pub mod gel;
+pub mod genetic_code;
+pub mod iupac;
+pub mod layout;
+pub mod methylation;
+pub mod msa;
+pub mod oligo;
+pub mod orf;
+pub mod orf_score;
+pub mod overlap;
+pub mod pcr;
+pub mod primer_design;
+pub mod restriction;
+pub mod reverse_translate;
+pub mod search;
+pub mod sequencing;
+pub mod silent;
+pub mod splice;
+pub mod tails;
+pub mod tm;
+pub mod translate;

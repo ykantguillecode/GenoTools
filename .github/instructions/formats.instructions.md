@@ -1,8 +1,8 @@
 ---
-applyTo: "src/formats/**"
+applyTo: "crates/salas-core/src/formats/**"
 ---
 
-# Instructions for `src/formats`
+# Instructions for `crates/salas-core/src/formats`
 
 ## Responsibility
 
@@ -18,7 +18,7 @@ It does not save `.grsx` sessions or perform exports.
 
 ## Rules
 
-- Convert external files into types from `src/model`.
+- Convert external files into types from `crates/salas-core/src/model`.
 - Preserve information that the format can represent.
 - Do not invent annotations, primers, or PCR conditions.
 - Return clear errors when the format is invalid.
@@ -41,6 +41,6 @@ It does not save `.grsx` sessions or perform exports.
 
 ## Mistakes to avoid
 
-- Do not depend on `src/ui` or `eframe`.
+- Do not depend on `crates/salas-ui/src/ui` or `eframe`.
 - Do not modify `DocumentData` as a side effect of reading a file.
 - Do not assume that a FASTA file contains annotations or primers.

@@ -16,9 +16,25 @@ Las tareas de código van en secuencia, nunca en paralelo (memoria limitada y to
 
 ## Compilar y probar (poca RAM)
 
-- Siempre `nice cargo check --tests -j2` y `nice cargo test -j2 -- --test-threads=2`. Nunca builds sin `-j2`.
+- Siempre `nice cargo check --workspace --tests -j2` y `nice cargo test --workspace --no-fail-fast -j2 -- --test-threads=2`; para acotar, `-p <crate>`. Nunca builds sin `-j2`.
 - **No ejecutar `cargo fmt`** global (reformatea archivos ajenos): usa `rustfmt --edition 2024 <archivo>` solo en los archivos editados y revisa `git diff --stat`.
-- Hay 9 tests de snapshot wgpu en `ui::app::ui_tests` que ya fallan en esta máquina (`common_features` compact dark/light y zoom150 light, `gc_panel` dark/light, `new_sequence` dark, `primers_tab` dark/light, `search_compact` light). Cualquier otro fallo es real. No regenerar snapshots sin que el usuario lo pida.
+- Hay 16 tests de snapshot wgpu en `ui::app::ui_tests` (crate salas-ui) que ya fallan en esta máquina: `common_features` compact dark/light y zoom150 light, `gc_panel` dark/light, `new_sequence` dark, `primers_tab` dark/light, `search_compact` light, `home_snapshot_light`, `home_compact_snapshot_light`, `home_zoom150_snapshot_light`, `home_zoom150_menu_snapshot_light`, `home_recent_two_columns_snapshot_light`, `home_hidpi_snapshot_dark` y `home_theme_size_scale_matrix`. Cualquier otro fallo es real. No regenerar snapshots sin que el usuario lo pida.
+
+## Estructura por crates
+
+Workspace en `crates/` (plan y motivos en `docs/plan-pulido-crates.md`). Grafo: `salas-app` -> `salas-ui` -> `salas-session` -> `salas-core` -> `salas-i18n`; solo hacia abajo.
+
+| Crate | Contiene |
+|---|---|
+| `salas-i18n` | `Lang`, macros `tr!`/`trf!`/`trn!` (exportadas desde aquí), configuración y utilidades de tiempo |
+| `salas-core` | modelo, formatos, análisis, export, informes y datos (`assets/` de enzimas, ARN, clonación, CRISPR, features) |
+| `salas-session` | formato `.grsx` (contenedor, manifiesto, carga y guardado) |
+| `salas-ui` | egui: `ui/`, `services/` (BLAST, etc.), fuentes e iconos (`assets/`), snapshots (`tests/snapshots`) |
+| `salas-app` | binario `salas` (paquete `salas`; `cargo run -p salas`) |
+
+- La feature `test-support` de `salas-i18n` y `salas-core` solo se activa desde `[dev-dependencies]`.
+- Cada crate lleva sus `assets/`; `assets/logo` y los fixtures (`tests/fixtures`) siguen en la raíz.
+- La versión vive en `[workspace.package]` del `Cargo.toml` raíz; `release.yml` y `packaging/` la leen con regex (primera línea `version = `).
 
 ## Convenciones
 

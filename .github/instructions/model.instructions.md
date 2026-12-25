@@ -1,8 +1,8 @@
 ---
-applyTo: "src/model/**"
+applyTo: "crates/salas-core/src/model/**"
 ---
 
-# Instructions for `src/model`
+# Instructions for `crates/salas-core/src/model`
 
 ## Responsibility
 

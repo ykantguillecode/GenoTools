@@ -38,13 +38,13 @@ You need stable Rust with edition 2024 support (1.85 or later). On Linux you als
 ```bash
 sudo apt-get install -y libgtk-3-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev \
   libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-cargo run --release
+cargo run --release -p salas
 ```
 
 Tests, on machines with little memory:
 
 ```bash
-nice cargo test -j2 -- --test-threads=2
+nice cargo test --workspace -j2 -- --test-threads=2
 ```
 
 ### Debian package

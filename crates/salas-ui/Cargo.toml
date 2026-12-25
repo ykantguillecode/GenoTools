@@ -1,0 +1,42 @@
+[package]
+name = "salas-ui"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+salas-i18n.workspace = true
+salas-core.workspace = true
+salas-session.workspace = true
+dirs.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+rfd.workspace = true
+image.workspace = true
+ureq.workspace = true
+open.workspace = true
+serde.workspace = true
+zip.workspace = true
+serde_json.workspace = true
+flate2.workspace = true
+openreadout-ce.workspace = true
+openreadout-core.workspace = true
+egui_dnd.workspace = true
+svg2pdf.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dark-light.workspace = true
+
+[dev-dependencies]
+# Idioma por hilo y config en carpeta temporal para los tests (ver la feature en salas-i18n).
+salas-i18n = { workspace = true, features = ["test-support"] }
+salas-core = { workspace = true, features = ["test-support"] }
+egui_kittest.workspace = true
+usvg.workspace = true

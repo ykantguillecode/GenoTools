@@ -3447,6 +3447,46 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 name = "salas"
 version = "1.0.0-beta.2"
 dependencies = [
+ "eframe",
+ "image",
+ "salas-ui",
+]
+
+[[package]]
+name = "salas-core"
+version = "1.0.0-beta.2"
+dependencies = [
+ "flate2",
+ "openreadout-ce",
+ "openreadout-core",
+ "salas-i18n",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "salas-i18n"
+version = "1.0.0-beta.2"
+dependencies = [
+ "dirs",
+ "serde",
+]
+
+[[package]]
+name = "salas-session"
+version = "1.0.0-beta.2"
+dependencies = [
+ "salas-core",
+ "salas-i18n",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
+name = "salas-ui"
+version = "1.0.0-beta.2"
+dependencies = [
  "dark-light",
  "dirs",
  "eframe",
@@ -3460,6 +3500,9 @@ dependencies = [
  "openreadout-ce",
  "openreadout-core",
  "rfd",
+ "salas-core",
+ "salas-i18n",
+ "salas-session",
  "serde",
  "serde_json",
  "svg2pdf",

@@ -1,14 +1,14 @@
 ---
-applyTo: "src/ui/**"
+applyTo: "crates/salas-ui/src/ui/**"
 ---
 
-# Instructions for `src/ui`
+# Instructions for `crates/salas-ui/src/ui`
 
 ## Responsibility
 
 This module contains the UI, working state, and coordination of derived data.
 
-It must not duplicate scientific logic from `src/analysis`.
+It must not duplicate scientific logic from `crates/salas-core/src/analysis`.
 
 ## Main files
 

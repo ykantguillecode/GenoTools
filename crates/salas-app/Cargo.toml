@@ -1,0 +1,20 @@
+[package]
+name = "salas"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "salas"
+path = "src/main.rs"
+
+[dependencies]
+salas-ui.workspace = true
+eframe.workspace = true
+image.workspace = true

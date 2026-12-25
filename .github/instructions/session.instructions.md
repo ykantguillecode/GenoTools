@@ -1,8 +1,8 @@
 ---
-applyTo: "src/session/**"
+applyTo: "crates/salas-session/src/**"
 ---
 
-# Instructions for `src/session`
+# Instructions for `crates/salas-session/src`
 
 ## Responsibility
 
@@ -76,7 +76,7 @@ my-session.grsx
 
 ## Mistakes to avoid
 
-- Do not re-export the same type twice from `src/session/mod.rs`.
+- Do not re-export the same type twice from `crates/salas-session/src/lib.rs`.
 - Do not assume the `zip` API: `ZipArchive::by_name` returns `Result`; `ZipWriter::finish` returns the underlying writer.
 - Do not use `unwrap()` in I/O, ZIP, or serialization code.
 - Do not confuse `super` inside `mod tests`: it refers to the immediate parent module.

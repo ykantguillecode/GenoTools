@@ -1,0 +1,20 @@
+[package]
+name = "salas-i18n"
+version.workspace = true
+edition.workspace = true
+description = "Salas: idioma de la interfaz (tr!, trf!, trn!), carpeta de configuración y utilidades de fecha"
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Idioma por hilo y configuración en carpeta temporal. Sin esto el crate no sabe que el
+# binario dependiente está en modo test (cfg(test) solo vale para el crate que se prueba),
+# así que salas-app lo activa en [dev-dependencies] para aislar sus tests.
+test-support = []
+
+[dependencies]
+dirs.workspace = true
+serde.workspace = true

@@ -9,7 +9,7 @@ trap 'rm -rf "$WORK"' EXIT
 APP=$WORK/dmg/Salas.app
 
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --locked --target "$target"
+    cargo build --release --locked -p salas --target "$target"
 done
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$WORK/icon.iconset" dist
