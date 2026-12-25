@@ -803,7 +803,7 @@ pub fn identity_matrix(rows: &[MsaRow]) -> Vec<Vec<Option<f32>>> {
                 same += u32::from(x.eq_ignore_ascii_case(&y));
             }
         }
-        (compared > 0).then(|| 100.0 * same as f32 / compared as f32)
+        (compared > 0).then_some(100.0 * same as f32 / compared as f32)
     };
     (0..rows.len())
         .map(|i| {

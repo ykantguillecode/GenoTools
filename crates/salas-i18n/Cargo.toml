@@ -5,7 +5,6 @@ edition.workspace = true
 description = "Salas: idioma de la interfaz (tr!, trf!, trn!), carpeta de configuración y utilidades de fecha"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 
 [lints]
 workspace = true
